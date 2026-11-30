@@ -22,6 +22,8 @@ def test_table_size():
 
 
 def test_table_values():
+    # A row of params_cat.json, Shtyrov & Murshudov, Zenodo,
+    # doi:10.5281/zenodo.17084047 (CC BY-SA 4.0).
     assert _CATALASE_TABLE["H(C)"] == (
         (-0.2309, 0.503, 0.5916, -0.9023, -0.4652),
         (0.6683, 16.7729, 9.7436, 49.7746, 87.8615),

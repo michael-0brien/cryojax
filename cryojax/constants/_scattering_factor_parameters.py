@@ -48,7 +48,7 @@ class EmpiricalScatteringFactorParameters(eqx.Module, strict=True):
 
     - Shtyrov et al., PNAS (2026), doi:10.1073/pnas.2528758123.
     - Shtyrov & Murshudov, Zenodo, doi:10.5281/zenodo.17084047. The catalase
-        table is reproduced unchanged under CC BY-SA 4.0.
+        table is reproduced from its `params_cat.json` under CC BY-SA 4.0.
     """
 
     a: Float[np.ndarray, " n_atoms 5"]

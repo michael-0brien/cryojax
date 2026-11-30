@@ -1,8 +1,12 @@
+# SPDX-License-Identifier: CC-BY-SA-4.0
 """Catalase scattering factors of Shtyrov et al., PNAS (2026),
 doi:10.1073/pnas.2528758123.
 
-Data: Shtyrov & Murshudov, Zenodo, doi:10.5281/zenodo.17084047 (CC BY-SA 4.0),
-reproduced unchanged.
+From `params_cat.json` in Shtyrov & Murshudov, "Measurement of atomic scattering
+factors by cryo-electron microscopy: model parameters and simulated test data",
+Zenodo, doi:10.5281/zenodo.17084047, licensed CC BY-SA 4.0
+(https://creativecommons.org/licenses/by-sa/4.0/). The coefficients are reproduced
+unchanged; the other fields are omitted.
 """
 
 _CATALASE_TABLE: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = {
