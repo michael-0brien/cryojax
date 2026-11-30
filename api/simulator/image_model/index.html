@@ -1382,7 +1382,7 @@
 
 <h4 id="cryojax.simulator.AbstractImageModel" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>    <code>cryojax.simulator.AbstractImageModel</code>
-  <a href="https://github.com/michael-0brien/cryojax/blob/86484d9d5401e0f15d25aeefa0c672eb249ead17/cryojax/simulator/_image_model.py#L55-L257"><code class='hippogriffe-repo-url'></code></a>
+  <a href="https://github.com/michael-0brien/cryojax/blob/47d5ef9905694a1479090c0ca351e406aee7634f/cryojax/simulator/_image_model.py#L55-L258"><code class='hippogriffe-repo-url'></code></a>
 
 
 <a href="#cryojax.simulator.AbstractImageModel" class="headerlink" title="Permanent link">¤</a></h4>
@@ -1446,7 +1446,7 @@
 
 <h4 id="cryojax.simulator.LinearImageModel" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>    <code>cryojax.simulator.LinearImageModel(<a class="autorefs autorefs-internal" href="#cryojax.simulator.AbstractImageModel">cryojax.simulator.AbstractImageModel</a>)</code>
-  <a href="https://github.com/michael-0brien/cryojax/blob/86484d9d5401e0f15d25aeefa0c672eb249ead17/cryojax/simulator/_image_model.py#L260-L387"><code class='hippogriffe-repo-url'></code></a>
+  <a href="https://github.com/michael-0brien/cryojax/blob/47d5ef9905694a1479090c0ca351e406aee7634f/cryojax/simulator/_image_model.py#L261-L389"><code class='hippogriffe-repo-url'></code></a>
 
 
 <a href="#cryojax.simulator.LinearImageModel" class="headerlink" title="Permanent link">¤</a></h4>
@@ -1517,7 +1517,8 @@
     Normalize the image to be mean 0
     within <code>signal_region</code>.</li>
 <li>'bg':
-    Subtract mean value at the image edges.
+    Subtract the median value at the image edges, then scale to
+    unit root-mean-square about that background within <code>signal_region</code>.
     This makes the image fade to a background with values
     equal to zero. Requires that <code>image_config.padded_shape</code>
     is large enough so that the signal sufficiently decays.
@@ -1633,7 +1634,7 @@ precedes normalization and masking.</p>
 
 <h4 id="cryojax.simulator.ProjectionImageModel" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>    <code>cryojax.simulator.ProjectionImageModel(<a class="autorefs autorefs-internal" href="#cryojax.simulator.AbstractImageModel">cryojax.simulator.AbstractImageModel</a>)</code>
-  <a href="https://github.com/michael-0brien/cryojax/blob/86484d9d5401e0f15d25aeefa0c672eb249ead17/cryojax/simulator/_image_model.py#L390-L506"><code class='hippogriffe-repo-url'></code></a>
+  <a href="https://github.com/michael-0brien/cryojax/blob/47d5ef9905694a1479090c0ca351e406aee7634f/cryojax/simulator/_image_model.py#L392-L509"><code class='hippogriffe-repo-url'></code></a>
 
 
 <a href="#cryojax.simulator.ProjectionImageModel" class="headerlink" title="Permanent link">¤</a></h4>
@@ -1703,7 +1704,8 @@ precedes normalization and masking.</p>
     Normalize the image to be mean 0
     within <code>signal_region</code>.</li>
 <li>'bg':
-    Subtract mean value at the image edges.
+    Subtract the median value at the image edges, then scale to
+    unit root-mean-square about that background within <code>signal_region</code>.
     This makes the image fade to a background with values
     equal to zero. Requires that <code>image_config.padded_shape</code>
     is large enough so that the signal sufficiently decays.
@@ -1819,7 +1821,7 @@ precedes normalization and masking.</p>
 
 <h4 id="cryojax.simulator.ContrastImageModel" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>    <code>cryojax.simulator.ContrastImageModel(<a class="autorefs autorefs-internal" href="#cryojax.simulator.AbstractImageModel">cryojax.simulator.AbstractImageModel</a>)</code>
-  <a href="https://github.com/michael-0brien/cryojax/blob/86484d9d5401e0f15d25aeefa0c672eb249ead17/cryojax/simulator/_image_model.py#L517-L593"><code class='hippogriffe-repo-url'></code></a>
+  <a href="https://github.com/michael-0brien/cryojax/blob/47d5ef9905694a1479090c0ca351e406aee7634f/cryojax/simulator/_image_model.py#L520-L596"><code class='hippogriffe-repo-url'></code></a>
 
 
 <a href="#cryojax.simulator.ContrastImageModel" class="headerlink" title="Permanent link">¤</a></h4>
@@ -1891,7 +1893,8 @@ scattering theory.</p>
     Normalize the image to be mean 0
     within <code>signal_region</code>.</li>
 <li>'bg':
-    Subtract mean value at the image edges.
+    Subtract the median value at the image edges, then scale to
+    unit root-mean-square about that background within <code>signal_region</code>.
     This makes the image fade to a background with values
     equal to zero. Requires that <code>image_config.padded_shape</code>
     is large enough so that the signal sufficiently decays.
@@ -2007,7 +2010,7 @@ precedes normalization and masking.</p>
 
 <h4 id="cryojax.simulator.IntensityImageModel" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>    <code>cryojax.simulator.IntensityImageModel(<a class="autorefs autorefs-internal" href="#cryojax.simulator.AbstractImageModel">cryojax.simulator.AbstractImageModel</a>)</code>
-  <a href="https://github.com/michael-0brien/cryojax/blob/86484d9d5401e0f15d25aeefa0c672eb249ead17/cryojax/simulator/_image_model.py#L596-L671"><code class='hippogriffe-repo-url'></code></a>
+  <a href="https://github.com/michael-0brien/cryojax/blob/47d5ef9905694a1479090c0ca351e406aee7634f/cryojax/simulator/_image_model.py#L599-L674"><code class='hippogriffe-repo-url'></code></a>
 
 
 <a href="#cryojax.simulator.IntensityImageModel" class="headerlink" title="Permanent link">¤</a></h4>
@@ -2079,7 +2082,8 @@ words a squared wavefunction.</p>
     Normalize the image to be mean 0
     within <code>signal_region</code>.</li>
 <li>'bg':
-    Subtract mean value at the image edges.
+    Subtract the median value at the image edges, then scale to
+    unit root-mean-square about that background within <code>signal_region</code>.
     This makes the image fade to a background with values
     equal to zero. Requires that <code>image_config.padded_shape</code>
     is large enough so that the signal sufficiently decays.
@@ -2195,7 +2199,7 @@ precedes normalization and masking.</p>
 
 <h4 id="cryojax.simulator.ElectronCountsImageModel" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>    <code>cryojax.simulator.ElectronCountsImageModel(<a class="autorefs autorefs-internal" href="#cryojax.simulator.AbstractImageModel">cryojax.simulator.AbstractImageModel</a>)</code>
-  <a href="https://github.com/michael-0brien/cryojax/blob/86484d9d5401e0f15d25aeefa0c672eb249ead17/cryojax/simulator/_image_model.py#L674-L779"><code class='hippogriffe-repo-url'></code></a>
+  <a href="https://github.com/michael-0brien/cryojax/blob/47d5ef9905694a1479090c0ca351e406aee7634f/cryojax/simulator/_image_model.py#L677-L782"><code class='hippogriffe-repo-url'></code></a>
 
 
 <a href="#cryojax.simulator.ElectronCountsImageModel" class="headerlink" title="Permanent link">¤</a></h4>
@@ -2267,7 +2271,8 @@ model for the detector.</p>
     Normalize the image to be mean 0
     within <code>signal_region</code>.</li>
 <li>'bg':
-    Subtract mean value at the image edges.
+    Subtract the median value at the image edges, then scale to
+    unit root-mean-square about that background within <code>signal_region</code>.
     This makes the image fade to a background with values
     equal to zero. Requires that <code>image_config.padded_shape</code>
     is large enough so that the signal sufficiently decays.

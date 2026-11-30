@@ -1392,7 +1392,7 @@ angles in degrees, e.g.</p>
 
 <h4 id="cryojax.simulator.AbstractPose" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>    <code>cryojax.simulator.AbstractPose</code>
-  <a href="https://github.com/michael-0brien/cryojax/blob/86484d9d5401e0f15d25aeefa0c672eb249ead17/cryojax/simulator/_pose.py#L26-L201"><code class='hippogriffe-repo-url'></code></a>
+  <a href="https://github.com/michael-0brien/cryojax/blob/47d5ef9905694a1479090c0ca351e406aee7634f/cryojax/simulator/_pose.py#L26-L201"><code class='hippogriffe-repo-url'></code></a>
 
 
 <a href="#cryojax.simulator.AbstractPose" class="headerlink" title="Permanent link">¤</a></h4>
@@ -1508,7 +1508,7 @@ representation.</p>
 
 <h4 id="cryojax.simulator.EulerAnglePose" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>    <code>cryojax.simulator.EulerAnglePose(<a class="autorefs autorefs-internal" href="#cryojax.simulator.AbstractPose">cryojax.simulator.AbstractPose</a>)</code>
-  <a href="https://github.com/michael-0brien/cryojax/blob/86484d9d5401e0f15d25aeefa0c672eb249ead17/cryojax/simulator/_pose.py#L204-L296"><code class='hippogriffe-repo-url'></code></a>
+  <a href="https://github.com/michael-0brien/cryojax/blob/47d5ef9905694a1479090c0ca351e406aee7634f/cryojax/simulator/_pose.py#L204-L296"><code class='hippogriffe-repo-url'></code></a>
 
 
 <a href="#cryojax.simulator.EulerAnglePose" class="headerlink" title="Permanent link">¤</a></h4>
@@ -1546,6 +1546,29 @@ simply <strong>negate each euler angle</strong>.</p>
 
 
 
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h5 id="cryojax.simulator.EulerAnglePose.offset_in_angstroms" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <code class="highlight language-python"><span class="n">offset_in_angstroms</span><span class="p">:</span> <span class="n">Float</span><span class="p">[</span><span class="n">NDArrayLike</span><span class="p">,</span> <span class="s1">&#39;... 2&#39;</span><span class="p">]</span> <span class="o">|</span> <span class="n">Float</span><span class="p">[</span><span class="n">NDArrayLike</span><span class="p">,</span> <span class="s1">&#39;... 3&#39;</span><span class="p">]</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-cached"><code>cached</code></small>
+      <small class="doc doc-label doc-label-property"><code>property</code></small>
+  </span>
+
+<a href="#cryojax.simulator.EulerAnglePose.offset_in_angstroms" class="headerlink" title="Permanent link">¤</a></h5>
+
+
+    <div class="doc doc-contents ">
+
+        <p>The translation <span class="arithmatex">\((t_x, t_y)\)</span>, with <span class="arithmatex">\(t_z\)</span> appended if not <code>None</code>.</p>
+
+    </div>
+
+</div>
 
 <div class="doc doc-object doc-attribute">
 
@@ -1622,8 +1645,8 @@ simply <strong>negate each euler angle</strong>.</p>
     The pixel size in Angstroms.</li>
 </ul>
 <p><strong>Returns:</strong></p>
-<p>From the vector <span class="arithmatex">\((t_x, t_y)\)</span> (given by <code>self.offset_in_angstroms</code>), returns the
-grid of in-plane phase shifts <span class="arithmatex">\(\exp{(- 2 \pi i (t_x q_x + t_y q_y))}\)</span>.</p>
+<p>From the vector <span class="arithmatex">\((t_x, t_y)\)</span> (given by <code>self.offset_xy_in_angstroms</code>), returns
+the grid of in-plane phase shifts <span class="arithmatex">\(\exp{(- 2 \pi i (t_x q_x + t_y q_y))}\)</span>.</p>
 
 
     </div>
@@ -1776,7 +1799,7 @@ translation vector.</p>
 
 <h4 id="cryojax.simulator.QuaternionPose" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>    <code>cryojax.simulator.QuaternionPose(<a class="autorefs autorefs-internal" href="#cryojax.simulator.AbstractPose">cryojax.simulator.AbstractPose</a>)</code>
-  <a href="https://github.com/michael-0brien/cryojax/blob/86484d9d5401e0f15d25aeefa0c672eb249ead17/cryojax/simulator/_pose.py#L299-L357"><code class='hippogriffe-repo-url'></code></a>
+  <a href="https://github.com/michael-0brien/cryojax/blob/47d5ef9905694a1479090c0ca351e406aee7634f/cryojax/simulator/_pose.py#L299-L357"><code class='hippogriffe-repo-url'></code></a>
 
 
 <a href="#cryojax.simulator.QuaternionPose" class="headerlink" title="Permanent link">¤</a></h4>
@@ -1803,6 +1826,29 @@ translation vector.</p>
 
 
 
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h5 id="cryojax.simulator.QuaternionPose.offset_in_angstroms" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <code class="highlight language-python"><span class="n">offset_in_angstroms</span><span class="p">:</span> <span class="n">Float</span><span class="p">[</span><span class="n">NDArrayLike</span><span class="p">,</span> <span class="s1">&#39;... 2&#39;</span><span class="p">]</span> <span class="o">|</span> <span class="n">Float</span><span class="p">[</span><span class="n">NDArrayLike</span><span class="p">,</span> <span class="s1">&#39;... 3&#39;</span><span class="p">]</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-cached"><code>cached</code></small>
+      <small class="doc doc-label doc-label-property"><code>property</code></small>
+  </span>
+
+<a href="#cryojax.simulator.QuaternionPose.offset_in_angstroms" class="headerlink" title="Permanent link">¤</a></h5>
+
+
+    <div class="doc doc-contents ">
+
+        <p>The translation <span class="arithmatex">\((t_x, t_y)\)</span>, with <span class="arithmatex">\(t_z\)</span> appended if not <code>None</code>.</p>
+
+    </div>
+
+</div>
 
 <div class="doc doc-object doc-attribute">
 
@@ -1879,8 +1925,8 @@ translation vector.</p>
     The pixel size in Angstroms.</li>
 </ul>
 <p><strong>Returns:</strong></p>
-<p>From the vector <span class="arithmatex">\((t_x, t_y)\)</span> (given by <code>self.offset_in_angstroms</code>), returns the
-grid of in-plane phase shifts <span class="arithmatex">\(\exp{(- 2 \pi i (t_x q_x + t_y q_y))}\)</span>.</p>
+<p>From the vector <span class="arithmatex">\((t_x, t_y)\)</span> (given by <code>self.offset_xy_in_angstroms</code>), returns
+the grid of in-plane phase shifts <span class="arithmatex">\(\exp{(- 2 \pi i (t_x q_x + t_y q_y))}\)</span>.</p>
 
 
     </div>
@@ -2033,7 +2079,7 @@ translation vector.</p>
 
 <h4 id="cryojax.simulator.AxisAnglePose" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>    <code>cryojax.simulator.AxisAnglePose(<a class="autorefs autorefs-internal" href="#cryojax.simulator.AbstractPose">cryojax.simulator.AbstractPose</a>)</code>
-  <a href="https://github.com/michael-0brien/cryojax/blob/86484d9d5401e0f15d25aeefa0c672eb249ead17/cryojax/simulator/_pose.py#L360-L432"><code class='hippogriffe-repo-url'></code></a>
+  <a href="https://github.com/michael-0brien/cryojax/blob/47d5ef9905694a1479090c0ca351e406aee7634f/cryojax/simulator/_pose.py#L360-L431"><code class='hippogriffe-repo-url'></code></a>
 
 
 <a href="#cryojax.simulator.AxisAnglePose" class="headerlink" title="Permanent link">¤</a></h4>
@@ -2066,6 +2112,29 @@ the matrix exponential.</p>
 
 
 
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h5 id="cryojax.simulator.AxisAnglePose.offset_in_angstroms" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <code class="highlight language-python"><span class="n">offset_in_angstroms</span><span class="p">:</span> <span class="n">Float</span><span class="p">[</span><span class="n">NDArrayLike</span><span class="p">,</span> <span class="s1">&#39;... 2&#39;</span><span class="p">]</span> <span class="o">|</span> <span class="n">Float</span><span class="p">[</span><span class="n">NDArrayLike</span><span class="p">,</span> <span class="s1">&#39;... 3&#39;</span><span class="p">]</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-cached"><code>cached</code></small>
+      <small class="doc doc-label doc-label-property"><code>property</code></small>
+  </span>
+
+<a href="#cryojax.simulator.AxisAnglePose.offset_in_angstroms" class="headerlink" title="Permanent link">¤</a></h5>
+
+
+    <div class="doc doc-contents ">
+
+        <p>The translation <span class="arithmatex">\((t_x, t_y)\)</span>, with <span class="arithmatex">\(t_z\)</span> appended if not <code>None</code>.</p>
+
+    </div>
+
+</div>
 
 <div class="doc doc-object doc-attribute">
 
@@ -2142,8 +2211,8 @@ the matrix exponential.</p>
     The pixel size in Angstroms.</li>
 </ul>
 <p><strong>Returns:</strong></p>
-<p>From the vector <span class="arithmatex">\((t_x, t_y)\)</span> (given by <code>self.offset_in_angstroms</code>), returns the
-grid of in-plane phase shifts <span class="arithmatex">\(\exp{(- 2 \pi i (t_x q_x + t_y q_y))}\)</span>.</p>
+<p>From the vector <span class="arithmatex">\((t_x, t_y)\)</span> (given by <code>self.offset_xy_in_angstroms</code>), returns
+the grid of in-plane phase shifts <span class="arithmatex">\(\exp{(- 2 \pi i (t_x q_x + t_y q_y))}\)</span>.</p>
 
 
     </div>
