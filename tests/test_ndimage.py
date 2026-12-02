@@ -1,3 +1,5 @@
+import math
+
 import cryojax.ndimage as im
 import jax
 import jax.numpy as jnp
@@ -330,6 +332,61 @@ def test_frc_fsc_jit(shape):
         )
 
 
+@pytest.mark.parametrize("shape", [(12, 12), (12, 11), (8, 8, 8), (8, 9, 10)])
+def test_frc_fsc_matches_full_grid_definition(shape):
+    # Per shell, sum Re(F1 F2*) / sqrt(sum |F1|^2 sum |F2|^2), as in RELION -- not
+    # the shell mean of each mode's own normalized correlation
+    if len(shape) == 2:
+        correlation_fn = im.compute_fourier_ring_correlation
+    else:
+        correlation_fn = im.compute_fourier_shell_correlation
+    x1 = np.asarray(jr.normal(jr.key(0), shape))
+    x2 = 0.5 * x1 + np.asarray(jr.normal(jr.key(1), shape))
+    curve, bins, _ = correlation_fn(
+        jnp.fft.rfftn(x1),
+        jnp.fft.rfftn(x2),
+        make_radial_frequency_grid(shape),
+        real_shape=shape,
+    )
+    f1, f2 = np.fft.fftn(x1), np.fft.fftn(x2)
+    k = np.meshgrid(*[np.fft.fftfreq(n) for n in shape], indexing="ij")
+    shell = np.digitize(np.sqrt(sum(ki**2 for ki in k)), np.asarray(bins), right=True)
+    shell[(0,) * len(shape)] = -1  # the zero mode is excluded
+    with np.errstate(invalid="ignore"):
+        expected = [
+            np.sum((f1 * f2.conj()).real[shell == i])
+            / np.sqrt(
+                np.sum(np.abs(f1[shell == i]) ** 2) * np.sum(np.abs(f2[shell == i]) ** 2)
+            )
+            for i in range(len(bins))
+        ]
+    np.testing.assert_allclose(curve, expected, rtol=1e-5)
+
+
+def test_binned_radial_average_is_accurate_in_float32():
+    # About a million elements per bin, beyond what one float32 sum per bin holds.
+    rng = np.random.default_rng(0)
+    radius = rng.uniform(0.0, 4.0, (2048, 2048)).astype(np.float32)
+    image = rng.uniform(1.0, 2.0, (2048, 2048)).astype(np.float32)
+    bins = np.arange(5, dtype=np.float32)
+    average = im.compute_binned_radial_average(
+        jnp.asarray(image), jnp.asarray(radius), jnp.asarray(bins)
+    )
+    index = np.digitize(radius, bins, right=True).ravel()
+    expected = np.bincount(
+        index, weights=image.ravel().astype(np.float64), minlength=5
+    ) / np.bincount(index, minlength=5)
+    np.testing.assert_allclose(np.asarray(average, np.float64), expected, rtol=1e-6)
+
+
+def test_binned_radial_average_with_fewer_elements_than_bins():
+    radius = jnp.asarray([[0.5, 1.5], [2.5, 3.5]])
+    image = jnp.asarray([[1.0, 2.0], [3.0, 4.0]])
+    average = im.compute_binned_radial_average(image, radius, jnp.arange(1.0, 9.0))
+    np.testing.assert_allclose(average[:4], [1.0, 2.0, 3.0, 4.0])
+    assert np.all(np.isnan(average[4:]))
+
+
 @pytest.mark.parametrize(
     "shape, expected",
     [
@@ -652,6 +709,32 @@ def test_spread_3d_custom_vjp(points_3d, use_erf, scalar_variance):
         atol=1e-4,
         rtol=1e-4,
     )
+
+
+@pytest.mark.parametrize("n_sigma", [3.0, 4.0])
+@pytest.mark.parametrize("width", [0.99, 1.49, 2.49])
+def test_variance_to_nspread_truncates_beyond_n_sigma(n_sigma, width):
+    # sigma = width / n_sigma pixels: just inside n_spread 2, 3 and 5 when sized
+    # by the window's width alone
+    pixel_size = 1.0
+    variance = jnp.asarray((width * pixel_size / n_sigma) ** 2)
+    n_spread = im.variance_to_nspread(variance, pixel_size, n_sigma)
+    # The window moves a pixel where x / pixel_size - n_spread / 2 is an integer
+    switch = (n_spread / 2) % 1 * pixel_size
+    left, right = (
+        spread_gaussians_2d(
+            jnp.asarray([switch + dx]),
+            jnp.zeros(1),
+            jnp.ones(1),
+            variance,
+            (16, 16),
+            pixel_size=jnp.asarray(pixel_size),
+            n_spread=n_spread,
+        )
+        for dx in (-1e-9, 1e-9)
+    )
+    tail = 0.5 * math.erfc(n_sigma / math.sqrt(2))
+    assert jnp.max(jnp.abs(right - left)) <= tail * jnp.sum(left)
 
 
 #
