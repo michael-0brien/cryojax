@@ -333,9 +333,11 @@ def test_frc_fsc_jit(shape):
 
 
 @pytest.mark.parametrize("shape", [(12, 12), (12, 11), (8, 8, 8), (8, 9, 10)])
-def test_frc_fsc_matches_full_grid_definition(shape):
+@pytest.mark.parametrize("maximum_frequency", [math.sqrt(2) / 2, 0.25])
+def test_frc_fsc_matches_full_grid_definition(shape, maximum_frequency):
     # Per shell, sum Re(F1 F2*) / sqrt(sum |F1|^2 sum |F2|^2), as in RELION -- not
-    # the shell mean of each mode's own normalized correlation
+    # the shell mean of each mode's own normalized correlation. At 0.25 most modes lie
+    # past the last bin and must be dropped from every sum.
     if len(shape) == 2:
         correlation_fn = im.compute_fourier_ring_correlation
     else:
@@ -346,6 +348,7 @@ def test_frc_fsc_matches_full_grid_definition(shape):
         jnp.fft.rfftn(x1),
         jnp.fft.rfftn(x2),
         make_radial_frequency_grid(shape),
+        maximum_frequency=maximum_frequency,
         real_shape=shape,
     )
     f1, f2 = np.fft.fftn(x1), np.fft.fftn(x2)

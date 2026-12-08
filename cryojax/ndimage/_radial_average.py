@@ -5,6 +5,8 @@ Routines to compute radial averages of images.
 import jax.numpy as jnp
 from jaxtyping import Array, Float, Inexact
 
+from ._internal import bincount, radial_digitize
+
 
 def compute_binned_radial_average(
     image: Inexact[Array, "y_dim x_dim"] | Inexact[Array, "z_dim y_dim x_dim"],
@@ -43,40 +45,26 @@ def compute_binned_radial_average(
     The binned radial averaged of `image` in bins `bins`.
     """
     # Discretize the radial grid
-    digitized_radial_grid = jnp.digitize(radial_coordinate_grid, bins, right=True)
+    digitized_radial_grid = radial_digitize(radial_coordinate_grid, bins)
     # Compute the radial profile as the (weighted) average value of the image
     # in each bin
     if weights is None:
-        numerator = _bincount(
+        numerator = bincount(
             digitized_radial_grid.ravel(), weights=image.ravel(), length=bins.size
         )
-        denominator = _bincount(digitized_radial_grid.ravel(), length=bins.size)
+        denominator = bincount(digitized_radial_grid.ravel(), length=bins.size)
     else:
         weights = jnp.broadcast_to(weights, image.shape)
-        numerator = _bincount(
+        numerator = bincount(
             digitized_radial_grid.ravel(),
             weights=(image * weights).ravel(),
             length=bins.size,
         )
-        denominator = _bincount(
+        denominator = bincount(
             digitized_radial_grid.ravel(), weights=weights.ravel(), length=bins.size
         )
 
     return numerator / denominator
-
-
-def _bincount(indices, weights=None, *, length):
-    """`jnp.bincount` into interleaved copies of the bins, summed after: a single copy
-    serialises every GPU thread on a few bins, and one float32 sum per bin loses
-    precision as it fills. As many copies as elements per bin, up to 1024, past which
-    the contention is gone.
-    """
-    copies = max(1, min(1024, indices.size // length))
-    lane = jnp.arange(indices.size, dtype=indices.dtype) % copies
-    # Out-of-range indices are dropped, as `jnp.bincount` drops them.
-    index = jnp.where(indices < length, lane * length + indices, copies * length)
-    counts = jnp.bincount(index, weights=weights, length=copies * length)
-    return counts.reshape(copies, length).sum(axis=0)
 
 
 def radial_average_to_grid(
@@ -109,7 +97,7 @@ def radial_average_to_grid(
     if interpolation_mode == "nearest":
         radial_average_on_grid = jnp.take(
             binned_radial_average,
-            jnp.digitize(radial_coordinate_grid, bins, right=True),
+            radial_digitize(radial_coordinate_grid, bins),
             mode="clip",
         )
     elif interpolation_mode == "linear":
