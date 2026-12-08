@@ -5,7 +5,7 @@ Routines to compute radial averages of images.
 import jax.numpy as jnp
 from jaxtyping import Array, Float, Inexact
 
-from ._internal import bincount, radial_digitize
+from ._internal import bincount
 
 
 def compute_binned_radial_average(
@@ -45,7 +45,7 @@ def compute_binned_radial_average(
     The binned radial averaged of `image` in bins `bins`.
     """
     # Discretize the radial grid
-    digitized_radial_grid = radial_digitize(radial_coordinate_grid, bins)
+    digitized_radial_grid = _radial_digitize(radial_coordinate_grid, bins)
     # Compute the radial profile as the (weighted) average value of the image
     # in each bin
     if weights is None:
@@ -97,7 +97,7 @@ def radial_average_to_grid(
     if interpolation_mode == "nearest":
         radial_average_on_grid = jnp.take(
             binned_radial_average,
-            radial_digitize(radial_coordinate_grid, bins),
+            _radial_digitize(radial_coordinate_grid, bins),
             mode="clip",
         )
     elif interpolation_mode == "linear":
@@ -112,3 +112,10 @@ def radial_average_to_grid(
             "interpolation modes are 'nearest' or 'linear'."
         )
     return radial_average_on_grid
+
+
+def _radial_digitize(radial_grid, bins):
+    """Each element's bin: `i` for `bins[i - 1] < r <= bins[i]`, `bins.size` past the
+    last bin. Unrolled: the default scan is ~5x slower on large grids.
+    """
+    return jnp.digitize(radial_grid, bins, right=True, method="scan_unrolled")

@@ -7,6 +7,10 @@ import jax.random as jr
 import numpy as np
 import pytest
 from cryojax.ndimage import make_frequency_grid, make_radial_frequency_grid
+from cryojax.ndimage._fourier_statistics import (
+    _make_radial_frequency_bins,
+    _radial_digitize_evenly,
+)
 from cryojax.ndimage._spreading import spread_gaussians_2d, spread_gaussians_3d
 from jax.test_util import check_grads
 
@@ -330,6 +334,18 @@ def test_frc_fsc_jit(shape):
             f"`cryojax.image.{correlation_fn.__name__}`. "
             f"Error traceback was:\n{err}"
         )
+
+
+@pytest.mark.parametrize("shape", [(96, 64), (101, 256), (49, 49, 49), (64, 96, 128)])
+@pytest.mark.parametrize("minimum_frequency", [0.0, 0.05])
+def test_fsc_bins_match_digitize(shape, minimum_frequency):
+    # Rectangular grids put modes on bin edges, where arithmetic alone breaks ties.
+    grid = make_radial_frequency_grid(shape)
+    bins = _make_radial_frequency_bins(grid.shape, minimum_frequency, math.sqrt(2) / 2)
+    np.testing.assert_array_equal(
+        _radial_digitize_evenly(grid, bins, 1.0 / max(*grid.shape)),
+        jnp.digitize(grid, bins, right=True),
+    )
 
 
 @pytest.mark.parametrize("shape", [(12, 12), (12, 11), (8, 8, 8), (8, 9, 10)])

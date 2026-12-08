@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from jaxtyping import Array, Complex, Float, Inexact
 
 from ._fourier_utils import make_rfftn_multiplicity
-from ._internal import bincount, radial_digitize
+from ._internal import bincount
 from ._radial_average import compute_binned_radial_average
 
 
@@ -254,7 +254,9 @@ def _compute_fourier_correlation(
         )
         * jnp.broadcast_to(weights, fourier_grid_1.shape)[..., None]
     )
-    index = radial_digitize(radial_frequency_grid, frequency_bins).ravel()
+    index = _radial_digitize_evenly(
+        radial_frequency_grid, frequency_bins, 1.0 / max(*fourier_grid_1.shape)
+    ).ravel()
     cross, power_1, power_2 = bincount(
         index, weights=terms.reshape(-1, 3), length=frequency_bins.size
     ).T
@@ -294,6 +296,18 @@ def _make_radial_frequency_bins(shape, minimum_frequency, maximum_frequency):
     q_step = 1.0 / max(*shape)
     n_bins = 1 + int((q_max - q_min) / q_step)
     return q_min + q_step * (jnp.arange(n_bins) + 1.5)
+
+
+def _radial_digitize_evenly(radial_grid, bins, step):
+    """`jnp.digitize(radial_grid, bins, right=True)` for bins `step` apart: each
+    radius's bin from arithmetic, at most one off, then settled by the same comparisons;
+    a search costs ~5x more.
+    """
+    n_bins = bins.size
+    guess = jnp.clip(jnp.ceil((radial_grid - bins[0]) / step), 0, n_bins).astype(int)
+    below = (guess > 0) & (bins[jnp.maximum(guess - 1, 0)] >= radial_grid)
+    above = (guess < n_bins) & (bins[jnp.minimum(guess, n_bins - 1)] < radial_grid)
+    return guess - below + above
 
 
 def _make_binning_weights(rfftn_shape, real_shape):

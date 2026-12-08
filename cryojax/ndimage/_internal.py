@@ -1,15 +1,8 @@
 """
-Helpers shared by the radial averages and the Fourier correlations.
+The bincount shared by the radial averages and the Fourier correlations.
 """
 
 import jax.numpy as jnp
-
-
-def radial_digitize(radial_grid, bins):
-    """Each element's bin: `i` for `bins[i - 1] < r <= bins[i]`, `bins.size` past the
-    last bin. Unrolled: the default scan is ~5x slower on large grids.
-    """
-    return jnp.digitize(radial_grid, bins, right=True, method="scan_unrolled")
 
 
 def bincount(indices, weights=None, *, length):
