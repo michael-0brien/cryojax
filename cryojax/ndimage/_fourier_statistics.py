@@ -242,21 +242,22 @@ def _compute_fourier_correlation(
     # Compute FSC/FRC radially averaged 1D profile, normalizing after the shell
     # sums so that each mode is weighted by its amplitude. Each shell's total weight
     # cancels in the ratio, so only the three weighted sums are taken, in one
-    # bincount: sum `s` fills bins `[s n_bins, (s + 1) n_bins)`.
-    n_bins = frequency_bins.size
-    terms = jnp.stack(
-        [
-            (fourier_grid_1 * jnp.conjugate(fourier_grid_2)).real,
-            jnp.abs(fourier_grid_1) ** 2,
-            jnp.abs(fourier_grid_2) ** 2,
-        ]
-    ) * jnp.broadcast_to(weights, fourier_grid_1.shape)
+    # bincount over rows of three.
+    terms = (
+        jnp.stack(
+            [
+                (fourier_grid_1 * jnp.conjugate(fourier_grid_2)).real,
+                jnp.abs(fourier_grid_1) ** 2,
+                jnp.abs(fourier_grid_2) ** 2,
+            ],
+            axis=-1,
+        )
+        * jnp.broadcast_to(weights, fourier_grid_1.shape)[..., None]
+    )
     index = radial_digitize(radial_frequency_grid, frequency_bins).ravel()
-    # ... an index past the last bin stays past all three
-    lanes = jnp.where(index < n_bins, index + n_bins * jnp.arange(3)[:, None], 3 * n_bins)
     cross, power_1, power_2 = bincount(
-        lanes.ravel(), weights=terms.ravel(), length=3 * n_bins
-    ).reshape(3, n_bins)
+        index, weights=terms.reshape(-1, 3), length=frequency_bins.size
+    ).T
     correlation_curve = cross / jnp.sqrt(power_1 * power_2)
     # Find where FSC/FRC drops below the specified threshold
     # TODO: Add van heel criterion.
