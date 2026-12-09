@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from jaxtyping import Array, Complex, Float, Inexact
 
 from ._fourier_utils import make_rfftn_multiplicity
+from ._internal import bincount
 from ._radial_average import compute_binned_radial_average
 
 
@@ -238,16 +239,28 @@ def _compute_fourier_correlation(
         fourier_grid_1.shape, minimum_frequency, maximum_frequency
     )
     weights = _make_binning_weights(fourier_grid_1.shape, real_shape)
-    average = lambda x: compute_binned_radial_average(
-        x, radial_frequency_grid, frequency_bins, weights=weights
-    )
     # Compute FSC/FRC radially averaged 1D profile, normalizing after the shell
-    # sums so that each mode is weighted by its amplitude
-    correlation_curve = average(
-        (fourier_grid_1 * jnp.conjugate(fourier_grid_2)).real
-    ) / jnp.sqrt(
-        average(jnp.abs(fourier_grid_1) ** 2) * average(jnp.abs(fourier_grid_2) ** 2)
+    # sums so that each mode is weighted by its amplitude. Each shell's total weight
+    # cancels in the ratio, so only the three weighted sums are taken, in one
+    # bincount over rows of three.
+    terms = (
+        jnp.stack(
+            [
+                (fourier_grid_1 * jnp.conjugate(fourier_grid_2)).real,
+                jnp.abs(fourier_grid_1) ** 2,
+                jnp.abs(fourier_grid_2) ** 2,
+            ],
+            axis=-1,
+        )
+        * jnp.broadcast_to(weights, fourier_grid_1.shape)[..., None]
     )
+    index = _radial_digitize_evenly(
+        radial_frequency_grid, frequency_bins, 1.0 / max(*fourier_grid_1.shape)
+    ).ravel()
+    cross, power_1, power_2 = bincount(
+        index, weights=terms.reshape(-1, 3), length=frequency_bins.size
+    ).T
+    correlation_curve = cross / jnp.sqrt(power_1 * power_2)
     # Find where FSC/FRC drops below the specified threshold
     # TODO: Add van heel criterion.
     where_below_threshold = jnp.where(
@@ -283,6 +296,18 @@ def _make_radial_frequency_bins(shape, minimum_frequency, maximum_frequency):
     q_step = 1.0 / max(*shape)
     n_bins = 1 + int((q_max - q_min) / q_step)
     return q_min + q_step * (jnp.arange(n_bins) + 1.5)
+
+
+def _radial_digitize_evenly(radial_grid, bins, step):
+    """`jnp.digitize(radial_grid, bins, right=True)` for bins `step` apart: each
+    radius's bin from arithmetic, at most one off, then settled by the same comparisons;
+    a search costs ~5x more.
+    """
+    n_bins = bins.size
+    guess = jnp.clip(jnp.ceil((radial_grid - bins[0]) / step), 0, n_bins).astype(int)
+    below = (guess > 0) & (bins[jnp.maximum(guess - 1, 0)] >= radial_grid)
+    above = (guess < n_bins) & (bins[jnp.minimum(guess, n_bins - 1)] < radial_grid)
+    return guess - below + above
 
 
 def _make_binning_weights(rfftn_shape, real_shape):
