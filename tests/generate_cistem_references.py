@@ -106,7 +106,9 @@ def generate_ctf_reference():
             np.array(
                 [
                     [
-                        image.ReturnComplexPixelFromLogicalCoord(int(x), int(y), 0, 0j).real
+                        image.ReturnComplexPixelFromLogicalCoord(
+                            int(x), int(y), 0, 0j
+                        ).real
                         for x in xs
                     ]
                     for y in ys
