@@ -210,6 +210,11 @@ def test_resolve_enable_pallas_invalid_type():
 # through the whole public dispatch chain just for testing.
 
 
+@pytest.mark.skipif(
+    jax.default_backend() == "gpu",
+    reason="Pallas interpret mode has no rule for the GPU kernel's masked Triton "
+    "atomic add (`_atomic_rmw_discharge_rule` raises `NotImplementedError`, JAX 0.12)",
+)
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
 def test_pallas_bwd_2d_matches_pure_jax_interpret(
