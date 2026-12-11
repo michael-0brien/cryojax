@@ -1342,10 +1342,10 @@ def test_dispatch_nufft1_rejects_dimension_mismatch(positions_shape, shape):
 
 @pytest.mark.parametrize(
     "kwargs, expected_upsampfac",
-    [({}, 1.25), ({"upsampfac": 2.0}, 2.0), ({"options": {"upsampfac": 3.0}}, 3.0)],
+    [({}, 1.25), ({"options": {"upsampfac": 3.0}}, 3.0)],
 )
 def test_dispatch_nufft1_upsampfac(monkeypatch, kwargs, expected_upsampfac):
-    """The default is 1.25, and backend `options` take precedence."""
+    """nufftax's default is 1.25, and backend `options` take precedence."""
     from cryojax.ndimage import _nufft
 
     recorded = {}
@@ -1361,7 +1361,12 @@ def test_dispatch_nufft1_upsampfac(monkeypatch, kwargs, expected_upsampfac):
     assert recorded["upsampfac"] == expected_upsampfac
 
 
-def test_dispatch_nufft1_with_upsampfac_2_reaches_eps_for_broadband_signals():
+def test_dispatch_nufft1_with_upsampfac_2_reaches_eps_for_broadband_signals(
+    monkeypatch,
+):
+    from cryojax.ndimage import _nufft
+
+    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "nufftax")
     shape = (32, 32)
     image = np.random.default_rng(0).normal(size=shape)
     fourier_image = im.dispatch_nufft1(
@@ -1369,7 +1374,7 @@ def test_dispatch_nufft1_with_upsampfac_2_reaches_eps_for_broadband_signals():
         jnp.asarray(image.ravel(), dtype=complex),
         shape,
         eps=1e-10,
-        upsampfac=2.0,
+        options={"upsampfac": 2.0},
     )
     expected = np.fft.fftn(image)
     np.testing.assert_allclose(
