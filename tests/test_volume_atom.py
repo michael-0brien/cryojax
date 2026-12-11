@@ -2153,11 +2153,16 @@ def test_fourier_nufft_limits_raise(integrator, shape, dtype, kwargs, match, for
 def test_fourier_projection_jax_finufft_skips_checks(monkeypatch):
     from cryojax.simulator._volume import gaussian_fourier
 
+    def fail(*args, **kwargs):
+        raise AssertionError("jax-finufft is not checked by cryoJAX")
+
     monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "jax-finufft")
     monkeypatch.setattr(gaussian_fourier, "CRYOJAX_FINUFFT_BACKEND", "jax-finufft")
+    monkeypatch.setattr(_nufft, "nufft_accuracy_limits", fail)
+    monkeypatch.setattr(gaussian_fourier, "nufft_accuracy_limits", fail)
     volume = _fourier_gaussian_volume(np.float64)
-    # Native: float64 at eps 1e-10, sigma 1.25 raises; jax-finufft does not check
-    integrator = cxs.GaussianFourierProjection(eps=1e-10, upsample_factor=1.25)
+    # finufft checks `eps` itself: jax-finufft 1.4 refuses one its upsampfac cannot reach
+    integrator = cxs.GaussianFourierProjection(eps=1e-6, upsample_factor=1.25)
     integrator.integrate(volume, _projection_config((32, 32), np.float64))
 
 
