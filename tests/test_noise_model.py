@@ -106,3 +106,23 @@ def test_variance_correct(variance, dim):
 def test_detector_incompatible(detector_image_model):
     with pytest.raises(ValueError):
         _ = cxs.GaussianWhiteNoiseModel(detector_image_model)
+
+
+@pytest.mark.parametrize(
+    "cls", (cxs.GaussianWhiteNoiseModel, cxs.GaussianColoredNoiseModel)
+)
+def test_noise_not_point_symmetric(cls):
+    dim = 150
+    voxel_volume = cxs.FourierVoxelGridVolume.from_real_voxel_grid(
+        np.zeros((dim, dim, dim))
+    )
+    image_config = cxs.BasicImageConfig(
+        (dim, dim), pixel_size=1.0, voltage_in_kilovolts=300.0
+    )
+    image_model = cxs.make_image_model(
+        voxel_volume, image_config, pose=cxs.EulerAnglePose()
+    )
+    noise = np.asarray(cls(image_model).compute_noise(jr.key(0)))
+    mirrored = np.roll(np.flip(noise), 1, axis=(0, 1))
+    np.testing.assert_allclose(noise.std(), 1.0, rtol=1e-2)
+    assert abs(np.corrcoef(noise.ravel(), mirrored.ravel())[0, 1]) < 0.05
