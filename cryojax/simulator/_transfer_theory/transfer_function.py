@@ -115,7 +115,8 @@ class AstigmaticCTF(AbstractCTF, strict=True):
 
         - `defocus_in_angstroms`: The mean defocus in Angstroms.
         - `astigmatism_in_angstroms`: The amount of astigmatism in Angstroms.
-        - `astigmatism_angle`: The defocus angle.
+        - `astigmatism_angle`: The angle of largest defocus in degrees, from the
+            x axis, as in CTFFIND and RELION.
         - `spherical_aberration_in_mm`: The spherical aberration coefficient in mm.
         """
         self.defocus_in_angstroms = leaf_asarray(defocus_in_angstroms, dtype=float)

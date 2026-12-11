@@ -38,11 +38,10 @@ from .common import make_frequencies_1d
 
 try:
     import jax_finufft
-    from jax_finufft.options import NestedOpts, Opts
 
     JAX_FINUFFT_IMPORT_ERROR = None
 except ModuleNotFoundError as err:
-    jax_finufft, Opts, NestedOpts = None, None, None
+    jax_finufft = None
     JAX_FINUFFT_IMPORT_ERROR = err
 
 
@@ -635,15 +634,6 @@ def _eval_separable_impl(
         )
 
 
-def _make_jax_finufft_opts(upsampfac: float):
-    assert NestedOpts is not None
-    assert Opts is not None
-    return NestedOpts(
-        forward=Opts(upsampfac=upsampfac, gpu_upsampfac=upsampfac),
-        backward=Opts(upsampfac=upsampfac, gpu_upsampfac=upsampfac),
-    )
-
-
 def _nufft2d1(
     shape: tuple[int, int],
     source: Array,
@@ -662,11 +652,8 @@ def _nufft2d1(
                 "See https://github.com/flatironinstitute/jax-finufft "
                 "for installation instructions."
             ) from JAX_FINUFFT_IMPORT_ERROR
-        opts = (
-            options.pop("opts")
-            if "opts" in options
-            else _make_jax_finufft_opts(upsampfac=default_upsampfac)
-        )
+        # Without `opts`, finufft picks `upsampfac` for `eps`
+        opts = options.pop("opts", None)
         return jax_finufft.nufft1(
             shape,
             source,
@@ -711,11 +698,8 @@ def _nufft3d1(
                 "See https://github.com/flatironinstitute/jax-finufft "
                 "for installation instructions."
             ) from JAX_FINUFFT_IMPORT_ERROR
-        opts = (
-            options.pop("opts")
-            if "opts" in options
-            else _make_jax_finufft_opts(upsampfac=default_upsampfac)
-        )
+        # Without `opts`, finufft picks `upsampfac` for `eps`
+        opts = options.pop("opts", None)
         return jax_finufft.nufft1(
             shape,
             source,
