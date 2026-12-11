@@ -189,13 +189,8 @@ class GaussianWhiteNoiseModel(AbstractGaussianNoiseModel, strict=True):
         - `filter`:
             A filter to apply to the final image.
         """
-        n_pixels = self.image_model.image_config.padded_n_pixels
-        frequency_grid = self.image_model.image_config.get_frequency_grid(
-            padding=True, physical=True, anisotropy=False
-        )
-        # Compute the zero mean variance and scale up to be independent of the number of
-        # pixels
-        std = jnp.sqrt(n_pixels * error_if_not_positive(jnp.asarray(self.variance)))
+        # The transform of real white noise, so the modes keep Hermitian symmetry
+        std = jnp.sqrt(error_if_not_positive(jnp.asarray(self.variance)))
         model = eqx.tree_at(
             lambda x: (x.image_transform, x.normalizes_signal),
             self.image_model,
@@ -204,10 +199,11 @@ class GaussianWhiteNoiseModel(AbstractGaussianNoiseModel, strict=True):
         )
         noise = model.postprocess(
             std
-            * jr.normal(rng_key, shape=frequency_grid.shape[0:-1])
+            * jnp.fft.rfftn(
+                jr.normal(rng_key, shape=self.image_model.image_config.padded_shape)
+            )
             .at[0, 0]
-            .set(0.0)
-            .astype(complex),
+            .set(0.0),
             outputs_real_space=outputs_real_space,
             mask=mask,
             filter=filter,
@@ -316,13 +312,11 @@ class GaussianColoredNoiseModel(AbstractGaussianNoiseModel, strict=True):
         - `filter`:
             A filter to apply to the final image.
         """
-        n_pixels = self.image_model.image_config.padded_n_pixels
         frequency_grid = self.image_model.image_config.get_frequency_grid(
             padding=True, physical=True, anisotropy=False
         )
-        # Compute the zero mean variance and scale up to be independent of the number of
-        # pixels
-        std = jnp.sqrt(n_pixels * self.variance_fn(frequency_grid))
+        # The transform of real white noise, so the modes keep Hermitian symmetry
+        std = jnp.sqrt(self.variance_fn(frequency_grid))
         model = eqx.tree_at(
             lambda x: (x.image_transform, x.normalizes_signal),
             self.image_model,
@@ -331,10 +325,11 @@ class GaussianColoredNoiseModel(AbstractGaussianNoiseModel, strict=True):
         )
         noise = model.postprocess(
             std
-            * jr.normal(rng_key, shape=frequency_grid.shape[0:-1])
+            * jnp.fft.rfftn(
+                jr.normal(rng_key, shape=self.image_model.image_config.padded_shape)
+            )
             .at[0, 0]
-            .set(0.0)
-            .astype(complex),
+            .set(0.0),
             outputs_real_space=outputs_real_space,
             mask=mask,
             filter=filter,

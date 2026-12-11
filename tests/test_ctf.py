@@ -83,7 +83,7 @@ def test_ctf_phase_matches_polar_form():
     wavelength = config.wavelength_in_angstroms
     defocus, astigmatism, angle_in_degrees, cs_in_mm = 12000.0, 400.0, 35.0, 2.7
     k_sqr = jnp.sum(grid**2, axis=-1)
-    azimuth = jnp.arctan2(grid[..., 0], grid[..., 1])
+    azimuth = jnp.arctan2(grid[..., 1], grid[..., 0])
     astigmatic_defocus = defocus + 0.5 * astigmatism * jnp.cos(
         2.0 * (azimuth - jnp.deg2rad(angle_in_degrees))
     )
@@ -510,8 +510,8 @@ def test_coma_matches_cistem_beam_tilt():
     """cisTEM applies a beam tilt `tau` at azimuth `alpha_tau` to its (real) CTF as
     `exp(+i phi)`, `phi = 2 pi Cs lambda^2 |k|^3 tau cos(alpha - alpha_tau)`
     (`CTF::PhaseShiftGivenBeamTiltAndShift`, without the particle-shift term). The
-    real part agrees with `AstigmaticCTF` when cisTEM is given the azimuth
-    `arctan2(k_x, k_y)` (see `generate_cistem_references.py`). `AberratedCTF` applies
+    real part agrees with `AstigmaticCTF` with cisTEM's azimuth `arctan2(k_y, k_x)`
+    (see `generate_cistem_references.py`). `AberratedCTF` applies
     `exp(-i chi_odd)`, so cisTEM's tilt is reproduced by a coma of magnitude
     `Cs tau` pointing *against* the tilt."""
     config = cxs.BasicImageConfig((32, 32), 1.2)
@@ -524,7 +524,7 @@ def test_coma_matches_cistem_beam_tilt():
         spherical_aberration_in_mm=cs_in_mm,
     )
     k = jnp.linalg.norm(grid, axis=-1)
-    azimuth = jnp.arctan2(grid[..., 0], grid[..., 1])
+    azimuth = jnp.arctan2(grid[..., 1], grid[..., 0])
     phi = (
         2
         * jnp.pi
@@ -584,11 +584,11 @@ def test_ctf_of_an_image_config_is_the_phase_on_its_grid(padding, full, offset_z
 
 
 def _apparent_parameters(defocus, astigmatism_xy, pixel_size, nominal_pixel_size, d):
-    """`M' = (p_nom / p)^2 D M D^T` for `M = df I + (1/2) [[-a0, a1], [a1, a0]]`."""
+    """`M' = (p_nom / p)^2 D M D^T` for `M = df I + (1/2) [[a0, a1], [a1, -a0]]`."""
     a0, a1 = astigmatism_xy
-    m = defocus * np.eye(2) + 0.5 * np.array([[-a0, a1], [a1, a0]])
+    m = defocus * np.eye(2) + 0.5 * np.array([[a0, a1], [a1, -a0]])
     mp = (nominal_pixel_size / pixel_size) ** 2 * d @ m @ d.T
-    return 0.5 * np.trace(mp), np.array([mp[1, 1] - mp[0, 0], 2 * mp[0, 1]])
+    return 0.5 * np.trace(mp), np.array([mp[0, 0] - mp[1, 1], 2 * mp[0, 1]])
 
 
 def _configs(pixel_size=1.1, nominal=1.06, anisotropy_xy=(0.02, -0.015)):

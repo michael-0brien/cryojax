@@ -18,12 +18,7 @@ change that motivated it.
 import os
 import tempfile
 
-import cryojax.simulator as cxs
 import numpy as np
-from cryojax.constants import PengScatteringFactorParameters
-from cryojax.io import read_atoms_from_pdb, write_volume_to_mrc
-from cryojax.ndimage import make_frequency_grid
-from cryojax.ndimage._interpolation import deconvolve_interpolation_kernel
 
 
 try:
@@ -76,12 +71,21 @@ PROJECTION_ANGLES = [
 
 
 def generate_ctf_reference():
-    """Evaluate cisTEM's CTF for each parameter set on a fixed frequency grid."""
+    """Compute cisTEM's 2D CTF for each parameter set, on the `rfft` grid of an
+    image of shape `(CTF_GRID_SIZE, CTF_GRID_SIZE)`.
+
+    cisTEM computes every pixel's azimuth itself: an all-ones spectrum is
+    multiplied by the CTF with `Image::ApplyCTF`, and read back by logical
+    Fourier coordinate, `x` the fast (column) axis and `y` the row. The result
+    is laid out as `cryojax` lays out an image's `rfft`, `[row, column] = [y, x]`
+    with `x` the half axis, so the test pins down the azimuth convention too,
+    which handing cisTEM an azimuth computed here could not.
+    """
+    n = CTF_GRID_SIZE
+    xs = np.rint(np.fft.rfftfreq(n) * n).astype(int)  # columns: 0, ..., n / 2
+    ys = np.rint(np.fft.fftfreq(n) * n).astype(int)  # rows: 0, ..., -1
     reference = []
     for defocus1, defocus2, astig_angle, kV, cs, ac, pixel_size in CTF_PARAMETERS:
-        frequency_grid = make_frequency_grid((CTF_GRID_SIZE, CTF_GRID_SIZE), pixel_size)
-        k_sqr = np.sum(np.asarray(frequency_grid) ** 2, axis=-1)
-        theta = np.arctan2(frequency_grid[..., 0], frequency_grid[..., 1])
         cistem_ctf = CistemCTF(
             kV=kV,
             cs=cs,
@@ -91,10 +95,26 @@ def generate_ctf_reference():
             astig_angle=astig_angle,
             pixel_size=pixel_size,
         )
-        evaluated = np.vectorize(lambda a, b: cistem_ctf.Evaluate(a, b))(
-            np.asarray(k_sqr).ravel() * pixel_size**2, np.asarray(theta).ravel()
+        image = Image()
+        image.Allocate(n, n, True)
+        image.SetToConstant(0.0)
+        image.ForwardFFT(True)
+        # In Fourier space, this sets every float of the buffer: each value is 1 + 1j
+        image.SetToConstant(1.0)
+        image.ApplyCTF(cistem_ctf, False, False, False)
+        reference.append(
+            np.array(
+                [
+                    [
+                        image.ReturnComplexPixelFromLogicalCoord(
+                            int(x), int(y), 0, 0j
+                        ).real
+                        for x in xs
+                    ]
+                    for y in ys
+                ]
+            )
         )
-        reference.append(evaluated.reshape(frequency_grid.shape[0:2]))
 
     return np.stack(reference).astype(np.float32)
 
@@ -107,6 +127,11 @@ def generate_projection_reference():
     pose convention from the renderer, the PDB reader, and the scattering
     factor parameters.
     """
+    import cryojax.simulator as cxs
+    from cryojax.constants import PengScatteringFactorParameters
+    from cryojax.io import read_atoms_from_pdb, write_volume_to_mrc
+    from cryojax.ndimage._interpolation import deconvolve_interpolation_kernel
+
     box_size, voxel_size = PROJECTION_BOX_SIZE, PROJECTION_VOXEL_SIZE
     atom_positions, atomic_numbers = read_atoms_from_pdb(
         os.path.join(DATA_DIR, "1uao.pdb"), center=True
