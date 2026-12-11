@@ -183,7 +183,7 @@ def test_ctf_phase_matches_polar_form():
         2.7,
     )
     k_sqr = jnp.sum(grid**2, axis=-1)
-    azimuth = jnp.arctan2(grid[..., 0], grid[..., 1])
+    azimuth = jnp.arctan2(grid[..., 1], grid[..., 0])
     astigmatic_defocus = defocus + 0.5 * astigmatism * jnp.cos(
         2.0 * (azimuth - jnp.deg2rad(angle_in_degrees))
     )
