@@ -313,7 +313,7 @@ class GaussianColoredNoiseModel(AbstractGaussianNoiseModel, strict=True):
             A filter to apply to the final image.
         """
         frequency_grid = self.image_model.image_config.get_frequency_grid(
-            padding=True, physical=True
+            padding=True, physical=True, anisotropy=False
         )
         # The transform of real white noise, so the modes keep Hermitian symmetry
         std = jnp.sqrt(self.variance_fn(frequency_grid))
@@ -366,7 +366,7 @@ class GaussianColoredNoiseModel(AbstractGaussianNoiseModel, strict=True):
         """
         n_pixels = self.image_model.image_config.n_pixels
         frequency_grid = self.image_model.image_config.get_frequency_grid(
-            padding=False, physical=True
+            padding=False, physical=True, anisotropy=False
         )
         # Compute the variance and scale up to be independent of the number of pixels
         variance = n_pixels * self.variance_fn(frequency_grid)
