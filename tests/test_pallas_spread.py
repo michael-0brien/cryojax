@@ -708,7 +708,7 @@ def test_pallas_3d_hvp_matches_pure_jax(points_3d, use_erf):
 # weights once and accumulates all directions. The pure-JAX backend, batched by JAX
 # itself, is the reference throughout.
 
-from jax._src import core as _jax_core  # noqa: E402  (jaxpr inspection only)
+from jax.extend import core as _jax_core  # noqa: E402  (jaxpr inspection only)
 
 
 def _pallas_calls(fn, *args):

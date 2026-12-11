@@ -20,7 +20,7 @@ from cryojax.ndimage import _internal
 from cryojax.ndimage._nufft import api as nufft_api, pallas_spread as nufft_pallas
 from cryojax.ndimage._nufft.kernel import make_pswf_kernel
 from cryojax.ndimage._nufft.spread import interp, interp_bwd, spread, spread_bwd
-from jax._src import core as jax_core  # jaxpr inspection only
+from jax.extend import core as jax_core  # jaxpr inspection only
 
 
 jax.config.update("jax_enable_x64", True)
