@@ -8,9 +8,9 @@ from jaxtyping import Array, Complex, Float, Inexact, PRNGKeyArray
 from .._internal import error_if_not_fractional, leaf_asarray
 from ..jax_util import FloatLike, NDArrayLike
 from ._image_config import AbstractImageConfig
+from ._internal import check_anisotropy_supported
 from ._transfer_theory import ContrastTransferTheory, WaveTransferTheory
 from ._volume import AbstractVolumeIntegrator, AbstractVolumeRepresentation
-from ._volume.internal import check_anisotropy_supported
 
 
 class AbstractScatteringTheory(eqx.Module, strict=True):

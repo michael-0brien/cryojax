@@ -19,6 +19,7 @@ from ...ndimage import (
     sample_fft_slice,
 )
 from .._image_config import AbstractImageConfig
+from .._internal import check_anisotropy_supported
 from .._pose import AbstractPose
 from .base_volume import (
     AbstractVolumeIntegrator,
@@ -26,7 +27,6 @@ from .base_volume import (
     EwaldSphereArray,
     ProjectionArray,
 )
-from .internal import check_anisotropy_supported
 
 
 def _check_voxel_array_shape(shape: tuple[int, ...], cls_name: str) -> None:
