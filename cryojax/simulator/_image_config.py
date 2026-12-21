@@ -722,11 +722,11 @@ class AnisotropicImageConfig(AbstractImageConfig, strict=True):
 
     @property
     def anisotropy_matrix(self) -> Float[Array, "... 2 2"]:
-        """`D = I + [[-e0, e1], [e1, e0]]`, for `anisotropy_xy = (e0, e1)`."""
+        """`D = I + [[e0, e1], [e1, -e0]]`, for `anisotropy_xy = (e0, e1)`."""
         anisotropy_xy = jnp.asarray(self.anisotropy_xy)
         e0, e1 = anisotropy_xy[..., 0], anisotropy_xy[..., 1]
         anisotropy = jnp.stack(
-            [jnp.stack([-e0, e1], axis=-1), jnp.stack([e1, e0], axis=-1)], axis=-2
+            [jnp.stack([e0, e1], axis=-1), jnp.stack([e1, -e0], axis=-1)], axis=-2
         )
         return jnp.eye(2) + anisotropy
 

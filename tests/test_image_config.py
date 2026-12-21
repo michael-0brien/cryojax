@@ -184,13 +184,13 @@ def test_isotropic_configs_have_identity_magnification(cls_name):
 
 @pytest.mark.parametrize("magnitude, angle", [(0.02, 0.0), (0.05, 30.0), (0.1, 125.0)])
 def test_anisotropy_matrix_stretches_along_the_anisotropy_angle(magnitude, angle):
-    """`D` stretches by `1 + a` along `(sin(angle), cos(angle))`, the direction of
-    `AstigmaticCTF.astigmatism_angle`, and compresses by `1 - a` perpendicular to it."""
+    """`D` stretches by `1 + a` along `(cos(angle), sin(angle))`, from the x axis, and
+    compresses by `1 - a` perpendicular to it."""
     config = _anisotropic_config(_anisotropy_xy(magnitude, angle))
     D = np.asarray(config.anisotropy_matrix)
     theta = np.deg2rad(angle)
-    u = np.array([np.sin(theta), np.cos(theta)])
-    w = np.array([np.cos(theta), -np.sin(theta)])
+    u = np.array([np.cos(theta), np.sin(theta)])
+    w = np.array([-np.sin(theta), np.cos(theta)])
     assert config.is_anisotropic
     np.testing.assert_allclose(D @ u, (1 + magnitude) * u, atol=1e-12)
     np.testing.assert_allclose(D @ w, (1 - magnitude) * w, atol=1e-12)

@@ -424,6 +424,40 @@ def test_ctf_of_an_image_config_is_the_phase_on_its_grid(padding, full, offset_z
     )
 
 
+@pytest.mark.parametrize("nominal_pixel_size", [None, 1.15])
+@pytest.mark.parametrize("angle", [0.0, 30.0, 75.0, 125.0])
+def test_anisotropy_angle_is_the_astigmatism_angle(angle, nominal_pixel_size):
+    """Without `Cs`, the defocus at `Dᵀk` is `defocus kᵀD²k`, and
+    `D² = (1 + a²) I + 2 (D - I)`: an astigmatism `4 a defocus` along the anisotropy
+    angle. With a nominal pixel size, it is the apparent astigmatism, scaled by
+    `(nominal_pixel_size / pixel_size)²`."""
+    shape, pixel_size, a, defocus = (32, 32), 1.2, 0.05, 15000.0
+    theta = np.deg2rad(2 * angle)
+    anisotropy_xy = (a * np.cos(theta), a * np.sin(theta))
+    if nominal_pixel_size is None:
+        apparent_config, scale = cxs.BasicImageConfig(shape, pixel_size), 1.0
+    else:
+        apparent_config = cxs.AnisotropicImageConfig(
+            shape,
+            pixel_size,
+            anisotropy_xy=anisotropy_xy,
+            nominal_pixel_size=nominal_pixel_size,
+        )
+        scale = (nominal_pixel_size / pixel_size) ** 2
+    ctf = cxs.AstigmaticCTF(defocus_in_angstroms=defocus, spherical_aberration_in_mm=0.0)
+    apparent_ctf = cxs.AstigmaticCTF(
+        defocus_in_angstroms=scale * (1 + a**2) * defocus,
+        astigmatism_in_angstroms=scale * 4 * a * defocus,
+        astigmatism_angle=angle,
+        spherical_aberration_in_mm=0.0,
+    )
+    np.testing.assert_allclose(
+        ctf(cxs.AnisotropicImageConfig(shape, pixel_size, anisotropy_xy=anisotropy_xy)),
+        apparent_ctf(apparent_config),
+        atol=1e-10,
+    )
+
+
 # ── The nominal pixel size ───────────────────────────────────────────────────
 
 
