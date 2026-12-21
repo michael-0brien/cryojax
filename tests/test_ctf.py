@@ -6,14 +6,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from cryojax.constants import wavelength_from_kilovolts
 from cryojax.simulator._transfer_theory.internal import (
     compute_even_aberration_phase_shifts,
     compute_odd_aberration_phase_shifts,
 )
-
-
-_WAVELENGTH = float(wavelength_from_kilovolts(300.0))
 
 
 def _polar_to_xy(magnitude, angle_in_degrees, fold):
@@ -392,46 +388,6 @@ def test_ewald_sphere_with_odd_aberrations_raises():
         transfer_theory.propagate_object(
             _ewald_spectrum(shape), config, is_ewald_sphere=True
         )
-
-
-def test_coma_matches_cistem_beam_tilt():
-    """cisTEM applies a beam tilt `tau` at azimuth `alpha_tau` to its (real) CTF as
-    `exp(+i phi)`, `phi = 2 pi Cs lambda^2 |k|^3 tau cos(alpha - alpha_tau)`
-    (`CTF::PhaseShiftGivenBeamTiltAndShift`, without the particle-shift term). The
-    real part agrees with `AstigmaticCTF` with cisTEM's azimuth `arctan2(k_y, k_x)`
-    (see `generate_cistem_references.py`). `AberratedCTF` applies
-    `exp(-i chi_odd)`, so cisTEM's tilt is reproduced by a coma of magnitude
-    `Cs tau` pointing *against* the tilt."""
-    config = cxs.BasicImageConfig((32, 32), 1.2)
-    grid = config.get_frequency_grid()
-    cs_in_mm, tilt_in_mrad, tilt_angle = 2.7, 0.5, 40.0
-    astigmatic_ctf = cxs.AstigmaticCTF(
-        defocus_in_angstroms=15000.0,
-        astigmatism_in_angstroms=200.0,
-        astigmatism_angle=20.0,
-        spherical_aberration_in_mm=cs_in_mm,
-    )
-    k = jnp.linalg.norm(grid, axis=-1)
-    azimuth = jnp.arctan2(grid[..., 1], grid[..., 0])
-    phi = (
-        2
-        * jnp.pi
-        * (cs_in_mm * 1e7)
-        * _WAVELENGTH**2
-        * k**3
-        * (tilt_in_mrad * 1e-3)
-        * jnp.cos(azimuth - jnp.deg2rad(tilt_angle))
-    )
-    expected = astigmatic_ctf(config, amplitude_contrast_ratio=0.07) * jnp.exp(1.0j * phi)
-    ctf = cxs.AberratedCTF(
-        astigmatic_ctf.defocus_in_um,
-        astigmatic_ctf.astigmatism_xy_in_um,
-        cs_in_mm,
-        coma_xy_in_um=-cs_in_mm * tilt_in_mrad * _polar_to_xy(1.0, tilt_angle, 1),
-    )
-    np.testing.assert_allclose(
-        ctf(config, amplitude_contrast_ratio=0.07), expected, atol=1e-10
-    )
 
 
 # ── The image config ─────────────────────────────────────────────────────────

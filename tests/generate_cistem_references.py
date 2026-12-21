@@ -1,9 +1,8 @@
 """Regenerate the cisTEM reference data used by `test_agree_with_cistem.py`.
 
 `pycistem` is *not* a test dependency. Instead, the values cisTEM produces are
-frozen into `tests/data/cistem_ctf.npz` and `tests/data/cistem_projection.npz`,
-so that the tests run everywhere without it (its wheels are Linux-only and
-capped at Python < 3.12).
+frozen into `tests/data/cistem_*.npz`, so that the tests run everywhere without it
+(its wheels are Linux-only and capped at Python < 3.12).
 
 Run this script to re-validate `cryojax` against cisTEM, for example after
 changing a convention that these tests pin down:
@@ -11,7 +10,7 @@ changing a convention that these tests pin down:
     pip install 'pycistem==0.4.1'
     python tests/generate_cistem_references.py
 
-It rewrites both `.npz` files in place. Commit the result together with the
+It rewrites the `.npz` files in place. Commit the result together with the
 change that motivated it.
 """
 
@@ -49,6 +48,15 @@ CTF_PARAMETERS = [
     (12000.0, 3895.0, 45.0, 200.0, 2.7, 0.07, 2.2),
 ]
 
+# Beam tilt: `CTF_PARAMETERS`' columns, then `(beam_tilt_x, beam_tilt_y)` in radians
+BEAM_TILT_PARAMETERS = [
+    (15100.0, 14900.0, 20.0, 300.0, 2.7, 0.07, 1.2, 0.5e-3, 0.0),
+    (15100.0, 14900.0, 20.0, 300.0, 2.7, 0.07, 1.2, 0.0, -0.5e-3),
+    (12000.0, 9000.0, 75.0, 300.0, 2.7, 0.07, 0.9, 0.383e-3, 0.321e-3),
+    (24000.0, 24000.0, 0.0, 200.0, 2.7, 0.1, 1.5, -1.0e-3, 0.4e-3),
+    (9000.0, 7000.0, 180.0, 300.0, 0.01, 0.07, 1.0, 1.0e-3, 1.0e-3),
+]
+
 # Projection: this test pins down the pose (Euler angle) convention, so it spends
 # its resolution budget on angular coverage rather than on a large box. Includes
 # the `theta = 0` and `theta = 180` gimbal cases, negative angles, and wrap-around.
@@ -81,9 +89,6 @@ def generate_ctf_reference():
     with `x` the half axis, so the test pins down the azimuth convention too,
     which handing cisTEM an azimuth computed here could not.
     """
-    n = CTF_GRID_SIZE
-    xs = np.rint(np.fft.rfftfreq(n) * n).astype(int)  # columns: 0, ..., n / 2
-    ys = np.rint(np.fft.fftfreq(n) * n).astype(int)  # rows: 0, ..., -1
     reference = []
     for defocus1, defocus2, astig_angle, kV, cs, ac, pixel_size in CTF_PARAMETERS:
         cistem_ctf = CistemCTF(
@@ -95,28 +100,63 @@ def generate_ctf_reference():
             astig_angle=astig_angle,
             pixel_size=pixel_size,
         )
-        image = Image()
-        image.Allocate(n, n, True)
-        image.SetToConstant(0.0)
-        image.ForwardFFT(True)
-        # In Fourier space, this sets every float of the buffer: each value is 1 + 1j
-        image.SetToConstant(1.0)
-        image.ApplyCTF(cistem_ctf, False, False, False)
-        reference.append(
-            np.array(
-                [
-                    [
-                        image.ReturnComplexPixelFromLogicalCoord(
-                            int(x), int(y), 0, 0j
-                        ).real
-                        for x in xs
-                    ]
-                    for y in ys
-                ]
-            )
-        )
+        reference.append(_apply_ctf_to_ones(cistem_ctf, apply_beam_tilt=False).real)
 
     return np.stack(reference).astype(np.float32)
+
+
+def generate_beam_tilt_reference():
+    """Compute cisTEM's complex 2D CTF with a beam tilt for each parameter set, as
+    `generate_ctf_reference` does. The beam tilt multiplies the real CTF by a phase
+    (`CTF::EvaluateBeamTiltPhaseShift`), which cisTEM evaluates on its own azimuths.
+    """
+    reference = []
+    for (
+        defocus1,
+        defocus2,
+        astig_angle,
+        kV,
+        cs,
+        ac,
+        pixel_size,
+        beam_tilt_x,
+        beam_tilt_y,
+    ) in BEAM_TILT_PARAMETERS:
+        cistem_ctf = CistemCTF(
+            kV=kV,
+            cs=cs,
+            ac=ac,
+            defocus1=defocus1,
+            defocus2=defocus2,
+            astig_angle=astig_angle,
+            pixel_size=pixel_size,
+            beam_tilt_x=beam_tilt_x,
+            beam_tilt_y=beam_tilt_y,
+        )
+        reference.append(
+            _apply_ctf_to_ones(cistem_ctf, apply_beam_tilt=True) / (1.0 + 1.0j)
+        )
+
+    return np.stack(reference).astype(np.complex64)
+
+
+def _apply_ctf_to_ones(cistem_ctf, apply_beam_tilt):
+    n = CTF_GRID_SIZE
+    xs = np.rint(np.fft.rfftfreq(n) * n).astype(int)  # columns: 0, ..., n / 2
+    ys = np.rint(np.fft.fftfreq(n) * n).astype(int)  # rows: 0, ..., -1
+    image = Image()
+    image.Allocate(n, n, True)
+    image.SetToConstant(0.0)
+    image.ForwardFFT(True)
+    # In Fourier space, this sets every float of the buffer: each value is 1 + 1j
+    image.SetToConstant(1.0)
+    image.ApplyCTF(cistem_ctf, False, apply_beam_tilt, False)
+    return np.array(
+        [
+            [image.ReturnComplexPixelFromLogicalCoord(int(x), int(y), 0, 0j) for x in xs]
+            for y in ys
+        ]
+    )
 
 
 def generate_projection_reference():
@@ -189,6 +229,15 @@ if __name__ == "__main__":
         ctf=ctf,
     )
 
+    beam_tilt = generate_beam_tilt_reference()
+    beam_tilt_path = os.path.join(DATA_DIR, "cistem_beam_tilt.npz")
+    np.savez_compressed(
+        beam_tilt_path,
+        grid_size=np.asarray(CTF_GRID_SIZE),
+        parameters=np.asarray(BEAM_TILT_PARAMETERS, dtype=np.float64),
+        ctf=beam_tilt,
+    )
+
     volume, projections = generate_projection_reference()
     projection_path = os.path.join(DATA_DIR, "cistem_projection.npz")
     np.savez_compressed(
@@ -200,5 +249,5 @@ if __name__ == "__main__":
         projections=projections,
     )
 
-    for path in (ctf_path, projection_path):
+    for path in (ctf_path, beam_tilt_path, projection_path):
         print(f"wrote {path} ({os.path.getsize(path) / 1e6:.3f} MB)")

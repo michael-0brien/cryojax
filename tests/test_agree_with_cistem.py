@@ -21,6 +21,7 @@ from cryojax.simulator import AstigmaticCTF, EulerAnglePose
 
 _DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 _CTF_REFERENCE = np.load(os.path.join(_DATA_DIR, "cistem_ctf.npz"))
+_BEAM_TILT_REFERENCE = np.load(os.path.join(_DATA_DIR, "cistem_beam_tilt.npz"))
 _PROJECTION_REFERENCE = np.load(os.path.join(_DATA_DIR, "cistem_projection.npz"))
 
 
@@ -65,6 +66,48 @@ def test_ctf_with_cistem(index):
 
     np.testing.assert_allclose(ctf, cistem_ctf, atol=1e-3)
     np.testing.assert_allclose(spectrum1D, cisTEM_spectrum1D, atol=1e-4)
+
+
+@pytest.mark.parametrize("index", range(len(_BEAM_TILT_REFERENCE["parameters"])))
+def test_coma_matches_cistem_beam_tilt(index):
+    """cisTEM applies a beam tilt `tau` to its real CTF as `exp(+i phi)`,
+    `phi = 2 pi Cs lambda^2 |k|^2 (k . tau)` (`CTF::PhaseShiftGivenBeamTiltAndShift`,
+    with no particle shift). `AberratedCTF` applies `exp(-i chi_odd)`, so cisTEM's
+    tilt is a coma of `Cs tau` pointing against the tilt."""
+    (
+        defocus1,
+        defocus2,
+        astig_angle,
+        kV,
+        cs,
+        ac,
+        pixel_size,
+        beam_tilt_x,
+        beam_tilt_y,
+    ) = _BEAM_TILT_REFERENCE["parameters"][index]
+    cistem_ctf = _BEAM_TILT_REFERENCE["ctf"][index]
+    grid_size = int(_BEAM_TILT_REFERENCE["grid_size"])
+    config = cxs.BasicImageConfig(
+        (grid_size, grid_size), pixel_size, voltage_in_kilovolts=kV
+    )
+    astigmatic_ctf = AstigmaticCTF(
+        defocus_in_angstroms=(defocus1 + defocus2) / 2,
+        astigmatism_in_angstroms=defocus1 - defocus2,
+        astigmatism_angle=astig_angle,
+        spherical_aberration_in_mm=cs,
+    )
+    # mm times mrad is µm
+    beam_tilt_in_mrad = 1e3 * np.array([beam_tilt_x, beam_tilt_y])
+    ctf = cxs.AberratedCTF(
+        astigmatic_ctf.defocus_in_um,
+        astigmatic_ctf.astigmatism_xy_in_um,
+        cs,
+        coma_xy_in_um=-cs * beam_tilt_in_mrad,
+    )
+
+    np.testing.assert_allclose(
+        ctf(config, amplitude_contrast_ratio=ac), cistem_ctf, atol=1e-3
+    )
 
 
 @pytest.mark.parametrize(
