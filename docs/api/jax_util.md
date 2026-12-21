@@ -21,10 +21,6 @@ To make use of the full power of JAX, it is highly recommended to learn about [e
 ::: cryojax.jax_util.maybe_error_if
 
 
-## Interoperability with `lineax`
-
-::: cryojax.jax_util.make_linear_operator
-
 ## Extra type hints using `jaxtyping`
 
 ::: cryojax.jax_util.NDArrayLike

@@ -50,7 +50,6 @@ plugins:
             - equinox.Module
             - mdtraj.Topology
             - pandas.DataFrame
-            - lineax.FunctionLinearOperator
     - mkdocstrings:
         handlers:
           python:

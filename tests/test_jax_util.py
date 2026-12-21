@@ -1,20 +1,10 @@
 import cryojax.jax_util as jxu
-import cryojax.simulator as cxs
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from cryojax.io import read_array_from_mrc
 from jaxtyping import Array
-
-
-try:
-    import lineax as lx
-except ModuleNotFoundError:
-    lx = None
-
-_skip_without_lineax = pytest.mark.skipif(lx is None, reason="lineax not installed")
 
 
 #
@@ -92,82 +82,3 @@ def test_bscan_remainder(batch_size, dim):
 
     xs = jnp.zeros(dim)
     np.testing.assert_allclose(jxu.filter_bmap(f, xs, batch_size=batch_size), f(xs))
-
-
-#
-# Linear operators
-#
-@pytest.fixture
-def voxel_info(sample_mrc_path):
-    return read_array_from_mrc(sample_mrc_path, loads_grid_spacing=True)
-
-
-@pytest.fixture
-def voxel_volume(voxel_info):
-    return cxs.FourierVoxelGridVolume.from_real_voxel_grid(voxel_info[0], pad_scale=1.3)
-
-
-@pytest.fixture
-def voxel_size(voxel_info):
-    return voxel_info[1]
-
-
-@pytest.fixture
-def image_config(voxel_volume, voxel_size):
-    shape = voxel_volume.shape[0:2]
-    return cxs.BasicImageConfig(
-        shape=(int(0.9 * shape[0]), int(0.9 * shape[1])),
-        pixel_size=voxel_size,
-        voltage_in_kilovolts=300.0,
-        padded_shape=shape,
-    )
-
-
-@pytest.fixture
-def image_model(voxel_volume, image_config):
-    pose = cxs.EulerAnglePose()
-    return cxs.make_image_model(voxel_volume, image_config, pose)
-
-
-@_skip_without_lineax
-def test_simulate_equality(image_model):
-    linear_operator, vector = jxu.make_linear_operator(
-        fn=lambda x: x.simulate(),
-        args=image_model,
-        where_vector=lambda x: x.volume.values,
-    )
-    image_cxs = image_model.simulate()
-    image_lx = linear_operator.mv(vector)
-    np.testing.assert_allclose(image_cxs, image_lx)
-
-
-@_skip_without_lineax
-def test_linear_transpose(image_model):
-    where_vector = lambda x: x.volume.values
-    linear_operator, _ = jxu.make_linear_operator(
-        fn=lambda x: x.simulate(),
-        args=image_model,
-        where_vector=where_vector,
-    )
-    voxel_grid = where_vector(image_model)
-    backprojection = where_vector(
-        linear_operator.T.mv(jnp.zeros(image_model.image_config.shape))
-    )
-    assert voxel_grid.shape == backprojection.shape
-
-
-@_skip_without_lineax
-def test_bad_linear_transpose(sample_pdb_path, image_config):
-    image_model = cxs.make_image_model(
-        cxs.load_tabulated_volume(sample_pdb_path, output_type=cxs.GaussianMixtureVolume),
-        image_config,
-        pose=cxs.EulerAnglePose(),
-    )
-    where_vector = lambda x: x.volume.positions
-    linear_operator, _ = jxu.make_linear_operator(
-        fn=lambda x: x.simulate(),
-        args=image_model,
-        where_vector=where_vector,
-    )
-    with pytest.raises(Exception):
-        linear_operator.T

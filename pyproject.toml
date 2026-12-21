@@ -34,8 +34,7 @@ dev = [
     "pre-commit"
 ]
 extras = [
-    "jax-finufft>=1.2.0",
-    "lineax"
+    "jax-finufft>=1.2.0"
 ]
 docs = [
     "cryojax[extras]",
