@@ -57,6 +57,19 @@ BEAM_TILT_PARAMETERS = [
     (9000.0, 7000.0, 180.0, 300.0, 0.01, 0.07, 1.0, 1.0e-3, 1.0e-3),
 ]
 
+# Magnification distortion: `(angle, major, minor)` of
+# `Image::CorrectMagnificationDistortion`, with `major + minor = 2`, applied to round
+# gaussians at `ANISOTROPY_CENTERS` (pixels from the box center, `(x, y)`)
+ANISOTROPY_BOX_SIZE = 96
+ANISOTROPY_SIGMA = 6.0
+ANISOTROPY_CENTERS = [(0.0, 0.0), (16.0, 6.0), (-9.0, 18.0), (-20.0, -10.0)]
+ANISOTROPY_PARAMETERS = [
+    (0.0, 1.03, 0.97),
+    (30.0, 1.05, 0.95),
+    (-75.0, 1.04, 0.96),
+    (125.0, 1.02, 0.98),
+]
+
 # Projection: this test pins down the pose (Euler angle) convention, so it spends
 # its resolution budget on angular coverage rather than on a large box. Includes
 # the `theta = 0` and `theta = 180` gimbal cases, negative angles, and wrap-around.
@@ -159,6 +172,34 @@ def _apply_ctf_to_ones(cistem_ctf, apply_beam_tilt):
     )
 
 
+def generate_anisotropy_reference():
+    """Correct an image of round gaussians for each magnification distortion with
+    `Image::CorrectMagnificationDistortion`.
+
+    cisTEM leaves the pixels it would sample from outside the box undefined, so only a
+    disk around the center, where every sample is inside, is kept; the rest is zero
+    and the disk is returned as a mask.
+    """
+    n = ANISOTROPY_BOX_SIZE
+    y, x = np.mgrid[0:n, 0:n] - n // 2
+    image = sum(
+        np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * ANISOTROPY_SIGMA**2))
+        for cx, cy in ANISOTROPY_CENTERS
+    ).astype(np.float32)
+    references, masks = [], []
+    for angle, major, minor in ANISOTROPY_PARAMETERS:
+        cistem_image = Image()
+        cistem_image.Allocate(n, n, True)
+        np.asarray(cistem_image.real_values)[...] = image
+        cistem_image.CorrectMagnificationDistortion(angle, major, minor)
+        # Output pixels within this radius sample within `n / 2 - 1` of the center
+        mask = np.hypot(x, y) <= (n // 2 - 1) * min(major, minor, 1.0)
+        references.append(np.where(mask, np.asarray(cistem_image.real_values), 0.0))
+        masks.append(mask)
+
+    return np.stack(references).astype(np.float32), np.stack(masks)
+
+
 def generate_projection_reference():
     """Project a rendered volume at each pose using cisTEM's slice extraction.
 
@@ -238,6 +279,18 @@ if __name__ == "__main__":
         ctf=beam_tilt,
     )
 
+    anisotropy, anisotropy_masks = generate_anisotropy_reference()
+    anisotropy_path = os.path.join(DATA_DIR, "cistem_anisotropy.npz")
+    np.savez_compressed(
+        anisotropy_path,
+        box_size=np.asarray(ANISOTROPY_BOX_SIZE),
+        sigma=np.asarray(ANISOTROPY_SIGMA),
+        centers=np.asarray(ANISOTROPY_CENTERS, dtype=np.float64),
+        parameters=np.asarray(ANISOTROPY_PARAMETERS, dtype=np.float64),
+        images=anisotropy,
+        masks=anisotropy_masks,
+    )
+
     volume, projections = generate_projection_reference()
     projection_path = os.path.join(DATA_DIR, "cistem_projection.npz")
     np.savez_compressed(
@@ -249,5 +302,5 @@ if __name__ == "__main__":
         projections=projections,
     )
 
-    for path in (ctf_path, beam_tilt_path, projection_path):
+    for path in (ctf_path, beam_tilt_path, anisotropy_path, projection_path):
         print(f"wrote {path} ({os.path.getsize(path) / 1e6:.3f} MB)")

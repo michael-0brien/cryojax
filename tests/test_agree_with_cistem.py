@@ -22,6 +22,7 @@ from cryojax.simulator import AstigmaticCTF, EulerAnglePose
 _DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 _CTF_REFERENCE = np.load(os.path.join(_DATA_DIR, "cistem_ctf.npz"))
 _BEAM_TILT_REFERENCE = np.load(os.path.join(_DATA_DIR, "cistem_beam_tilt.npz"))
+_ANISOTROPY_REFERENCE = np.load(os.path.join(_DATA_DIR, "cistem_anisotropy.npz"))
 _PROJECTION_REFERENCE = np.load(os.path.join(_DATA_DIR, "cistem_projection.npz"))
 
 
@@ -107,6 +108,32 @@ def test_coma_matches_cistem_beam_tilt(index):
 
     np.testing.assert_allclose(
         ctf(config, amplitude_contrast_ratio=ac), cistem_ctf, atol=1e-3
+    )
+
+
+@pytest.mark.parametrize("index", range(len(_ANISOTROPY_REFERENCE["parameters"])))
+def test_anisotropy_matches_cistem_magnification_distortion(index):
+    """`Image::CorrectMagnificationDistortion(angle, major, minor)` stretches an image by
+    `major` along `-angle` (clockwise from x) and by `minor` across it: for
+    `major + minor = 2`, the anisotropy `(major - minor) / 2` at `-angle`. Compared on
+    round gaussians at cryoJAX's specimen coordinates, where cisTEM's bilinear
+    interpolation is accurate to within 7e-3."""
+    angle, major, minor = _ANISOTROPY_REFERENCE["parameters"][index]
+    box_size = int(_ANISOTROPY_REFERENCE["box_size"])
+    sigma = float(_ANISOTROPY_REFERENCE["sigma"])
+    mask = _ANISOTROPY_REFERENCE["masks"][index]
+    a, theta = (major - minor) / 2, np.deg2rad(-2 * angle)
+    config = cxs.AnisotropicImageConfig(
+        (box_size, box_size), 1.0, anisotropy_xy=(a * np.cos(theta), a * np.sin(theta))
+    )
+    coordinates = np.asarray(config.get_coordinate_grid())
+    image = sum(
+        np.exp(-np.sum((coordinates - center) ** 2, axis=-1) / (2 * sigma**2))
+        for center in _ANISOTROPY_REFERENCE["centers"]
+    )
+
+    np.testing.assert_allclose(
+        image[mask], _ANISOTROPY_REFERENCE["images"][index][mask], atol=1e-2
     )
 
 
