@@ -37,6 +37,7 @@ from ._fourier_statistics import (
 )
 from ._fourier_utils import (
     convert_fftn_to_rfftn as convert_fftn_to_rfftn,
+    convert_rfftn_to_fftn as convert_rfftn_to_fftn,
     enforce_rfftn_self_conjugates as enforce_rfftn_self_conjugates,
     make_fftshift_phase as make_fftshift_phase,
     make_rfftn_multiplicity as make_rfftn_multiplicity,
@@ -54,6 +55,7 @@ from ._normalize import (
     standardize_fft as standardize_fft,
     standardize_image as standardize_image,
 )
+from ._nufft import dispatch_nufft1 as dispatch_nufft1
 from ._operators import (
     AbstractFourierOperator as AbstractFourierOperator,
     AbstractRealOperator as AbstractRealOperator,

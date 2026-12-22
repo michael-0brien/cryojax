@@ -127,6 +127,71 @@ def test_fourier_crop_downsample_matches_directly_rendered_gaussian(
     np.testing.assert_allclose(downsampled, coarse_gaussian, atol=2e-2)
 
 
+def _band_limited_gaussian_rfft(grid_shape, field_shape, band_shape):
+    """The rfft, on `grid_shape` with its origin at pixel `n // 2`, of an off-center
+    gaussian kept to the modes `|k| <= band / 2` per axis. Frequencies are `k / field`,
+    so grids of different shapes sample the same function over the same field."""
+    modes = [np.fft.fftfreq(n) * n for n in grid_shape[:-1]]
+    modes.append(np.arange(grid_shape[-1] // 2 + 1))
+    k = np.meshgrid(*modes, indexing="ij")
+    q = [k_i / n_i for k_i, n_i in zip(k, field_shape)]
+    offset = (1.3, -2.1, 0.7)[: len(grid_shape)]
+    spectrum = (
+        math.prod(grid_shape)
+        * np.exp(-2 * np.pi**2 * 4.0 * sum(q_i**2 for q_i in q))
+        * np.exp(-2j * np.pi * sum(q_i * a for q_i, a in zip(q, offset)))
+        * np.exp(-2j * np.pi * sum(k_i * (n // 2) / n for k_i, n in zip(k, grid_shape)))
+    )
+    inside = np.all([np.abs(k_i) <= b / 2 for k_i, b in zip(k, band_shape)], axis=0)
+    return np.where(inside, spectrum, 0.0)
+
+
+@pytest.mark.parametrize(
+    "shape, new_shape",
+    (
+        ((32, 32), (16, 16)),
+        ((32, 32), (15, 15)),
+        ((33, 33), (16, 16)),
+        ((31, 32), (15, 16)),
+        ((16, 16, 16), (8, 8, 8)),
+    ),
+)
+def test_fourier_crop_to_shape_nests_band_limited(shape, new_shape):
+    spectrum = _band_limited_gaussian_rfft(shape, shape, new_shape)
+    image = np.fft.irfftn(spectrum, s=shape, axes=tuple(range(len(shape))))
+    expected = _band_limited_gaussian_rfft(new_shape, shape, new_shape)
+    got = im.fourier_crop_to_shape(
+        image, new_shape, outputs_real_space=False, preserve_mean=True
+    )
+    np.testing.assert_allclose(got, expected, atol=1e-10 * np.abs(expected).max())
+
+
+@pytest.mark.parametrize(
+    "shape, new_shape",
+    (((32, 32), (15, 15)), ((33, 31), (16, 15)), ((32, 32), (16, 16))),
+)
+def test_fourier_crop_to_shape_complex_matches_real_parts(shape, new_shape):
+    # Without content at the new Nyquist, where a complex signal's -n/2 and +n/2 modes
+    # are independent, so that only the centering is compared
+    band = tuple(n - 1 for n in new_shape)
+    spectrum = _band_limited_gaussian_rfft(shape, shape, band)
+    x = np.fft.irfftn(spectrum, s=shape, axes=tuple(range(len(shape))))
+    y = np.roll(x, (3, -2), axis=(0, 1))
+    got = im.fourier_crop_to_shape(x + 1j * y, new_shape)
+    want = im.fourier_crop_to_shape(x, new_shape) + 1j * im.fourier_crop_to_shape(
+        y, new_shape
+    )
+    np.testing.assert_allclose(got, want, atol=1e-10)
+
+
+@pytest.mark.parametrize("is_complex", (False, True))
+@pytest.mark.parametrize("new_shape", ((10, 10), (8, 10), (4, 4, 4)))
+def test_fourier_crop_to_shape_rejects_bad_shapes(is_complex, new_shape):
+    image = jnp.zeros((8, 8), complex if is_complex else float)
+    with pytest.raises(ValueError, match="fourier_crop_to_shape"):
+        im.fourier_crop_to_shape(image, new_shape)
+
+
 #
 # Cropping and padding
 #
@@ -579,6 +644,51 @@ def test_enforce_rfftn_self_conjugates(shape, includes_dc, mode):
             np.testing.assert_array_equal(result[idx], arr[idx])
 
 
+@pytest.mark.parametrize("shape", [(8, 8), (8, 9), (9, 8), (6, 8, 8), (6, 8, 9)])
+def test_convert_fftn_to_rfftn_matches_rfftn_on_real_input(shape):
+    x = jr.normal(jr.key(0), shape)
+    got = im.convert_fftn_to_rfftn(jnp.fft.fftn(x), mode=None)
+    np.testing.assert_allclose(got, jnp.fft.rfftn(x), atol=1e-10)
+
+
+@pytest.mark.parametrize("shape", [(8, 8), (7, 8), (6, 8, 8)])
+def test_convert_fftn_to_rfftn_nyquist_column_is_positive_frequency(shape):
+    # A spectrum sampled at the fftfreq frequencies, hermitian as a function of q but
+    # with different values at -1/2 and +1/2: its rfft Nyquist column must hold +1/2
+    def spectrum(*q):
+        offset = (0.3, -0.7, 0.45)[: len(q)]
+        return np.exp(-sum(qi**2 for qi in q)) * np.exp(
+            -2j * np.pi * sum(qi * a for qi, a in zip(q, offset))
+        )
+
+    q_leading = np.meshgrid(*(np.fft.fftfreq(n) for n in shape[:-1]), indexing="ij")
+    q_full = np.meshgrid(*(np.fft.fftfreq(n) for n in shape), indexing="ij")
+    got = np.asarray(im.convert_fftn_to_rfftn(jnp.asarray(spectrum(*q_full)), mode=None))
+    expected = spectrum(*q_leading, 0.5)
+    # Where a leading frequency is also at -1/2, the column holds the opposite corner
+    mask = np.all([q != -0.5 for q in q_leading], axis=0)
+    np.testing.assert_allclose(got[..., -1][mask], expected[mask], atol=1e-12)
+
+
+@pytest.mark.parametrize("shape", [(8, 8), (8, 9), (6, 8, 8), (7, 6, 9)])
+def test_convert_rfftn_to_fftn_round_trips_any_rfft(shape):
+    # Not hermitian on the last Nyquist column, as a sampled spectrum is not
+    rng = np.random.default_rng(0)
+    rfft_shape = shape[:-1] + (shape[-1] // 2 + 1,)
+    spectrum = rng.normal(size=rfft_shape) + 1j * rng.normal(size=rfft_shape)
+    got = im.convert_fftn_to_rfftn(
+        im.convert_rfftn_to_fftn(jnp.asarray(spectrum), shape), mode=None
+    )
+    np.testing.assert_allclose(got, spectrum, atol=1e-12)
+
+
+@pytest.mark.parametrize("shape", [(8, 8), (8, 9), (9, 8), (6, 8, 8), (7, 6, 9)])
+def test_convert_rfftn_to_fftn_matches_fftn_on_real_input(shape):
+    x = jr.normal(jr.key(0), shape)
+    got = im.convert_rfftn_to_fftn(jnp.fft.rfftn(x), shape)
+    np.testing.assert_allclose(got, jnp.fft.fftn(x), atol=1e-10)
+
+
 def test_operators_instantiate():
     frequency_grid_1d = im.make_1d_frequency_grid(10)
     frequency_grid_2d = im.make_frequency_grid((10, 10))
@@ -842,25 +952,28 @@ def test_sample_fft_slice_shape_check():
         im.sample_fft_slice(grid, frequency_slice)
 
 
-def test_ewald_sphere_from_slice_curvature():
+@pytest.mark.parametrize("matrix", [np.eye(2), np.array([[0.97, 0.04], [0.04, 1.03]])])
+def test_ewald_sphere_from_slice_curvature(matrix):
     # For an unrotated slice, the Ewald surface keeps the in-plane
-    # coordinates and displaces out of plane by `(wavelength / voxel_size) *
-    # |q|**2 / 2` along the slice normal. The `wavelength=0` call gives the
-    # flat, fully-reconstructed slice used as the in-plane reference.
+    # coordinates and displaces out of plane by `-(wavelength / voxel_size) *
+    # |q|**2 / 2` along the slice normal, also when `matrix` shears the slice so that
+    # its steps are not orthogonal. The `wavelength=0` call gives the flat slice used
+    # as the in-plane reference.
     N, voxel_size, wavelength = 16, 1.3, 0.02
     frequency_slice = im.make_frequency_slice((N, N), fftshifted=True)
+    frequency_slice = frequency_slice.at[..., :2].set(frequency_slice[..., :2] @ matrix)
     flat = im.ewald_sphere_from_slice(frequency_slice, voxel_size, 0.0)
     surface = im.ewald_sphere_from_slice(frequency_slice, voxel_size, wavelength)
 
-    assert surface.shape == (1, N, N, 3)
-    # The `wavelength=0` surface is flat (no out-of-plane displacement).
-    np.testing.assert_allclose(flat[..., 2], 0.0, atol=1e-6)
+    assert surface.shape == (1, N, N // 2 + 1, 3)
+    # The `wavelength=0` surface is the slice itself.
+    np.testing.assert_allclose(flat, frequency_slice, atol=1e-12)
     # In-plane coordinates are unchanged by the curving.
-    np.testing.assert_allclose(surface[..., 0:2], flat[..., 0:2], atol=1e-6)
+    np.testing.assert_allclose(surface[..., 0:2], flat[..., 0:2], atol=1e-12)
     # Out-of-plane displacement matches the analytic Ewald curvature.
     q_squared = flat[..., 0] ** 2 + flat[..., 1] ** 2
-    predicted_z = (wavelength / voxel_size) * q_squared / 2
-    np.testing.assert_allclose(surface[..., 2], predicted_z, atol=1e-6)
+    predicted_z = -(wavelength / voxel_size) * q_squared / 2
+    np.testing.assert_allclose(surface[..., 2], predicted_z, atol=1e-12)
 
 
 #
@@ -1167,3 +1280,103 @@ def test_map_frequencies_rejects_non_rfft_shape(shape):
         im.map_frequencies(
             jnp.zeros(shape, dtype=complex), (jnp.zeros((3,)), jnp.zeros((3,)))
         )
+
+
+#
+# Non-uniform FFT
+#
+def _grid_points(shape, pixel_size=1.0):
+    """Pixel centres of `shape` in the units of `pixel_size`, with the origin at the
+    grid centre `N//2`, as `(x, y[, z])` positions."""
+    axes = [(np.arange(n) - n // 2) * pixel_size for n in shape]
+    mesh = np.meshgrid(*axes, indexing="ij")
+    return np.stack([m.ravel() for m in mesh[::-1]], axis=-1)
+
+
+@pytest.mark.parametrize("shape", [(8, 6), (7, 9), (6, 5, 4), (5, 7, 6)])
+@pytest.mark.parametrize("fftshifted", [False, True])
+def test_dispatch_nufft1_on_grid_points_equals_fftn(shape, fftshifted):
+    image = np.random.default_rng(0).normal(size=shape)
+    strengths = jnp.asarray(image.ravel(), dtype=complex)
+    fourier_image = im.dispatch_nufft1(
+        jnp.asarray(_grid_points(shape)),
+        strengths,
+        shape,
+        fftshifted=fftshifted,
+        eps=1e-12,
+    )
+    expected = np.fft.fftn(image)
+    if fftshifted:
+        expected = np.fft.fftshift(expected)
+    np.testing.assert_allclose(fourier_image, expected, atol=1e-8)
+
+
+def test_dispatch_nufft1_positions_are_in_units_of_pixel_size():
+    shape, pixel_size = (8, 6), 1.7
+    strengths = jnp.asarray(np.random.default_rng(0).normal(size=48), dtype=complex)
+    positions = jnp.asarray(np.random.default_rng(1).uniform(-2.0, 2.0, (48, 2)))
+    np.testing.assert_allclose(
+        im.dispatch_nufft1(
+            positions * pixel_size, strengths, shape, pixel_size=pixel_size
+        ),
+        im.dispatch_nufft1(positions, strengths, shape),
+        atol=1e-10,
+    )
+
+
+def test_dispatch_nufft1_does_not_mutate_options():
+    options = {"upsampfac": 2.0}
+    im.dispatch_nufft1(
+        jnp.zeros((3, 2)), jnp.ones(3, dtype=complex), (6, 6), options=options
+    )
+    assert options == {"upsampfac": 2.0}
+
+
+@pytest.mark.parametrize(
+    "positions_shape, shape", [((3, 2), (6, 6, 6)), ((3, 3), (6, 6)), ((3, 1), (6,))]
+)
+def test_dispatch_nufft1_rejects_dimension_mismatch(positions_shape, shape):
+    with pytest.raises(ValueError, match="dispatch_nufft1"):
+        im.dispatch_nufft1(jnp.zeros(positions_shape), jnp.ones(3, dtype=complex), shape)
+
+
+@pytest.mark.parametrize(
+    "kwargs, expected_upsampfac",
+    [({}, 1.25), ({"options": {"upsampfac": 3.0}}, 3.0)],
+)
+def test_dispatch_nufft1_upsampfac(monkeypatch, kwargs, expected_upsampfac):
+    """nufftax's default is 1.25, and backend `options` take precedence."""
+    from cryojax.ndimage import _nufft
+
+    recorded = {}
+    nufft2d1 = _nufft.nufftax.nufft2d1
+
+    def recording_nufft2d1(*args, upsampfac, **kw):
+        recorded["upsampfac"] = upsampfac
+        return nufft2d1(*args, upsampfac=upsampfac, **kw)
+
+    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "nufftax")
+    monkeypatch.setattr(_nufft.nufftax, "nufft2d1", recording_nufft2d1)
+    im.dispatch_nufft1(jnp.zeros((3, 2)), jnp.ones(3, dtype=complex), (6, 6), **kwargs)
+    assert recorded["upsampfac"] == expected_upsampfac
+
+
+def test_dispatch_nufft1_with_upsampfac_2_reaches_eps_for_broadband_signals(
+    monkeypatch,
+):
+    from cryojax.ndimage import _nufft
+
+    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "nufftax")
+    shape = (32, 32)
+    image = np.random.default_rng(0).normal(size=shape)
+    fourier_image = im.dispatch_nufft1(
+        jnp.asarray(_grid_points(shape)),
+        jnp.asarray(image.ravel(), dtype=complex),
+        shape,
+        eps=1e-10,
+        options={"upsampfac": 2.0},
+    )
+    expected = np.fft.fftn(image)
+    np.testing.assert_allclose(
+        fourier_image, expected, atol=1e-8 * np.abs(expected).max()
+    )

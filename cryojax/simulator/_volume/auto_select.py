@@ -6,6 +6,7 @@ from jaxtyping import Array, Float
 
 from ...jax_util import FloatLike
 from .._image_config import AbstractImageConfig
+from .._internal import check_anisotropy_supported
 from .base_volume import (
     AbstractVolumeIntegrator,
     AbstractVolumeRenderFn,
@@ -53,6 +54,7 @@ class AutoVolumeProjection(
     """  # noqa: E501
 
     outputs_ewald_sphere: ClassVar[bool] = False
+    supports_anisotropy: ClassVar[bool] = True
 
     def _select_projection_method(
         self, volume: AbstractVolumeRepresentation
@@ -98,6 +100,7 @@ class AutoVolumeProjection(
         `AbstractImageConfig.padded_shape` and the `image_config.pixel_size`.
         """
         volume_integrator = self._select_projection_method(volume_representation)
+        check_anisotropy_supported(volume_integrator, image_config)
         return volume_integrator.integrate(
             volume_representation, image_config, outputs_real_space=outputs_real_space
         )

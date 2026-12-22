@@ -46,11 +46,13 @@ from ._scattering_theory import (
     WeakPhaseScatteringTheory as WeakPhaseScatteringTheory,
 )
 from ._transfer_theory import (
+    AberratedCTF as AberratedCTF,
     AbstractCTF as AbstractCTF,
     AbstractTransferTheory as AbstractTransferTheory,
     AstigmaticCTF as AstigmaticCTF,
     ContrastTransferTheory as ContrastTransferTheory,
     WaveTransferTheory as WaveTransferTheory,
+    ZernikeCTF as ZernikeCTF,
 )
 from ._volume import (
     AbstractAtomVolume as AbstractAtomVolume,
