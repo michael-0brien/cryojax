@@ -245,8 +245,8 @@ class EulerAnglePose(AbstractPose, strict=True):
         - `theta_angle`: Angle to rotate about second rotation axis, which is the y axis.
         - `psi_angle`: Angle to rotate about third rotation axis, which is the z axis.
         - `offset_xy_in_angstroms`:
-            In-plane translation $(t_x, t_y)$. Overridden if `offset_x_in_angstroms`
-            or `offset_y_in_angstroms` is passed, the other defaulting to `0`.
+            In-plane translation $(t_x, t_y)$, in place of `offset_x_in_angstroms`
+            and `offset_y_in_angstroms`; passing both is an error.
         - `offset_z_in_angstroms`: Out-of-plane translation in z direction.
         """
         self.offset_xy_in_angstroms, self.offset_z_in_angstroms = _make_offsets(
@@ -329,8 +329,8 @@ class QuaternionPose(AbstractPose, strict=True):
         - `wxyz`:
             The quaternion, represented as a vector $\\mathbf{q} = (q_w, q_x, q_y, q_z)$.
         - `offset_xy_in_angstroms`:
-            In-plane translation $(t_x, t_y)$. Overridden if `offset_x_in_angstroms`
-            or `offset_y_in_angstroms` is passed, the other defaulting to `0`.
+            In-plane translation $(t_x, t_y)$, in place of `offset_x_in_angstroms`
+            and `offset_y_in_angstroms`; passing both is an error.
         - `offset_z_in_angstroms`: Out-of-plane translation in z direction.
         """
         self.offset_xy_in_angstroms, self.offset_z_in_angstroms = _make_offsets(
@@ -406,8 +406,8 @@ class AxisAnglePose(AbstractPose, strict=True):
             The axis-angle parameterization, represented with the euler
             vector $\\boldsymbol{\\omega}$.
         - `offset_xy_in_angstroms`:
-            In-plane translation $(t_x, t_y)$. Overridden if `offset_x_in_angstroms`
-            or `offset_y_in_angstroms` is passed, the other defaulting to `0`.
+            In-plane translation $(t_x, t_y)$, in place of `offset_x_in_angstroms`
+            and `offset_y_in_angstroms`; passing both is an error.
         - `offset_z_in_angstroms`: Out-of-plane translation in z direction.
         """
         self.offset_xy_in_angstroms, self.offset_z_in_angstroms = _make_offsets(
@@ -455,6 +455,19 @@ def _negate_angle(angle):
 
 def _make_offsets(name, offset_x, offset_y, offset_xy, offset_z):
     if offset_x is not None or offset_y is not None:
+        # Checked without reading array values, so it also fails under `jax.jit`.
+        if not (
+            isinstance(offset_xy, (tuple, list))
+            and len(offset_xy) == 2
+            and all(isinstance(v, (int, float)) and v == 0 for v in offset_xy)
+        ):
+            got = "an array" if hasattr(offset_xy, "shape") else f"`{offset_xy}`"
+            raise ValueError(
+                f"Found invalid value for `{name}(..., offset_xy_in_angstroms=...)`. "
+                "It must be left at its default `(0.0, 0.0)` when "
+                "`offset_x_in_angstroms` or `offset_y_in_angstroms` is passed, but got "
+                f"{got}."
+            )
         offset_xy = leaf_stack(
             (
                 0.0 if offset_x is None else offset_x,
