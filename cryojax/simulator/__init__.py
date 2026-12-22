@@ -52,6 +52,7 @@ from ._transfer_theory import (
     AstigmaticCTF as AstigmaticCTF,
     ContrastTransferTheory as ContrastTransferTheory,
     WaveTransferTheory as WaveTransferTheory,
+    ZernikeCTF as ZernikeCTF,
 )
 from ._volume import (
     AbstractAtomVolume as AbstractAtomVolume,

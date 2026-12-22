@@ -1,5 +1,5 @@
-"""Tests for the contrast transfer functions (`AstigmaticCTF`, `AberratedCTF`) and
-their use in the transfer theories."""
+"""Tests for the contrast transfer functions (`AstigmaticCTF`, `AberratedCTF`,
+`ZernikeCTF`) and their use in the transfer theories."""
 
 import cryojax.simulator as cxs
 import jax
@@ -9,6 +9,7 @@ import pytest
 from cryojax.simulator._transfer_theory.internal import (
     compute_even_aberration_phase_shifts,
     compute_odd_aberration_phase_shifts,
+    compute_zernike_phase_shifts,
 )
 
 
@@ -38,6 +39,21 @@ def _aberrated_ctf(coma=None, trefoil=None):
 
 _COMA = _polar_to_xy(1.0, 20.0, 1)
 _TREFOIL = _polar_to_xy(0.3, 50.0, 3)
+# RELION's `rlnEvenZernike` and `rlnOddZernike`, in radians
+_EVEN_ZERNIKE = np.array([0.2, 1.5, -2.0, 1.0, 25.0, -4.0, 5.0, 3.0, -20.0])
+_ODD_ZERNIKE = np.array(
+    [0.5, -0.3, 2.0, 4.0, -3.0, 1.5, 30.0, -4.0, 3.0, -2.5, 5.0, 40.0]
+)
+
+
+def _zernike_ctf(even=None, odd=None):
+    return cxs.ZernikeCTF(
+        defocus_in_um=1.2,
+        astigmatism_xy_in_um=_polar_to_xy(0.04, 35.0, 2),
+        spherical_aberration_in_mm=2.7,
+        even_coefficients=even,
+        odd_coefficients=odd,
+    )
 
 
 # ── AstigmaticCTF ────────────────────────────────────────────────────────────
@@ -119,6 +135,10 @@ def _at_negative_frequency(x):
         (_aberrated_ctf(coma=_COMA), True),
         (_aberrated_ctf(trefoil=_TREFOIL), True),
         (_aberrated_ctf(coma=_COMA, trefoil=_TREFOIL), True),
+        (_zernike_ctf(), False),
+        (_zernike_ctf(even=_EVEN_ZERNIKE), False),
+        (_zernike_ctf(odd=_ODD_ZERNIKE), True),
+        (_zernike_ctf(even=_EVEN_ZERNIKE, odd=_ODD_ZERNIKE), True),
     ],
 )
 def test_aberration_phase_shifts_split_by_parity(ctf, has_odd):
@@ -625,3 +645,159 @@ def test_apparent_astigmatic_ctf_on_the_nominal_grid_is_the_physical_ctf(path, o
         rtol=1e-9,
         atol=1e-12,
     )
+
+
+# ── ZernikeCTF ───────────────────────────────────────────────────────────────
+
+
+def _zernike_table(x, y):
+    """RELION's Zernike polynomials, in its order, written out in `(x, y)`."""
+    r2 = x**2 + y**2
+    even = [
+        np.ones_like(x),
+        2 * x * y,
+        2 * r2 - 1,
+        x**2 - y**2,
+        4 * x**3 * y - 4 * x * y**3,
+        (4 * r2 - 3) * 2 * x * y,
+        6 * r2**2 - 6 * r2 + 1,
+        (4 * r2 - 3) * (x**2 - y**2),
+        x**4 - 6 * x**2 * y**2 + y**4,
+    ]
+    odd = [
+        y,
+        x,
+        3 * x**2 * y - y**3,
+        (3 * r2 - 2) * y,
+        (3 * r2 - 2) * x,
+        x**3 - 3 * x * y**2,
+        5 * x**4 * y - 10 * x**2 * y**3 + y**5,
+        (5 * r2 - 4) * (3 * x**2 * y - y**3),
+        (10 * r2**2 - 12 * r2 + 3) * y,
+        (10 * r2**2 - 12 * r2 + 3) * x,
+        (5 * r2 - 4) * (x**3 - 3 * x * y**2),
+        x**5 - 10 * x**3 * y**2 + 5 * x * y**4,
+    ]
+    return {"even": even, "odd": odd}
+
+
+@pytest.mark.parametrize("parity", ["even", "odd"])
+def test_zernike_polynomials_are_relions(parity):
+    """Each coefficient multiplies RELION's polynomial (`Zernike::Z_cart`) at its
+    index (`Zernike::evenIndexToMN`, `oddIndexToMN`), with `q` in inverse
+    angstroms."""
+    grid = cxs.BasicImageConfig((14, 16), 0.9).get_frequency_grid(full=True)
+    table = _zernike_table(np.asarray(grid[..., 0]), np.asarray(grid[..., 1]))[parity]
+    for i, polynomial in enumerate(table):
+        coefficients = jnp.zeros(len(table)).at[i].set(1.0)
+        np.testing.assert_allclose(
+            compute_zernike_phase_shifts(grid, coefficients, parity),
+            polynomial,
+            atol=1e-12,
+        )
+
+
+def _odd_zernike(coma, trefoil, wavelength):
+    """Coma and trefoil in microns as `rlnOddZernike`: `|q|^2 H_1` is
+    `(Z(1, 3) + 2 Z(1, 1), Z(-1, 3) + 2 Z(-1, 1)) / 3` and `H_3` is
+    `(Z(3, 3), Z(-3, 3))`, and the odd phase is minus the Zernike sum."""
+    odd = np.zeros(6)
+    scale = -2 * np.pi * wavelength**2 / 3 * 1e4
+    if coma is not None:
+        odd[4], odd[3] = scale * np.asarray(coma)
+        odd[1], odd[0] = 2 * scale * np.asarray(coma)
+    if trefoil is not None:
+        odd[5], odd[2] = scale * np.asarray(trefoil)
+    return odd
+
+
+def _even_zernike(defocus, astigmatism, cs, wavelength):
+    """Defocus and astigmatism in microns, and Cs in mm, as `rlnEvenZernike`:
+    `|q|^2 = (Z(0, 2) + Z(0, 0)) / 2`, `|q|^4 = (Z(0, 4) + 3 Z(0, 2) + 2 Z(0, 0)) / 6`
+    and `H_2 = (Z(2, 2), Z(-2, 2))`."""
+    defocus = -np.pi * wavelength * 1e4 * defocus
+    spherical = np.pi / 2 * cs * 1e7 * wavelength**3
+    even = np.zeros(7)
+    even[0] = defocus / 2 + spherical / 3
+    even[2] = defocus / 2 + spherical / 2
+    even[3], even[1] = -np.pi / 2 * wavelength * 1e4 * np.asarray(astigmatism)
+    even[6] = spherical / 6
+    return even
+
+
+def _zernike_configs():
+    """Isotropic, anisotropic, and anisotropic with a nominal pixel size."""
+    return [cxs.BasicImageConfig((14, 16), 1.1), *_configs()]
+
+
+@pytest.mark.parametrize("config", _zernike_configs())
+@pytest.mark.parametrize(
+    "coma, trefoil", [(None, None), (_COMA, None), (None, _TREFOIL), (_COMA, _TREFOIL)]
+)
+@pytest.mark.parametrize("outputs_exp", [False, True])
+def test_aberrated_ctf_as_odd_zernike_coefficients(config, coma, trefoil, outputs_exp):
+    """`AberratedCTF`'s coma and trefoil as odd Zernike coefficients give its CTF,
+    also on padded and full grids, with a height and a nominal pixel size."""
+    aberrated = _aberrated_ctf(coma, trefoil)
+    odd = _odd_zernike(coma, trefoil, float(config.wavelength_in_angstroms))
+    zernike = _zernike_ctf(odd=odd if np.any(odd) else None)
+    for kwargs in [{}, dict(padding=True, full=True, offset_z_in_angstroms=300.0)]:
+        np.testing.assert_allclose(
+            zernike(config, outputs_exp=outputs_exp, **kwargs),
+            aberrated(config, outputs_exp=outputs_exp, **kwargs),
+            rtol=1e-10,
+            atol=1e-12,
+        )
+
+
+@pytest.mark.parametrize("config", _zernike_configs()[:2])
+def test_aberrated_ctf_as_zernike_coefficients_only(config):
+    """Every aberration of `AberratedCTF` as a Zernike coefficient, with no defocus,
+    astigmatism, or spherical aberration, gives its phase shifts. (With a nominal
+    pixel size `AberratedCTF`'s even terms see the nominal grid, the Zernike
+    polynomials the physical one.)"""
+    aberrated = _aberrated_ctf(_COMA, _TREFOIL)
+    wavelength = float(config.wavelength_in_angstroms)
+    zernike = cxs.ZernikeCTF(
+        0.0,
+        (0.0, 0.0),
+        0.0,
+        even_coefficients=_even_zernike(
+            1.2, _polar_to_xy(0.04, 35.0, 2), 2.7, wavelength
+        ),
+        odd_coefficients=_odd_zernike(_COMA, _TREFOIL, wavelength),
+    )
+    for parity in ("even", "odd"):
+        expected = aberrated.compute_aberration_phase_shifts(config, parity=parity)
+        np.testing.assert_allclose(
+            zernike.compute_aberration_phase_shifts(config, parity=parity),
+            expected,
+            atol=1e-10 * np.abs(expected).max(),
+        )
+
+
+def test_zernike_ctf_derivatives_are_finite():
+    """First and second derivatives in every coefficient and in the pixel size are
+    finite, including at zero."""
+    shape = (16, 16)
+    spectrum = jax.random.normal(
+        jax.random.key(0), (shape[0], shape[1] // 2 + 1), dtype=complex
+    )
+
+    def image_sum_sq(params):
+        ctf = cxs.ZernikeCTF(
+            params[0], params[1:3], params[3], params[4:13], params[13:25]
+        )
+        cfg = cxs.BasicImageConfig(shape, pixel_size=params[25])
+        contrast = cxs.ContrastTransferTheory(ctf).propagate_object(spectrum, cfg)
+        return jnp.sum(jnp.fft.irfftn(contrast, s=shape) ** 2)
+
+    params = jnp.zeros(26).at[0].set(1.0).at[3].set(2.7).at[25].set(1.5)
+    assert jnp.all(jnp.isfinite(jax.grad(image_sum_sq)(params)))
+    assert jnp.all(jnp.isfinite(jax.hessian(image_sum_sq)(params)))
+
+
+@pytest.mark.parametrize("name", ["even_coefficients", "odd_coefficients"])
+def test_zernike_ctf_rejects_scalar_coefficients(name):
+    with pytest.raises(ValueError, match=name):
+        cxs.ZernikeCTF(**{name: 1.0})
