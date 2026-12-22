@@ -140,8 +140,10 @@ def test_offset_xy_argument(cls):
     np.testing.assert_allclose(
         cls(offset_y_in_angstroms=2.0).offset_xy_in_angstroms, (0, 2)
     )
-    with pytest.raises(ValueError, match="not both"):
-        cls(1.0, offset_xy_in_angstroms=(1.0, -2.0))
+    np.testing.assert_allclose(
+        cls(1.0, offset_xy_in_angstroms=(3.0, -2.0)).offset_xy_in_angstroms, (1, 0)
+    )
+    np.testing.assert_allclose(cls().offset_xy_in_angstroms, (0, 0))
     with pytest.raises(ValueError, match="trailing dimension"):
         cls(offset_xy_in_angstroms=(1.0, -2.0, 3.0))
 

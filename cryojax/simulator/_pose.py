@@ -231,7 +231,10 @@ class EulerAnglePose(AbstractPose, strict=True):
         theta_angle: FloatLike = 0.0,
         psi_angle: FloatLike = 0.0,
         *,
-        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"] | None = None,
+        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"] | Sequence[float] = (
+            0.0,
+            0.0,
+        ),
         offset_z_in_angstroms: FloatLike | None = None,
     ):
         """**Arguments:**
@@ -242,8 +245,8 @@ class EulerAnglePose(AbstractPose, strict=True):
         - `theta_angle`: Angle to rotate about second rotation axis, which is the y axis.
         - `psi_angle`: Angle to rotate about third rotation axis, which is the z axis.
         - `offset_xy_in_angstroms`:
-            In-plane translation $(t_x, t_y)$, in place of `offset_x_in_angstroms`
-            and `offset_y_in_angstroms`.
+            In-plane translation $(t_x, t_y)$. Overridden if `offset_x_in_angstroms`
+            or `offset_y_in_angstroms` is passed, the other defaulting to `0`.
         - `offset_z_in_angstroms`: Out-of-plane translation in z direction.
         """
         self.offset_xy_in_angstroms, self.offset_z_in_angstroms = _make_offsets(
@@ -312,7 +315,10 @@ class QuaternionPose(AbstractPose, strict=True):
         offset_y_in_angstroms: FloatLike | None = None,
         wxyz: Sequence[float] | Float[NDArrayLike, "... 4"] = (1.0, 0.0, 0.0, 0.0),
         *,
-        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"] | None = None,
+        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"] | Sequence[float] = (
+            0.0,
+            0.0,
+        ),
         offset_z_in_angstroms: FloatLike | None = None,
     ):
         """**Arguments:**
@@ -322,8 +328,8 @@ class QuaternionPose(AbstractPose, strict=True):
         - `wxyz`:
             The quaternion, represented as a vector $\\mathbf{q} = (q_w, q_x, q_y, q_z)$.
         - `offset_xy_in_angstroms`:
-            In-plane translation $(t_x, t_y)$, in place of `offset_x_in_angstroms`
-            and `offset_y_in_angstroms`.
+            In-plane translation $(t_x, t_y)$. Overridden if `offset_x_in_angstroms`
+            or `offset_y_in_angstroms` is passed, the other defaulting to `0`.
         - `offset_z_in_angstroms`: Out-of-plane translation in z direction.
         """
         self.offset_xy_in_angstroms, self.offset_z_in_angstroms = _make_offsets(
@@ -384,7 +390,10 @@ class AxisAnglePose(AbstractPose, strict=True):
         offset_y_in_angstroms: FloatLike | None = None,
         euler_vector: Sequence[float] | Float[NDArrayLike, "... 3"] = (0.0, 0.0, 0.0),
         *,
-        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"] | None = None,
+        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"] | Sequence[float] = (
+            0.0,
+            0.0,
+        ),
         offset_z_in_angstroms: FloatLike | None = None,
     ):
         """**Arguments:**
@@ -395,8 +404,8 @@ class AxisAnglePose(AbstractPose, strict=True):
             The axis-angle parameterization, represented with the euler
             vector $\\boldsymbol{\\omega}$.
         - `offset_xy_in_angstroms`:
-            In-plane translation $(t_x, t_y)$, in place of `offset_x_in_angstroms`
-            and `offset_y_in_angstroms`.
+            In-plane translation $(t_x, t_y)$. Overridden if `offset_x_in_angstroms`
+            or `offset_y_in_angstroms` is passed, the other defaulting to `0`.
         - `offset_z_in_angstroms`: Out-of-plane translation in z direction.
         """
         self.offset_xy_in_angstroms, self.offset_z_in_angstroms = _make_offsets(
@@ -442,18 +451,13 @@ def _negate_angle(angle):
 
 
 def _make_offsets(offset_x, offset_y, offset_xy, offset_z):
-    if offset_xy is None:
+    if offset_x is not None or offset_y is not None:
         offset_xy = leaf_stack(
             (
                 0.0 if offset_x is None else offset_x,
                 0.0 if offset_y is None else offset_y,
             ),
             dtype=float,
-        )
-    elif offset_x is not None or offset_y is not None:
-        raise ValueError(
-            "Pass either `offset_xy_in_angstroms` or `offset_x_in_angstroms` and "
-            "`offset_y_in_angstroms`, not both."
         )
     else:
         offset_xy = leaf_asarray(offset_xy, dtype=float)
