@@ -17,6 +17,7 @@ The `AbstractImageConfig` is an object at the core of simulating images in `cryo
         options:
             members:
                 - __init__
+                - anisotropy_matrix
                 - wavelength_in_angstroms
                 - lorentz_factor
                 - interaction_constant
@@ -33,25 +34,6 @@ The `AbstractImageConfig` is an object at the core of simulating images in `cryo
 ---
 
 ::: cryojax.simulator.DoseImageConfig
-        options:
-            members:
-                - __init__
-                - wavelength_in_angstroms
-                - lorentz_factor
-                - interaction_constant
-                - get_coordinate_grid
-                - get_frequency_grid
-                - apply_magnification
-                - n_pixels
-                - y_dim
-                - x_dim
-                - padded_n_pixels
-                - padded_y_dim
-                - padded_x_dim
-
----
-
-::: cryojax.simulator.AnisotropicImageConfig
         options:
             members:
                 - __init__

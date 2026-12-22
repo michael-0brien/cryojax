@@ -840,7 +840,7 @@ def test_fft_atom_projection_anisotropic(pdb_info, anisotropy_xy):
     gaussian_volume, _, atom_volume, image_config = _make_fft_projection_exact_volumes(
         pdb_info
     )
-    image_config = cxs.AnisotropicImageConfig(
+    image_config = cxs.BasicImageConfig(
         image_config.shape,
         image_config.pixel_size,
         padded_shape=image_config.padded_shape,
@@ -1051,7 +1051,7 @@ def test_fft_atom_projection_per_term_amplitudes(
     image_config = (
         cxs.BasicImageConfig(**_amplitudes_image_config)
         if anisotropy_xy is None
-        else cxs.AnisotropicImageConfig(
+        else cxs.BasicImageConfig(
             (64, 64), 0.5, padded_shape=(128, 128), anisotropy_xy=anisotropy_xy
         )
     )
@@ -1083,7 +1083,7 @@ def test_fft_atom_projection_anisotropic_scalar_kernel_amplitude(pdb_info, per_t
     amplitudes = _per_term_amplitudes_for(positions.shape[0])
     if not per_term:
         amplitudes = amplitudes[0]
-    image_config = cxs.AnisotropicImageConfig(
+    image_config = cxs.BasicImageConfig(
         (64, 64), 0.5, padded_shape=(128, 128), anisotropy_xy=(-0.05, 0.03)
     )
     integrator = cxs.GaussianFourierProjection(eps=1e-9)
@@ -2213,7 +2213,7 @@ def test_a_negative_kernel_term_projects_as_on_the_unseparated_path():
     volume = _kernel_volume([1.0, -0.4], [20.0, 60.0])
     project = lambda config: cxs.GaussianFourierProjection().integrate(volume, config)
     separated = project(cxs.BasicImageConfig((32, 30), 1.0))
-    unseparated = project(cxs.AnisotropicImageConfig((32, 30), 1.0))
+    unseparated = project(cxs.BasicImageConfig((32, 30), 1.0, anisotropy_xy=(0.0, 0.0)))
     assert np.all(np.isfinite(separated))
     np.testing.assert_allclose(
         separated, unseparated, atol=1e-10 * np.abs(unseparated).max()

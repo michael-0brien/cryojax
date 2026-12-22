@@ -13,6 +13,7 @@ from .internal import (
     compute_amplitude_contrast_phase_shift,
     compute_even_aberration_phase_shifts,
     compute_odd_aberration_phase_shifts,
+    compute_zernike_phase_shifts,
 )
 
 
@@ -414,6 +415,139 @@ class AberratedCTF(AbstractCTF, strict=True):
         return even_phase_shifts + odd_phase_shifts
 
 
+class ZernikeCTF(AbstractCTF, strict=True):
+    """A Contrast Transfer Function (CTF) with Cartesian astigmatism, spherical
+    aberration, and Zernike polynomials for further aberrations, as RELION's
+    `rlnEvenZernike` and `rlnOddZernike`.
+
+    The phase shifts are those of `AberratedCTF` without coma or trefoil, plus
+
+    $$\\chi_{even} \\mathrel{+}= \\sum_i e_i Z^{even}_i(\\boldsymbol{q}), \\quad
+    \\chi_{odd} = -\\sum_i o_i Z^{odd}_i(\\boldsymbol{q}),$$
+
+    with RELION's Zernike polynomials of $\\boldsymbol{q}$ in inverse Angstroms,
+    unnormalized: $Z(m, n)$ is $R_n^{|m|}(|\\boldsymbol{q}|)$ times $\\cos(m \\phi)$,
+    or $\\sin(|m| \\phi)$ for $m < 0$. In RELION's order, the coefficients run over
+    the orders $n = 0, 2, 4, \\ldots$ (even) or $n = 1, 3, 5, \\ldots$ (odd) in turn,
+    and within each over $m = -n, -n + 2, \\ldots, n$: the even ones begin
+    $Z(0, 0), Z(-2, 2), Z(0, 2), Z(2, 2), Z(-4, 4)$, the odd ones
+    $Z(-1, 1), Z(1, 1), Z(-3, 3), Z(-1, 3)$. With these signs, RELION's coefficients
+    give minus RELION's CTF, as its other parameters do. The Zernike polynomials are
+    evaluated at the physical frequencies, also with a nominal pixel size.
+
+    !!! info
+        RELION fits its even coefficients on top of the CTF of its defocus,
+        astigmatism, and spherical aberration, so the overlapping terms (indices 0
+        to 3, and 6) correct those. The odd terms at indices 0 and 1 shift the image.
+    """
+
+    defocus_in_um: Float[NDArrayLike, "..."]
+    astigmatism_xy_in_um: Float[NDArrayLike, "... 2"]
+    spherical_aberration_in_mm: Float[NDArrayLike, "..."]
+    even_coefficients: Float[NDArrayLike, "... n_even"] | None
+    odd_coefficients: Float[NDArrayLike, "... n_odd"] | None
+
+    def __init__(
+        self,
+        defocus_in_um: FloatLike = 1.0,
+        astigmatism_xy_in_um: Float[NDArrayLike, "... 2"] | Sequence[float] = (0.0, 0.0),
+        spherical_aberration_in_mm: FloatLike = 2.7,
+        even_coefficients: Float[NDArrayLike, "... n_even"]
+        | Sequence[float]
+        | None = None,
+        odd_coefficients: Float[NDArrayLike, "... n_odd"] | Sequence[float] | None = None,
+    ):
+        """**Arguments:**
+
+        - `defocus_in_um`: The mean defocus in microns.
+        - `astigmatism_xy_in_um`:
+            The astigmatism in microns, as a vector with fold `m = 2`.
+        - `spherical_aberration_in_mm`: The spherical aberration coefficient in mm.
+        - `even_coefficients`:
+            The even Zernike coefficients in radians, at the image's voltage, as
+            RELION's `rlnEvenZernike`. If `None`, there are none.
+        - `odd_coefficients`:
+            The odd Zernike coefficients in radians, at the image's voltage, as
+            RELION's `rlnOddZernike`. If `None`, there are none.
+        """
+        self.defocus_in_um = leaf_asarray(defocus_in_um, dtype=float)
+        self.astigmatism_xy_in_um = leaf_asarray_vector(
+            astigmatism_xy_in_um, 2, name="ZernikeCTF(..., astigmatism_xy_in_um=...)"
+        )
+        self.spherical_aberration_in_mm = leaf_asarray(
+            spherical_aberration_in_mm, dtype=float
+        )
+        self.even_coefficients = _coefficient_vector(
+            even_coefficients, "ZernikeCTF(..., even_coefficients=...)"
+        )
+        self.odd_coefficients = _coefficient_vector(
+            odd_coefficients, "ZernikeCTF(..., odd_coefficients=...)"
+        )
+
+    def compute_aberration_phase_shifts(
+        self,
+        image_config: AbstractImageConfig,
+        *,
+        padding: bool = False,
+        full: bool = False,
+        offset_z_in_angstroms: FloatLike | None = None,
+        parity: Literal["all", "even", "odd"] = "all",
+    ) -> Float[Array, "y_dim x_dim"] | None:
+        """Compute the frequency-dependent phase shifts due to wave aberration.
+
+        **Arguments:**
+
+        - `image_config`:
+            The image configuration, which gives the frequencies and the wavelength.
+        - `padding`:
+            If `True`, evaluate at the frequencies of `image_config.padded_shape`.
+        - `full`:
+            If `True`, evaluate on the full plane of frequencies (for
+            `jax.numpy.fft.fftn`). Otherwise, on the half plane.
+        - `offset_z_in_angstroms`:
+            An optional offset in Angstroms of the specimen along z, added to the
+            defocus at runtime, e.g. the `offset_z_in_angstroms` of an `AbstractPose`.
+        - `parity`:
+            `'even'` for the defocus, astigmatism, spherical aberration, and even
+            Zernike terms, `'odd'` for the odd Zernike terms, or `'all'`. The odd part
+            is `None` if there are no odd coefficients.
+        """
+        _check_parity(self, parity)
+        frequency_grid_in_angstroms = image_config.get_frequency_grid(
+            padding=padding, full=full
+        )
+        even_phase_shifts, odd_phase_shifts = None, None
+        if parity in ("all", "even"):
+            even_phase_shifts = compute_even_aberration_phase_shifts(
+                frequency_grid_in_angstroms,
+                image_config.wavelength_in_angstroms,
+                jnp.asarray(self.defocus_in_um) * 1e4,
+                jnp.asarray(self.astigmatism_xy_in_um) * 1e4,
+                error_if_negative(jnp.asarray(self.spherical_aberration_in_mm)) * 1e7,
+                offset_z_in_angstroms=offset_z_in_angstroms,
+                nominal_frequency_grid_in_angstroms=_get_nominal_grid(
+                    image_config, padding, full
+                ),
+            )
+            if self.even_coefficients is not None:
+                even_phase_shifts += compute_zernike_phase_shifts(
+                    frequency_grid_in_angstroms,
+                    jnp.asarray(self.even_coefficients),
+                    "even",
+                )
+        if parity in ("all", "odd") and self.odd_coefficients is not None:
+            odd_phase_shifts = -compute_zernike_phase_shifts(
+                frequency_grid_in_angstroms, jnp.asarray(self.odd_coefficients), "odd"
+            )
+        if parity == "even":
+            return even_phase_shifts
+        if parity == "odd":
+            return odd_phase_shifts
+        if odd_phase_shifts is None:
+            return even_phase_shifts
+        return even_phase_shifts + odd_phase_shifts
+
+
 def _check_parity(ctf: AbstractCTF, parity: str):
     if parity not in ("all", "even", "odd"):
         raise ValueError(
@@ -435,6 +569,17 @@ def _polar_to_xy(magnitude, angle_in_degrees, fold: int) -> Float[Array, "... 2"
     magnitude = jnp.asarray(magnitude, dtype=float)
     theta = fold * jnp.deg2rad(jnp.asarray(angle_in_degrees, dtype=float))
     return jnp.stack([magnitude * jnp.cos(theta), magnitude * jnp.sin(theta)], axis=-1)
+
+
+def _coefficient_vector(x, name: str) -> NDArrayLike | None:
+    if x is None:
+        return None
+    x = leaf_asarray(x, dtype=float)
+    if x.ndim == 0:
+        raise ValueError(
+            f"Found that `{name}` is a scalar, but it must have shape `(..., n)`."
+        )
+    return x
 
 
 def _um_to_angstroms(value) -> Array | None:

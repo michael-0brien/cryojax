@@ -23,6 +23,7 @@ from ..ndimage import (
 )
 from ._detector import AbstractDetector
 from ._image_config import AbstractImageConfig, DoseImageConfig
+from ._internal import check_anisotropy_supported
 from ._pose import AbstractPose
 from ._scattering_theory import AbstractScatteringTheory
 from ._transfer_theory import ContrastTransferTheory
@@ -33,7 +34,6 @@ from ._volume import (
     AbstractVolumeRepresentation,
     AutoVolumeProjection,
 )
-from ._volume.internal import check_anisotropy_supported
 
 
 RealImageArray = Float[Array, "{self.image_config.y_dim} {self.image_config.x_dim}"]

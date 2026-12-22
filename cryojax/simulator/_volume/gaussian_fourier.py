@@ -376,7 +376,7 @@ class GaussianFourierProjection(
     """Integrate atomic parametrization of a volume onto the exit plane from
     a `GaussianFourierVolume` using non-uniform FFTs and Fourier-domain
     convolution. Computes the band-limited image, whose spectrum is the projected
-    volume's at every frequency of the grid. With an `AnisotropicImageConfig`, it
+    volume's at every frequency of the grid. With an anisotropic magnification, it
     computes the band-limited `p(D⁻¹x)` from the positions `D r` and the gaussians at
     `Dᵀk`. Good when kernels span at least a couple pixels; see
     `cryojax.simulator.GaussianMixtureProjection` for an alternative that directly
