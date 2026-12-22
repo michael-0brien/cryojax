@@ -250,6 +250,8 @@ class Writer:
         if name in ("exp", "sqrt"):
             # As Pallas-Triton lowered them: libdevice, not Triton's fast approximations
             return self.let(f"libdevice.{name}({s[0]})")
+        if name == "erf":
+            return self.let(f"tl.erf({s[0]})")
         if name == "abs":
             return self.let(f"tl.abs({s[0]})")
         if name == "sign":

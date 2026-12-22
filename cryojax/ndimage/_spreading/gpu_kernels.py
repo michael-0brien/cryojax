@@ -7,8 +7,8 @@ via `segment_sum`), this backend never holds more than `O(block_size *
 n_spread^d)` at once per kernel program, for a total footprint of `O(M)`
 across the whole call.
 
-The primal (`pallas_spread_{2,3}d`) scatters, so it needs atomics (only
-available on the Triton backend). Its VJP (`pallas_spread_vjp_{2,3}d`) is
+The primal (`spread_{2,3}d`) scatters, so it needs atomics (only
+available on the Triton backend). Its VJP (`spread_vjp_{2,3}d`) is
 a pure gather (the adjoint of spreading is interpolation, exactly as in
 `spread.py`), so no atomics are needed there at all: each point reads its
 own fixed-size neighborhood of the output cotangent independently. The one
@@ -21,8 +21,8 @@ Benchmarking (see project history/memory) found the *forward* kernel rarely
 beats the pure-JAX backend outright (serial `atomic_add` contention), but
 the *backward* kernel is a real, consistent win (no such contention -- it's
 a gather) in both memory and speed. There is no single best
-`enable_pallas` configuration across hardware/scale; see that parameter's
-docstring in `api.py` for the actual recommendation. The `enable_pallas`
+`enable_gpu_kernels` configuration across hardware/scale; see that parameter's
+docstring in `api.py` for the actual recommendation. The `enable_gpu_kernels`
 custom-VJP dispatch that chooses between this file's kernels and the
 pure-JAX backend in `spread.py` lives in `api.py`, alongside the public
 `spread_gaussians_2d`/`spread_gaussians_3d` functions that call it.
@@ -31,8 +31,6 @@ Implementation notes:
 - The weights are the `jnp` functions below, written into each kernel as Triton
   by `Writer.apply`; the tangent kernels' second derivatives are `jax.jvp` of
   them, so forward mode stays autodiff.
-- `_erf_approx` (accurate to ~3.6e-7 vs. `jsp.special.erf`) dates from
-  Pallas-Triton, which could not lower `erf`; Triton has a native one.
 - The scatter adds into a zeros buffer (see `launch`).
 - The `n_spread x n_spread[ x n_spread]` neighborhood is a nested loop, not
   unrolled: unrolling makes compile time scale with `n_spread**ndim`.
@@ -61,23 +59,21 @@ from .._triton import Writer, launch
 
 # ============================================================================
 # Kernel-body math (re-implemented from `spread.py`'s reference math using
-# only primitives that lower in Pallas-Triton -- see module docstring).
+# only primitives `Writer.apply` translates -- see module docstring).
 # ============================================================================
 
 
-def _erf_approx(x: Array) -> Array:
-    """Abramowitz & Stegun 7.1.26 rational approximation of `erf`, accurate
-    to ~1.5e-7. `jax.scipy.special.erf` (and `jax.lax.erf`) do not lower in
-    Pallas-Triton, so this is used instead of `spread._erf_weight`'s exact
-    `erf` call whenever kernel weights are computed inside a Pallas kernel
-    body."""
-    sign = jnp.sign(x)
-    ax = jnp.abs(x)
-    a1, a2, a3, a4, a5 = 0.254829592, -0.284496736, 1.421413741, -1.453152027, 1.061405429
-    p = 0.3275911
-    t = 1.0 / (1.0 + p * ax)
-    poly = ((((a5 * t + a4) * t + a3) * t + a2) * t + a1) * t
-    return sign * (1.0 - poly * jnp.exp(-ax * ax))
+@jax.custom_jvp
+def _erf(x: Array) -> Array:
+    """`jax.lax.erf`, written as Triton's `tl.erf`. JAX's own JVP of `erf` uses
+    primitives `Writer.apply` does not write."""
+    return jax.lax.erf(x)
+
+
+@_erf.defjvp
+def _erf_jvp(primals, tangents):
+    (x,), (t,) = primals, tangents
+    return _erf(x), (2.0 / math.sqrt(math.pi)) * jnp.exp(-(x * x)) * t
 
 
 def _kernel_weight(
@@ -88,7 +84,7 @@ def _kernel_weight(
     if use_erf:
         scaling = 1.0 / jnp.sqrt(2 * variance)
         left, right = scaling * (r - pixel_size / 2), scaling * (r + pixel_size / 2)
-        return (_erf_approx(right) - _erf_approx(left)) / (2 * pixel_size)
+        return (_erf(right) - _erf(left)) / (2 * pixel_size)
     return jnp.exp(-0.5 * r**2 / variance) / jnp.sqrt(2 * jnp.pi * variance)
 
 
@@ -112,7 +108,7 @@ def _kernel_weight_and_grads(
         # computation's actual (e.g. float64) dtype -- the root cause of a
         # real ('f64', 'f32') lowering crash in the `use_erf=True` branch.
         two_over_sqrt_pi = 2.0 / math.sqrt(math.pi)
-        weight = (_erf_approx(right) - _erf_approx(left)) / (2 * pixel_size)
+        weight = (_erf(right) - _erf(left)) / (2 * pixel_size)
         diff_term = two_over_sqrt_pi * (exp_right - exp_left)
         lever_term = two_over_sqrt_pi * (exp_right * right - exp_left * left)
         dweight_dr = scaling * diff_term / (2 * pixel_size)
@@ -615,26 +611,24 @@ def _spread_vjp_tangent(shape, res, g, nonzero_tangents, nonzero, n_spread, use_
 
 
 @partial(jax.custom_jvp, nondiff_argnums=(5, 6, 7, 8))
-def pallas_spread_2d(i, j, amplitude, variance, pixel_size, ny, nx, n_spread, use_erf):
+def spread_2d(i, j, amplitude, variance, pixel_size, ny, nx, n_spread, use_erf):
     return _spread((ny, nx), (i, j), amplitude, variance, pixel_size, n_spread, use_erf)
 
 
 @partial(jax.custom_jvp, nondiff_argnums=(6, 7, 8, 9, 10))
-def pallas_spread_3d(
-    i, j, k, amplitude, variance, voxel_size, nz, ny, nx, n_spread, use_erf
-):
+def spread_3d(i, j, k, amplitude, variance, voxel_size, nz, ny, nx, n_spread, use_erf):
     return _spread(
         (nz, ny, nx), (i, j, k), amplitude, variance, voxel_size, n_spread, use_erf
     )
 
 
 @partial(jax.custom_jvp, nondiff_argnums=(0, 1, 2, 3))
-def pallas_spread_vjp_2d(ny, nx, n_spread, use_erf, res, g):
+def spread_vjp_2d(ny, nx, n_spread, use_erf, res, g):
     return _spread_vjp((ny, nx), res, g, n_spread, use_erf)
 
 
 @partial(jax.custom_jvp, nondiff_argnums=(0, 1, 2, 3, 4))
-def pallas_spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g):
+def spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g):
     return _spread_vjp((nz, ny, nx), res, g, n_spread, use_erf)
 
 
@@ -669,7 +663,7 @@ def _spread_vjp_tangent_batchable(shape, n_spread, use_erf, nonzero):
     return batchable(single, num_primals, impl)
 
 
-def pallas_spread_tangent_2d(
+def spread_tangent_2d(
     i, j, amplitude, variance, pixel_size, tangents, ny, nx, n_spread, use_erf
 ):
     """The tangent of the 2D scatter; `tangents` aligned with the five primals, symbolic
@@ -682,10 +676,10 @@ def pallas_spread_tangent_2d(
     )
 
 
-def pallas_spread_tangent_3d(
+def spread_tangent_3d(
     i, j, k, amplitude, variance, voxel_size, tangents, nz, ny, nx, n_spread, use_erf
 ):
-    """3D twin of `pallas_spread_tangent_2d`."""
+    """3D twin of `spread_tangent_2d`."""
     nonzero = tuple(not is_zero(t) for t in tangents)
     fn = _spread_tangent_batchable((nz, ny, nx), n_spread, use_erf, nonzero)
     return fn(
@@ -693,7 +687,7 @@ def pallas_spread_tangent_3d(
     )
 
 
-def pallas_spread_vjp_tangent_2d(ny, nx, n_spread, use_erf, res, g, tres, tg):
+def spread_vjp_tangent_2d(ny, nx, n_spread, use_erf, res, g, tres, tg):
     """The tangent of the 2D gather's five outputs; `tres`/`tg` may hold symbolic zeros,
     dropped at trace time. Under `jax.vmap` over the tangents, every direction runs in
     one launch."""
@@ -703,8 +697,8 @@ def pallas_spread_vjp_tangent_2d(ny, nx, n_spread, use_erf, res, g, tres, tg):
     return fn(*res, g, *(t for t in tangents if not is_zero(t)))
 
 
-def pallas_spread_vjp_tangent_3d(nz, ny, nx, n_spread, use_erf, res, g, tres, tg):
-    """3D twin of `pallas_spread_vjp_tangent_2d`."""
+def spread_vjp_tangent_3d(nz, ny, nx, n_spread, use_erf, res, g, tres, tg):
+    """3D twin of `spread_vjp_tangent_2d`."""
     tangents = (*tres, tg)
     nonzero = tuple(not is_zero(t) for t in tangents)
     fn = _spread_vjp_tangent_batchable((nz, ny, nx), n_spread, use_erf, nonzero)
@@ -713,42 +707,38 @@ def pallas_spread_vjp_tangent_3d(nz, ny, nx, n_spread, use_erf, res, g, tres, tg
 
 def _spread_2d_jvp_rule(ny, nx, n_spread, use_erf, primals, tangents):
     # Two calls, never one: the primal stays known under `jax.linearize`.
-    out = pallas_spread_2d(*primals, ny, nx, n_spread, use_erf)
+    out = spread_2d(*primals, ny, nx, n_spread, use_erf)
     if all(is_zero(t) for t in tangents):
         return out, jnp.zeros_like(out)
-    return out, pallas_spread_tangent_2d(*primals, tangents, ny, nx, n_spread, use_erf)
+    return out, spread_tangent_2d(*primals, tangents, ny, nx, n_spread, use_erf)
 
 
 def _spread_3d_jvp_rule(nz, ny, nx, n_spread, use_erf, primals, tangents):
-    out = pallas_spread_3d(*primals, nz, ny, nx, n_spread, use_erf)
+    out = spread_3d(*primals, nz, ny, nx, n_spread, use_erf)
     if all(is_zero(t) for t in tangents):
         return out, jnp.zeros_like(out)
-    return out, pallas_spread_tangent_3d(
-        *primals, tangents, nz, ny, nx, n_spread, use_erf
-    )
+    return out, spread_tangent_3d(*primals, tangents, nz, ny, nx, n_spread, use_erf)
 
 
 def _spread_vjp_2d_jvp_rule(ny, nx, n_spread, use_erf, primals, tangents):
     res, g = primals
     tres, tg = tangents
-    out = pallas_spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
+    out = spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
     if is_zero(tg) and all(is_zero(t) for t in tres):
         return out, jax.tree.map(jnp.zeros_like, out)
-    return out, pallas_spread_vjp_tangent_2d(ny, nx, n_spread, use_erf, res, g, tres, tg)
+    return out, spread_vjp_tangent_2d(ny, nx, n_spread, use_erf, res, g, tres, tg)
 
 
 def _spread_vjp_3d_jvp_rule(nz, ny, nx, n_spread, use_erf, primals, tangents):
     res, g = primals
     tres, tg = tangents
-    out = pallas_spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g)
+    out = spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g)
     if is_zero(tg) and all(is_zero(t) for t in tres):
         return out, jax.tree.map(jnp.zeros_like, out)
-    return out, pallas_spread_vjp_tangent_3d(
-        nz, ny, nx, n_spread, use_erf, res, g, tres, tg
-    )
+    return out, spread_vjp_tangent_3d(nz, ny, nx, n_spread, use_erf, res, g, tres, tg)
 
 
-pallas_spread_2d.defjvp(_spread_2d_jvp_rule, symbolic_zeros=True)
-pallas_spread_3d.defjvp(_spread_3d_jvp_rule, symbolic_zeros=True)
-pallas_spread_vjp_2d.defjvp(_spread_vjp_2d_jvp_rule, symbolic_zeros=True)
-pallas_spread_vjp_3d.defjvp(_spread_vjp_3d_jvp_rule, symbolic_zeros=True)
+spread_2d.defjvp(_spread_2d_jvp_rule, symbolic_zeros=True)
+spread_3d.defjvp(_spread_3d_jvp_rule, symbolic_zeros=True)
+spread_vjp_2d.defjvp(_spread_vjp_2d_jvp_rule, symbolic_zeros=True)
+spread_vjp_3d.defjvp(_spread_vjp_3d_jvp_rule, symbolic_zeros=True)

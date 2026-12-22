@@ -154,7 +154,7 @@ def run(args):
                 pixel_size=PIXEL_SIZE,
                 eps=args.eps,
                 upsample_factor=args.sigma,
-                enable_pallas=pallas,
+                enable_gpu_kernels=pallas,
             )
     else:
         pallas = GMP_PALLAS[args.backend]
@@ -170,7 +170,7 @@ def run(args):
             upsample_factor=2,
             tolerance=args.eps,
             cutoff_sigma=math.sqrt(2 * math.log(10 / args.eps)),
-            enable_pallas=pallas,
+            enable_gpu_kernels=pallas,
         )
         row.update(n_spread=[int(v) for v in np.atleast_1d(integrator.n_spread)])
 

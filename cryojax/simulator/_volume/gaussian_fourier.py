@@ -253,7 +253,7 @@ class GaussianFourierRenderFn(AbstractVolumeRenderFn[GaussianFourierVolume], str
 
     !!! info
         By default, the non-uniform FFT runs on cryoJAX's native backend, in pure JAX or
-        Pallas. Setting the environment variable `CRYOJAX_FINUFFT_BACKEND=jax-finufft`
+        with GPU kernels. Setting the environment variable `CRYOJAX_FINUFFT_BACKEND=jax-finufft`
         switches to [`jax-finufft`](https://github.com/flatironinstitute/jax-finufft).
         On the native backend, `jax.jvp` and `jax.jacfwd` are not supported;
         forward-over-reverse (HVPs) is.
@@ -265,7 +265,7 @@ class GaussianFourierRenderFn(AbstractVolumeRenderFn[GaussianFourierVolume], str
     sampling_mode: Literal["point"] = eqx.field(static=True)
     eps: float
     upsample_factor: float | Literal["auto"]
-    enable_pallas: bool | Mapping[str, bool] | None
+    enable_gpu_kernels: bool | Mapping[str, bool] | None
     options: dict[str, Any]
 
     def __init__(
@@ -275,7 +275,7 @@ class GaussianFourierRenderFn(AbstractVolumeRenderFn[GaussianFourierVolume], str
         *,
         eps: float = 1e-6,
         upsample_factor: float | Literal["auto"] = "auto",
-        enable_pallas: bool | Mapping[str, bool] | None = None,
+        enable_gpu_kernels: bool | Mapping[str, bool] | None = None,
         options: dict[str, Any] = {},
     ):
         """**Arguments:**
@@ -297,8 +297,8 @@ class GaussianFourierRenderFn(AbstractVolumeRenderFn[GaussianFourierVolume], str
             native backend, raises `ValueError` if too small to reach `eps`; increase
             it or use `"auto"`. For dense points and tight `eps`, a larger explicit
             factor narrows the kernel and can be faster.
-        - `enable_pallas`:
-            Whether the native backend spreads with Pallas kernels. See
+        - `enable_gpu_kernels`:
+            Whether the native backend spreads with GPU kernels. See
             [`cryojax.ndimage.dispatch_nufft1`][].
         - `options`:
             A dictionary of options for the `jax-finufft` backend only.
@@ -310,7 +310,7 @@ class GaussianFourierRenderFn(AbstractVolumeRenderFn[GaussianFourierVolume], str
         self.upsample_factor = _check_upsample_factor(
             "GaussianFourierRenderFn", upsample_factor
         )
-        self.enable_pallas = enable_pallas
+        self.enable_gpu_kernels = enable_gpu_kernels
         self.options = options
 
     @override
@@ -356,7 +356,7 @@ class GaussianFourierRenderFn(AbstractVolumeRenderFn[GaussianFourierVolume], str
             voxel_size=voxel_size,
             eps=self.eps,
             upsample_factor=self.upsample_factor,
-            enable_pallas=self.enable_pallas,
+            enable_gpu_kernels=self.enable_gpu_kernels,
             options=self.options,
         )
         if outputs_real_space:
@@ -384,7 +384,7 @@ class GaussianFourierProjection(
 
     !!! info
         By default, the non-uniform FFT runs on cryoJAX's native backend, in pure JAX or
-        Pallas. Setting the environment variable `CRYOJAX_FINUFFT_BACKEND=jax-finufft`
+        with GPU kernels. Setting the environment variable `CRYOJAX_FINUFFT_BACKEND=jax-finufft`
         switches to [`jax-finufft`](https://github.com/flatironinstitute/jax-finufft).
         On the native backend, `jax.jvp` and `jax.jacfwd` are not supported;
         forward-over-reverse (HVPs) is.
@@ -394,7 +394,7 @@ class GaussianFourierProjection(
     eps: float
     upsample_factor: float | Literal["auto"]
     shape: tuple[int, int] | None
-    enable_pallas: bool | Mapping[str, bool] | None
+    enable_gpu_kernels: bool | Mapping[str, bool] | None
     options: dict[str, Any]
 
     outputs_ewald_sphere: ClassVar[bool] = False
@@ -406,7 +406,7 @@ class GaussianFourierProjection(
         eps: float = 1e-6,
         upsample_factor: float | Literal["auto"] = "auto",
         shape: tuple[int, int] | None = None,
-        enable_pallas: bool | Mapping[str, bool] | None = None,
+        enable_gpu_kernels: bool | Mapping[str, bool] | None = None,
         options: dict[str, Any] = {},
     ):
         """**Arguments:**
@@ -427,8 +427,8 @@ class GaussianFourierProjection(
         - `shape`:
             If given, first compute the image at `shape`, then
             pad or crop to `image_config.padded_shape`.
-        - `enable_pallas`:
-            Whether the native backend spreads with Pallas kernels. See
+        - `enable_gpu_kernels`:
+            Whether the native backend spreads with GPU kernels. See
             [`cryojax.ndimage.dispatch_nufft1`][].
         - `options`:
             A dictionary of options for the `jax-finufft` backend only.
@@ -439,7 +439,7 @@ class GaussianFourierProjection(
         self.upsample_factor = _check_upsample_factor(
             "GaussianFourierProjection", upsample_factor
         )
-        self.enable_pallas = enable_pallas
+        self.enable_gpu_kernels = enable_gpu_kernels
         self.options = options
 
     @override
@@ -489,7 +489,7 @@ class GaussianFourierProjection(
             ),
             eps=self.eps,
             upsample_factor=self.upsample_factor,
-            enable_pallas=self.enable_pallas,
+            enable_gpu_kernels=self.enable_gpu_kernels,
             options=self.options,
         )
         if output_shape == shape:
@@ -531,7 +531,7 @@ def _project_impl(
     anisotropy_matrix: Float[Array, "2 2"] | None,
     eps: float,
     upsample_factor: float | Literal["auto"],
-    enable_pallas: bool | Mapping[str, bool] | None,
+    enable_gpu_kernels: bool | Mapping[str, bool] | None,
     options: dict[str, Any],
 ) -> Array:
     _check_nufft_reaches_eps(
@@ -579,7 +579,7 @@ def _project_impl(
             pixel_size=pixel_size,
             eps=eps,
             upsample_factor=upsample_factor,
-            enable_pallas=enable_pallas,
+            enable_gpu_kernels=enable_gpu_kernels,
             options=options,
         )
         if anisotropy_matrix is None:
@@ -609,7 +609,7 @@ def _render_impl(
     voxel_size: Float[Array, ""],
     eps: float,
     upsample_factor: float | Literal["auto"],
-    enable_pallas: bool | Mapping[str, bool] | None,
+    enable_gpu_kernels: bool | Mapping[str, bool] | None,
     options: dict[str, Any],
 ) -> Array:
     _check_nufft_reaches_eps(
@@ -630,7 +630,7 @@ def _render_impl(
             pixel_size=voxel_size,
             eps=eps,
             upsample_factor=upsample_factor,
-            enable_pallas=enable_pallas,
+            enable_gpu_kernels=enable_gpu_kernels,
             options=options,
         )
         terms = _eval_kernel_impl(_kernel_fn, frequencies_1d)

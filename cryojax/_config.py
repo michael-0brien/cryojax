@@ -1,6 +1,7 @@
 """Environmental variables for configuring cryoJAX behavior."""
 
 import os
+import warnings
 
 
 def _get_bool_var(varname: str, default: bool) -> bool:
@@ -43,9 +44,18 @@ def _get_str_var(varname: str, default: str, choices: tuple[str, ...]) -> str:
 # Not public API
 CRYOJAX_ENABLE_CHECKS: bool = _get_bool_var("CRYOJAX_ENABLE_CHECKS", False)
 # Not public API
-CRYOJAX_ENABLE_PALLAS: bool = _get_bool_var("CRYOJAX_ENABLE_PALLAS", False)
+CRYOJAX_ENABLE_GPU_KERNELS: bool = _get_bool_var(
+    "CRYOJAX_ENABLE_GPU_KERNELS", _get_bool_var("CRYOJAX_ENABLE_PALLAS", False)
+)
+if "CRYOJAX_ENABLE_PALLAS" in os.environ:
+    warnings.warn(
+        "`CRYOJAX_ENABLE_PALLAS` is deprecated and will be removed in a future "
+        "release. Use `CRYOJAX_ENABLE_GPU_KERNELS` instead.",
+        FutureWarning,
+        stacklevel=2,
+    )
 # Not public API
-CRYOJAX_PALLAS_BLOCK_SIZE: int | None = _get_optional_int_var("CRYOJAX_PALLAS_BLOCK_SIZE")
+CRYOJAX_GPU_BLOCK_SIZE: int | None = _get_optional_int_var("CRYOJAX_GPU_BLOCK_SIZE")
 # Not public API
 CRYOJAX_FINUFFT_BACKEND: str = _get_str_var(
     "CRYOJAX_FINUFFT_BACKEND", "native", ("native", "jax-finufft")

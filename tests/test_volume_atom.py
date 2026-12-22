@@ -864,8 +864,11 @@ def test_fourier_projection_upsample_factor_field():
     integrator = cxs.GaussianFourierProjection(upsample_factor=2.0)
     assert integrator.upsample_factor == 2.0
     assert cxs.GaussianFourierRenderFn((8, 8, 8), 1.0).upsample_factor == "auto"
-    assert integrator.enable_pallas is None
-    assert cxs.GaussianFourierProjection(enable_pallas=False).enable_pallas is False
+    assert integrator.enable_gpu_kernels is None
+    assert (
+        cxs.GaussianFourierProjection(enable_gpu_kernels=False).enable_gpu_kernels
+        is False
+    )
 
 
 @pytest.mark.parametrize("upsample_factor", (1.0, 0.5, "fast"))

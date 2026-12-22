@@ -1,12 +1,12 @@
-"""Pallas/Triton kernels for the native NUFFT's PSWF spreading and interpolation, in
+"""Triton GPU kernels for the native NUFFT's PSWF spreading and interpolation, in
 the tap convention of `spread.py`.
 
 A program takes `block_size` points and evaluates their tap weights once by Horner, the
-coefficients baked in from a static `kernel_key`; the neighbourhood walk unrolls the
-innermost axis. The scatter atomically adds into an aliased zeros buffer, the gather is
-a masked load. As in `_spreading/pallas_spread.py`, each wrapper's `jax.custom_jvp`
-tangent is a tangent-only kernel, specialized on symbolic zeros and batched over
-directions.
+coefficients baked in from a static `kernel_key`; the neighbourhood walk is a loop per
+axis (unrolling the taps slows compiles). The scatter atomically adds into a zeros
+buffer (see `launch`), the gather is a masked load. As in `_spreading/gpu_kernels.py`,
+each wrapper's `jax.custom_jvp` tangent is a tangent-only kernel, specialized on
+symbolic zeros and batched over directions.
 """
 
 import itertools
@@ -31,7 +31,7 @@ def make_kernel_key(kernel: PSWFKernel) -> tuple[int, int, bytes]:
 
 
 @partial(jax.custom_jvp, nondiff_argnums=(2, 3))
-def pallas_nufft_spread(
+def spread(
     u: Float[Array, "M d"],
     c: Float[Array, "R M"],
     fine_shape: tuple[int, ...],
@@ -59,7 +59,7 @@ def pallas_nufft_spread(
 
 
 @partial(jax.custom_jvp, nondiff_argnums=(3, 4, 5, 6))
-def pallas_nufft_interp(
+def interp(
     u: Float[Array, "M d"],
     g: Float[Array, "R ..."],
     weights: Float[Array, "R M"] | None,
@@ -102,43 +102,41 @@ def pallas_nufft_interp(
 
 #
 # Forward-mode rules: the primal kernel and a separate tangent-only kernel, never
-# fused, so that `jax.linearize` keeps the primal (see `_spreading/pallas_spread.py`)
+# fused, so that `jax.linearize` keeps the primal (see `_spreading/gpu_kernels.py`)
 #
 def _spread_jvp(fine_shape, kernel_key, primals, tangents):
-    out = pallas_nufft_spread(*primals, fine_shape, kernel_key)
+    out = spread(*primals, fine_shape, kernel_key)
     if all(is_zero(t) for t in tangents):
         return out, jnp.zeros_like(out)
-    return out, pallas_nufft_spread_tangent(*primals, tangents, fine_shape, kernel_key)
+    return out, spread_tangent(*primals, tangents, fine_shape, kernel_key)
 
 
-pallas_nufft_spread.defjvp(_spread_jvp, symbolic_zeros=True)
+spread.defjvp(_spread_jvp, symbolic_zeros=True)
 
 
 def _interp_jvp(fine_shape, kernel_key, values, positions, primals, tangents):
-    out = pallas_nufft_interp(*primals, fine_shape, kernel_key, values, positions)
+    out = interp(*primals, fine_shape, kernel_key, values, positions)
     tangents = tangents[: 2 + positions]
     if all(is_zero(t) for t in tangents):
         return out, jax.tree.map(jnp.zeros_like, out)
-    return out, pallas_nufft_interp_tangent(
+    return out, interp_tangent(
         *primals, tangents, fine_shape, kernel_key, values, positions
     )
 
 
-pallas_nufft_interp.defjvp(_interp_jvp, symbolic_zeros=True)
+interp.defjvp(_interp_jvp, symbolic_zeros=True)
 
 
-def pallas_nufft_spread_tangent(u, c, tangents, fine_shape, kernel_key):
-    """The tangent of `pallas_nufft_spread` for `tangents = (tu, tc)`, symbolic zeros
+def spread_tangent(u, c, tangents, fine_shape, kernel_key):
+    """The tangent of `spread` for `tangents = (tu, tc)`, symbolic zeros
     dropped at trace time. Under `jax.vmap` over the tangents, one launch."""
     nonzero = tuple(not is_zero(t) for t in tangents)
     fn = _spread_tangent_batchable(fine_shape, kernel_key, nonzero)
     return fn(u, c, *(t for t in tangents if not is_zero(t)))
 
 
-def pallas_nufft_interp_tangent(
-    u, g, weights, tangents, fine_shape, kernel_key, values, positions
-):
-    """The tangent of `pallas_nufft_interp` for `tangents = (tu, tg[, tweights])`,
+def interp_tangent(u, g, weights, tangents, fine_shape, kernel_key, values, positions):
+    """The tangent of `interp` for `tangents = (tu, tg[, tweights])`,
     symbolic zeros dropped at trace time. Under `jax.vmap` over the tangents, one
     launch."""
     nonzero = tuple(not is_zero(t) for t in tangents)

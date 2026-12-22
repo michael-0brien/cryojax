@@ -1,7 +1,7 @@
 """Private helpers shared across `cryojax.ndimage`, in two groups:
 
-- Pallas/Triton machinery shared by the spreading and NUFFT kernels: block sizing,
-  lane masks, `enable_pallas` resolution, and the helpers the forward-mode (JVP)
+- GPU kernel machinery shared by the spreading and NUFFT kernels: block sizing,
+  lane masks, `enable_gpu_kernels` resolution, and the helpers the forward-mode (JVP)
   rules are built from.
 - The bincount shared by the radial averages and the Fourier correlations.
 """
@@ -15,16 +15,16 @@ import jax.numpy as jnp
 from jax.custom_batching import custom_vmap
 from jax.custom_derivatives import SymbolicZero
 
-from .._config import CRYOJAX_ENABLE_PALLAS, CRYOJAX_PALLAS_BLOCK_SIZE
+from .._config import CRYOJAX_ENABLE_GPU_KERNELS, CRYOJAX_GPU_BLOCK_SIZE
 
 
 # -----------------------------------------------------------------------------
-# Pallas/Triton kernels
+# GPU kernels
 # -----------------------------------------------------------------------------
 
 
 def choose_block_size(n_spread: int, ndim: int) -> int:
-    """Number of points each Pallas program handles.
+    """Number of points each GPU kernel program handles.
 
     Empirically tuned across three GPU generations (Ampere RTX 3090, Hopper
     H100 PCIe, Blackwell RTX PRO 6000; both 2D and 3D -- see project memory
@@ -33,42 +33,42 @@ def choose_block_size(n_spread: int, ndim: int) -> int:
     instruction count) no longer applies now that the kernel uses
     `jax.lax.fori_loop`. A flat `block_size=128` is the best overall choice
     across all three architectures and both dimensionalities. Override via
-    the `CRYOJAX_PALLAS_BLOCK_SIZE` environment variable if you've
+    the `CRYOJAX_GPU_BLOCK_SIZE` environment variable if you've
     benchmarked a better value for your own (GPU, M, n_spread) --
     deliberately not a function parameter, to keep the number of ways to
     configure this down to one.
     """
     del n_spread, ndim  # kept for API stability; the flat default doesn't use them
-    if CRYOJAX_PALLAS_BLOCK_SIZE is not None:
-        return CRYOJAX_PALLAS_BLOCK_SIZE
+    if CRYOJAX_GPU_BLOCK_SIZE is not None:
+        return CRYOJAX_GPU_BLOCK_SIZE
     return 128
 
 
-def resolve_enable_pallas(
-    enable_pallas: bool | Mapping[str, bool] | None,
+def resolve_enable_gpu_kernels(
+    enable_gpu_kernels: bool | Mapping[str, bool] | None,
 ) -> tuple[bool, bool]:
-    """Resolve `enable_pallas` (see `api.py`) to `(use_pallas_fwd,
-    use_pallas_bwd)`, against the `CRYOJAX_ENABLE_PALLAS` env var default,
-    and fail fast if Pallas is requested without a GPU available (rather
-    than deferring to whatever error `pallas_call` itself would raise)."""
-    if enable_pallas is None:
-        use_fwd = use_bwd = CRYOJAX_ENABLE_PALLAS
-    elif isinstance(enable_pallas, bool):
-        use_fwd = use_bwd = enable_pallas
-    elif isinstance(enable_pallas, Mapping):
-        use_fwd = enable_pallas.get("fwd", CRYOJAX_ENABLE_PALLAS)
-        use_bwd = enable_pallas.get("bwd", CRYOJAX_ENABLE_PALLAS)
+    """Resolve `enable_gpu_kernels` (see `api.py`) to `(use_gpu_kernels_fwd,
+    use_gpu_kernels_bwd)`, against the `CRYOJAX_ENABLE_GPU_KERNELS` env var default,
+    and fail fast if GPU kernels are requested without a GPU available (rather
+    than deferring to whatever error the kernel launch itself would raise)."""
+    if enable_gpu_kernels is None:
+        use_fwd = use_bwd = CRYOJAX_ENABLE_GPU_KERNELS
+    elif isinstance(enable_gpu_kernels, bool):
+        use_fwd = use_bwd = enable_gpu_kernels
+    elif isinstance(enable_gpu_kernels, Mapping):
+        use_fwd = enable_gpu_kernels.get("fwd", CRYOJAX_ENABLE_GPU_KERNELS)
+        use_bwd = enable_gpu_kernels.get("bwd", CRYOJAX_ENABLE_GPU_KERNELS)
     else:
         raise TypeError(
-            "`enable_pallas` must be `None`, a `bool`, or a mapping with "
-            f"'fwd'/'bwd' keys, got {type(enable_pallas)}."
+            "`enable_gpu_kernels` must be `None`, a `bool`, or a mapping with "
+            f"'fwd'/'bwd' keys, got {type(enable_gpu_kernels)}."
         )
     if (use_fwd or use_bwd) and jax.default_backend() != "gpu":
         raise RuntimeError(
-            "`enable_pallas` requires a CUDA GPU (the Pallas/Triton backend), "
+            "`enable_gpu_kernels` requires a CUDA GPU (the Triton backend), "
             f"but the current JAX default backend is {jax.default_backend()!r}. "
-            "Pass `enable_pallas=False` (or leave it unset, along with "
-            "`CRYOJAX_ENABLE_PALLAS`) to use the pure-JAX backend instead."
+            "Pass `enable_gpu_kernels=False` (or leave it unset, along with "
+            "`CRYOJAX_ENABLE_GPU_KERNELS`) to use the pure-JAX backend instead."
         )
     return use_fwd, use_bwd
 
@@ -161,7 +161,8 @@ def batchable(single, n_primals, impl):
     """`single` (one direction) as a `custom_vmap` function whose batching rule sends a
     `jax.vmap` over tangents at ONE primal point to `impl` (all directions in one
     kernel, chunked by `MAX_JVP_DIRECTIONS`). A `vmap` that also batches the primals --
-    different point sets -- has nothing to share and takes Pallas's generic batching."""
+    different point sets -- has nothing to share and takes the kernels' generic
+    batching."""
     fn = custom_vmap(single)
 
     @fn.def_vmap

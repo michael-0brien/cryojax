@@ -13,7 +13,8 @@ from jaxtyping import Array, Complex, Float
 
 from ..._config import CRYOJAX_FINUFFT_BACKEND
 from ...jax_util import FloatLike
-from .._internal import resolve_enable_pallas
+from .._internal import resolve_enable_gpu_kernels
+from . import gpu_kernels
 from .kernel import (
     PSWFKernel,
     fine_grid_size,
@@ -22,7 +23,6 @@ from .kernel import (
     nufft_accuracy_limits,
     resolve_upsample_factor,
 )
-from .pallas_spread import make_kernel_key, pallas_nufft_interp, pallas_nufft_spread
 from .spread import interp, interp_bwd, spread, spread_bwd
 
 
@@ -47,7 +47,7 @@ def dispatch_nufft1(
     pixel_size: FloatLike = 1.0,
     eps: float = 1e-6,
     upsample_factor: float | Literal["auto"] = "auto",
-    enable_pallas: bool | Mapping[str, bool] | None = None,
+    enable_gpu_kernels: bool | Mapping[str, bool] | None = None,
     options: dict[str, Any] | None = None,
 ) -> Complex[Array, "..."]:
     """Compute the `rfftn` of point sources with a type-1 non-uniform FFT,
@@ -89,8 +89,8 @@ def dispatch_nufft1(
         larger explicit factor narrows the kernel and can be faster. On
         `"jax-finufft"`, `"auto"` takes jax-finufft's defaults (in 1.3.1, finufft's own
         choice on CPU and 2 on GPU).
-    - `enable_pallas`:
-        Whether the native backend spreads with Pallas kernels, for the forward and
+    - `enable_gpu_kernels`:
+        Whether the native backend spreads with GPU kernels, for the forward and
         backward pass, as in [`cryojax.ndimage.spread_gaussians_2d`][].
     - `options`:
         Options for the `"jax-finufft"` backend only. See
@@ -126,7 +126,9 @@ def dispatch_nufft1(
             positions, c, shape, pixel_size, eps, upsample_factor, options
         )
     else:
-        use_pallas_fwd, use_pallas_bwd = resolve_enable_pallas(enable_pallas)
+        use_gpu_kernels_fwd, use_gpu_kernels_bwd = resolve_enable_gpu_kernels(
+            enable_gpu_kernels
+        )
         kernel, sigma = _make_kernel(
             kernel_name,
             eps,
@@ -136,7 +138,9 @@ def dispatch_nufft1(
         )
         fine_shape = tuple(fine_grid_size(n, sigma, kernel.width) for n in shape)
         u = _fine_coordinates(positions, shape, fine_shape, pixel_size)
-        grid = _spread_dispatch(u, c, fine_shape, kernel, use_pallas_fwd, use_pallas_bwd)
+        grid = _spread_dispatch(
+            u, c, fine_shape, kernel, use_gpu_kernels_fwd, use_gpu_kernels_bwd
+        )
         fine_spectrum = jnp.fft.rfftn(grid, axes=tuple(range(1, ndim + 1)))
         spectrum = _deconvolve(_crop(fine_spectrum, shape), kernel, shape, fine_shape)
     return spectrum if strengths.ndim == 2 else spectrum[0]
@@ -150,7 +154,7 @@ def dispatch_nufft2(
     pixel_size: FloatLike = 1.0,
     eps: float = 1e-6,
     upsample_factor: float | Literal["auto"] = "auto",
-    enable_pallas: bool | Mapping[str, bool] | None = None,
+    enable_gpu_kernels: bool | Mapping[str, bool] | None = None,
     options: dict[str, Any] | None = None,
 ) -> Float[Array, " M"] | Float[Array, "R M"]:
     """Evaluate an rfft half grid at points with a type-2 non-uniform FFT,
@@ -172,7 +176,7 @@ def dispatch_nufft2(
         leading `R` axis for `R` grids sharing the positions.
     - `shape`:
         The shape of the real-space grid, as `(y, x)` or `(z, y, x)`.
-    - `pixel_size`, `eps`, `upsample_factor`, `enable_pallas`, `options`:
+    - `pixel_size`, `eps`, `upsample_factor`, `enable_gpu_kernels`, `options`:
         As for `dispatch_nufft1`.
 
     **Returns:**
@@ -205,7 +209,9 @@ def dispatch_nufft2(
             positions, spectrum, shape, pixel_size, eps, upsample_factor, options
         )
     else:
-        use_pallas_fwd, use_pallas_bwd = resolve_enable_pallas(enable_pallas)
+        use_gpu_kernels_fwd, use_gpu_kernels_bwd = resolve_enable_gpu_kernels(
+            enable_gpu_kernels
+        )
         kernel, sigma = _make_kernel(
             kernel_name,
             eps,
@@ -223,7 +229,9 @@ def dispatch_nufft2(
             s=fine_shape,
             axes=tuple(range(1, ndim + 1)),
         )
-        values = _interp_dispatch(u, grid, kernel, use_pallas_fwd, use_pallas_bwd)
+        values = _interp_dispatch(
+            u, grid, kernel, use_gpu_kernels_fwd, use_gpu_kernels_bwd
+        )
     return values if rfftn_array.ndim == ndim + 1 else values[0]
 
 
@@ -403,25 +411,29 @@ def _deconvolve(spectrum, kernel, shape, fine_shape, *, adjoint=False):
 
 
 @partial(jax.custom_vjp, nondiff_argnums=(2, 3, 4, 5))
-def _spread_dispatch(u, c, fine_shape, kernel, use_pallas_fwd, use_pallas_bwd):
-    if use_pallas_fwd:
-        return _pallas_spread(u, c, fine_shape, kernel)
+def _spread_dispatch(u, c, fine_shape, kernel, use_gpu_kernels_fwd, use_gpu_kernels_bwd):
+    if use_gpu_kernels_fwd:
+        return _spread_with_gpu_kernels(u, c, fine_shape, kernel)
     return spread(u, c, fine_shape, kernel)
 
 
-def _spread_dispatch_fwd(u, c, fine_shape, kernel, use_pallas_fwd, use_pallas_bwd):
-    if use_pallas_fwd:
-        grid = _pallas_spread(u, c, fine_shape, kernel)
+def _spread_dispatch_fwd(
+    u, c, fine_shape, kernel, use_gpu_kernels_fwd, use_gpu_kernels_bwd
+):
+    if use_gpu_kernels_fwd:
+        grid = _spread_with_gpu_kernels(u, c, fine_shape, kernel)
     else:
         grid = spread(u, c, fine_shape, kernel)
     return grid, (u, c)
 
 
-def _spread_dispatch_bwd(fine_shape, kernel, use_pallas_fwd, use_pallas_bwd, res, g_bar):
-    del use_pallas_fwd
+def _spread_dispatch_bwd(
+    fine_shape, kernel, use_gpu_kernels_fwd, use_gpu_kernels_bwd, res, g_bar
+):
+    del use_gpu_kernels_fwd
     u, c = res
-    if use_pallas_bwd:
-        c_bar, u_bar = _pallas_interp(
+    if use_gpu_kernels_bwd:
+        c_bar, u_bar = _interp_with_gpu_kernels(
             u, g_bar, c, fine_shape, kernel, values=True, positions=True
         )
         return u_bar, c_bar
@@ -432,18 +444,18 @@ _spread_dispatch.defvjp(_spread_dispatch_fwd, _spread_dispatch_bwd)
 
 
 @partial(jax.custom_vjp, nondiff_argnums=(2, 3, 4))
-def _interp_dispatch(u, g, kernel, use_pallas_fwd, use_pallas_bwd):
-    if use_pallas_fwd:
-        values, _ = _pallas_interp(
+def _interp_dispatch(u, g, kernel, use_gpu_kernels_fwd, use_gpu_kernels_bwd):
+    if use_gpu_kernels_fwd:
+        values, _ = _interp_with_gpu_kernels(
             u, g, None, g.shape[1:], kernel, values=True, positions=False
         )
         return values
     return interp(u, g, kernel)
 
 
-def _interp_dispatch_fwd(u, g, kernel, use_pallas_fwd, use_pallas_bwd):
-    if use_pallas_fwd:
-        values, _ = _pallas_interp(
+def _interp_dispatch_fwd(u, g, kernel, use_gpu_kernels_fwd, use_gpu_kernels_bwd):
+    if use_gpu_kernels_fwd:
+        values, _ = _interp_with_gpu_kernels(
             u, g, None, g.shape[1:], kernel, values=True, positions=False
         )
     else:
@@ -451,12 +463,12 @@ def _interp_dispatch_fwd(u, g, kernel, use_pallas_fwd, use_pallas_bwd):
     return values, (u, g)
 
 
-def _interp_dispatch_bwd(kernel, use_pallas_fwd, use_pallas_bwd, res, f_bar):
-    del use_pallas_fwd
+def _interp_dispatch_bwd(kernel, use_gpu_kernels_fwd, use_gpu_kernels_bwd, res, f_bar):
+    del use_gpu_kernels_fwd
     u, g = res
-    if use_pallas_bwd:
-        g_bar = _pallas_spread(u, f_bar, g.shape[1:], kernel)
-        _, u_bar = _pallas_interp(
+    if use_gpu_kernels_bwd:
+        g_bar = _spread_with_gpu_kernels(u, f_bar, g.shape[1:], kernel)
+        _, u_bar = _interp_with_gpu_kernels(
             u, g, f_bar, g.shape[1:], kernel, values=False, positions=True
         )
         return u_bar, g_bar
@@ -466,16 +478,16 @@ def _interp_dispatch_bwd(kernel, use_pallas_fwd, use_pallas_bwd, res, f_bar):
 _interp_dispatch.defvjp(_interp_dispatch_fwd, _interp_dispatch_bwd)
 
 
-def _pallas_spread(
+def _spread_with_gpu_kernels(
     u: Float[Array, "M d"],
     c: Float[Array, "R M"],
     fine_shape: tuple[int, ...],
     kernel: PSWFKernel,
 ) -> Float[Array, "R ..."]:
-    return pallas_nufft_spread(u, c, fine_shape, make_kernel_key(kernel))
+    return gpu_kernels.spread(u, c, fine_shape, gpu_kernels.make_kernel_key(kernel))
 
 
-def _pallas_interp(
+def _interp_with_gpu_kernels(
     u: Float[Array, "M d"],
     g: Float[Array, "R ..."],
     weights: Float[Array, "R M"] | None,
@@ -486,8 +498,8 @@ def _pallas_interp(
     positions: bool,
 ) -> tuple[Float[Array, "R M"] | None, Float[Array, "M d"] | None]:
     """Values `(R, M)` and/or `sum_r weights_r grad_u interp(u, g_r)`, `(M, d)`."""
-    return pallas_nufft_interp(
-        u, g, weights, fine_shape, make_kernel_key(kernel), values, positions
+    return gpu_kernels.interp(
+        u, g, weights, fine_shape, gpu_kernels.make_kernel_key(kernel), values, positions
     )
 
 

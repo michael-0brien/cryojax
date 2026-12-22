@@ -1,12 +1,12 @@
-"""Benchmark `cryojax.ndimage.spread_gaussians_2d`'s `enable_pallas` combos
+"""Benchmark `cryojax.ndimage.spread_gaussians_2d`'s `enable_gpu_kernels` combos
 against the pure-JAX default, at realistic atom density.
 
 Compares three configurations across a sweep of `M` (atom count) and
 `n_spread`:
 
-  - `enable_pallas=False`      -- pure-JAX forward + pure-JAX backward (default)
-  - `enable_pallas={"bwd": True}` -- pure-JAX forward + Pallas backward ("mixed")
-  - `enable_pallas=True`       -- Pallas forward + Pallas backward ("full")
+  - `enable_gpu_kernels=False`      -- pure-JAX forward + pure-JAX backward (default)
+  - `enable_gpu_kernels={"bwd": True}` -- pure-JAX forward + Pallas backward ("mixed")
+  - `enable_gpu_kernels=True`       -- Pallas forward + Pallas backward ("full")
 
 For each cell, times three things: the forward pass alone, the backward pass
 alone (isolated via `jax.vjp`'s pullback, not bundled with the forward-value
@@ -18,7 +18,7 @@ contends under realistic density), Pallas backward is a real win in both
 memory and speed (a pure gather, no contention), and "mixed" is generally
 the best full-pipeline choice, though the right choice is hardware- and
 scale-dependent -- there is no universal winner, which is exactly why
-`enable_pallas` supports forward/backward independently rather than a
+`enable_gpu_kernels` supports forward/backward independently rather than a
 single on/off switch.
 
 Positions are synthetic but density-calibrated (~2 atoms/px, matching real
@@ -83,9 +83,9 @@ def _time_call(fn, *args, n_repeats=5):
     return float(np.median(times))
 
 
-def _time_cell(m, n_spread, grid_dim, enable_pallas, x, y, amplitude, variance):
+def _time_cell(m, n_spread, grid_dim, enable_gpu_kernels, x, y, amplitude, variance):
     """Time forward-only, backward-only (isolated), and the full
-    value_and_grad pipeline, for one (M, n_spread, enable_pallas) cell."""
+    value_and_grad pipeline, for one (M, n_spread, enable_gpu_kernels) cell."""
     shape = (grid_dim, grid_dim)
 
     def forward(x, y, amplitude, variance):
@@ -97,7 +97,7 @@ def _time_cell(m, n_spread, grid_dim, enable_pallas, x, y, amplitude, variance):
             shape,
             pixel_size=PIXEL_SIZE,
             n_spread=n_spread,
-            enable_pallas=enable_pallas,
+            enable_gpu_kernels=enable_gpu_kernels,
         )
 
     def loss(x, y, amplitude, variance):
@@ -132,10 +132,17 @@ def run_sweep(m_values, n_spread_values):
             )
 
             row = {"n_spread": n_spread, "m": m, "grid_dim": grid_dim}
-            for label, enable_pallas in COMBOS.items():
+            for label, enable_gpu_kernels in COMBOS.items():
                 try:
                     t_fwd, t_bwd, t_full = _time_cell(
-                        m, n_spread, grid_dim, enable_pallas, x, y, amplitude, variance
+                        m,
+                        n_spread,
+                        grid_dim,
+                        enable_gpu_kernels,
+                        x,
+                        y,
+                        amplitude,
+                        variance,
                     )
                     print(
                         f"  {label:12s}: fwd={t_fwd * 1e3:8.2f} ms "

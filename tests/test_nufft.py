@@ -952,7 +952,12 @@ def test_auto_is_static(monkeypatch, name):
     @jax.jit
     def run(positions, second):
         return transform(
-            positions, second, shape, pixel_size=PIXEL_SIZE, eps=1e-5, enable_pallas=False
+            positions,
+            second,
+            shape,
+            pixel_size=PIXEL_SIZE,
+            eps=1e-5,
+            enable_gpu_kernels=False,
         )
 
     with jax.checking_leaks():
@@ -975,7 +980,7 @@ def test_auto_ignores_points(monkeypatch, name):
     monkeypatch.setattr(nufft_api, "make_pswf_kernel", make_pswf_kernel)
     for num in (10, 10**5):
         second = jnp.ones(num) if name == "dispatch_nufft1" else jnp.ones((8, 4), complex)
-        getattr(im, name)(jnp.zeros((num, 2)), second, (8, 6), enable_pallas=False)
+        getattr(im, name)(jnp.zeros((num, 2)), second, (8, 6), enable_gpu_kernels=False)
     assert len(picks) == 2 and picks[0] == picks[1]
 
 

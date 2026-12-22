@@ -3,9 +3,9 @@ uniform grid), adapted from `nufftax`'s NUFFT type-1 spreading, specialized
 to the isotropic Gaussian (and pixel-averaged Gaussian) kernels used by
 `cryojax.simulator.GaussianMixtureVolume`.
 
-This is the pallas-agnostic reference implementation: it works standalone
-(e.g. on a machine with no GPU) and is the trusted reference the Pallas
-kernels in `pallas_spread.py` are validated against.
+This is the reference implementation: it works standalone (e.g. on a machine
+with no GPU) and is the trusted reference the GPU kernels in `gpu_kernels.py`
+are validated against.
 """
 
 from functools import partial

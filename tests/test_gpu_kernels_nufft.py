@@ -1,9 +1,7 @@
-"""The native NUFFT's Pallas kernels against its pure-JAX backend.
+"""The native NUFFT's GPU kernels against its pure-JAX backend.
 
-The kernel tests run anywhere in Pallas's interpret mode. The scatter's run with one
-point per program: interpret mode applies an `atomic_add` with repeated indices as a
-non-accumulating set and refuses a mask, so a program must hold one point and no
-ragged lanes. The dispatch tests compile the kernels and need a GPU.
+The kernels compile with Triton (jax-triton has no interpret mode), so every kernel test
+needs a GPU. Some still run one point per program, as Pallas's interpret mode required.
 """
 
 import itertools
@@ -16,7 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from cryojax.ndimage import _internal
-from cryojax.ndimage._nufft import api as nufft_api, pallas_spread as nufft_pallas
+from cryojax.ndimage._nufft import api as nufft_api, gpu_kernels
 from cryojax.ndimage._nufft.kernel import make_pswf_kernel
 from cryojax.ndimage._nufft.spread import interp, interp_bwd, spread, spread_bwd
 from jax.extend import core as jax_core  # jaxpr inspection only
@@ -25,7 +23,7 @@ from jax.extend import core as jax_core  # jaxpr inspection only
 jax.config.update("jax_enable_x64", True)
 
 requires_gpu = pytest.mark.skipif(
-    jax.default_backend() != "gpu", reason="Pallas/Triton kernels require a CUDA GPU"
+    jax.default_backend() != "gpu", reason="the GPU kernels require a CUDA GPU"
 )
 
 FINE_SHAPES = [(40, 36), (18, 16, 20)]
@@ -43,20 +41,20 @@ def _out_avals(eqn):
     return refs + [v.aval for v in eqn.outvars]
 
 
-def _pallas_calls(fn, *args):
+def _gpu_kernel_calls(fn, *args):
     """Every kernel call in `fn`'s traced program, as `(out_shapes, n_grid_axes)`."""
     return [
         ([a.shape for a in _out_avals(eqn)], len(eqn.params["grid"]))
-        for eqn in _pallas_eqns(fn, *args)
+        for eqn in _gpu_kernel_eqns(fn, *args)
     ]
 
 
-def _pallas_names(fn, *args):
-    return sorted(eqn.params["name"] for eqn in _pallas_eqns(fn, *args))
+def _gpu_kernel_names(fn, *args):
+    return sorted(eqn.params["name"] for eqn in _gpu_kernel_eqns(fn, *args))
 
 
-def _pallas_eqns(fn, *args):
-    """Every `pallas_call` equation in `fn`'s traced program."""
+def _gpu_kernel_eqns(fn, *args):
+    """Every kernel call in `fn`'s traced program."""
     found = []
 
     def walk(v):
@@ -109,12 +107,10 @@ def _kernel(fine_shape):
 #
 @pytest.mark.parametrize("fine_shape", FINE_SHAPES)
 def test_spread_matches_pure_jax_interpret(interpret, monkeypatch, fine_shape):
-    monkeypatch.setattr(_internal, "CRYOJAX_PALLAS_BLOCK_SIZE", 1)
+    monkeypatch.setattr(_internal, "CRYOJAX_GPU_BLOCK_SIZE", 1)
     kernel = _kernel(fine_shape)
     u, c, _ = _fine_problem(fine_shape, 40, 2, seed=0)
-    actual = nufft_pallas.pallas_nufft_spread(
-        u, c, fine_shape, nufft_pallas.make_kernel_key(kernel)
-    )
+    actual = gpu_kernels.spread(u, c, fine_shape, gpu_kernels.make_kernel_key(kernel))
     expected = spread(u, c, fine_shape, kernel)
     assert actual.shape == expected.shape
     assert _relative_error(actual, expected) <= 1e-12
@@ -128,12 +124,12 @@ def test_interp_matches_pure_jax_interpret(interpret, fine_shape, values, positi
     kernel = _kernel(fine_shape)
     # Not a multiple of the block size: the last program has masked lanes
     u, weights, g = _fine_problem(fine_shape, 150, 2, seed=1)
-    actual_values, actual_u_bar = nufft_pallas.pallas_nufft_interp(
+    actual_values, actual_u_bar = gpu_kernels.interp(
         u,
         g,
         weights if positions else None,
         fine_shape,
-        nufft_pallas.make_kernel_key(kernel),
+        gpu_kernels.make_kernel_key(kernel),
         values=values,
         positions=positions,
     )
@@ -152,8 +148,8 @@ def test_spread_vjp_gather_matches_pure_jax_interpret(interpret):
     fine_shape = FINE_SHAPES[0]
     kernel = _kernel(fine_shape)
     u, c, g_bar = _fine_problem(fine_shape, 150, 3, seed=2)
-    c_bar, u_bar = nufft_pallas.pallas_nufft_interp(
-        u, g_bar, c, fine_shape, nufft_pallas.make_kernel_key(kernel), True, True
+    c_bar, u_bar = gpu_kernels.interp(
+        u, g_bar, c, fine_shape, gpu_kernels.make_kernel_key(kernel), True, True
     )
     expected_u_bar, expected_c_bar = spread_bwd(u, c, g_bar, kernel)
     assert _relative_error(c_bar, expected_c_bar) <= 1e-12
@@ -165,22 +161,20 @@ def test_spread_vjp_gather_matches_pure_jax_interpret(interpret):
 #
 @pytest.mark.parametrize("fine_shape", FINE_SHAPES)
 def test_vmap_over_strengths_is_one_launch(fine_shape):
-    key = nufft_pallas.make_kernel_key(_kernel(fine_shape))
+    key = gpu_kernels.make_kernel_key(_kernel(fine_shape))
     u, c, g = _fine_problem(fine_shape, 150, 2, seed=3)
     batched_c, batched_g = jnp.stack([c, 2 * c, -c]), jnp.stack([g, 2 * g, -g])
 
     def spread_fn(c):
-        return nufft_pallas.pallas_nufft_spread(u, c, fine_shape, key)
+        return gpu_kernels.spread(u, c, fine_shape, key)
 
     def interp_fn(g, weights):
-        return nufft_pallas.pallas_nufft_interp(
-            u, g, weights, fine_shape, key, True, True
-        )
+        return gpu_kernels.interp(u, g, weights, fine_shape, key, True, True)
 
     size = int(np.prod(fine_shape))
-    assert _pallas_calls(jax.vmap(spread_fn), batched_c) == [([(6, size)], 1)]
+    assert _gpu_kernel_calls(jax.vmap(spread_fn), batched_c) == [([(6, size)], 1)]
     # Values per grid, the position gradient per batch member and axis
-    assert _pallas_calls(jax.vmap(interp_fn), batched_g, batched_c) == [
+    assert _gpu_kernel_calls(jax.vmap(interp_fn), batched_g, batched_c) == [
         ([(6, 150)] + [(3, 150)] * len(fine_shape), 1)
     ]
 
@@ -189,14 +183,12 @@ def test_vmap_over_grids_matches_unbatched_interpret(interpret, monkeypatch):
     """The batched kernel reduces the position gradient within each batch member."""
     fine_shape = FINE_SHAPES[0]
     kernel = _kernel(fine_shape)
-    key = nufft_pallas.make_kernel_key(kernel)
+    key = gpu_kernels.make_kernel_key(kernel)
     u, weights, g = _fine_problem(fine_shape, 150, 2, seed=4)
     _, batched_weights, batched_g = _fine_problem(fine_shape, 150, 2, seed=5, batch=(3,))
 
     def interp_fn(g, weights):
-        return nufft_pallas.pallas_nufft_interp(
-            u, g, weights, fine_shape, key, True, True
-        )
+        return gpu_kernels.interp(u, g, weights, fine_shape, key, True, True)
 
     for in_axes, args in [
         ((0, 0), (batched_g, batched_weights)),
@@ -212,11 +204,9 @@ def test_vmap_over_grids_matches_unbatched_interpret(interpret, monkeypatch):
             assert _relative_error(values[b], expected_values) <= 1e-12
             assert _relative_error(u_bar[b], expected_u_bar) <= 1e-12
 
-    monkeypatch.setattr(_internal, "CRYOJAX_PALLAS_BLOCK_SIZE", 1)
+    monkeypatch.setattr(_internal, "CRYOJAX_GPU_BLOCK_SIZE", 1)
     u, batched_c, _ = _fine_problem(fine_shape, 30, 2, seed=6, batch=(3,))
-    grids = jax.vmap(
-        lambda c: nufft_pallas.pallas_nufft_spread(u[0], c, fine_shape, key)
-    )(batched_c)
+    grids = jax.vmap(lambda c: gpu_kernels.spread(u[0], c, fine_shape, key))(batched_c)
     for b in range(3):
         expected = spread(u[0], batched_c[b], fine_shape, kernel)
         assert _relative_error(grids[b], expected) <= 1e-12
@@ -225,19 +215,17 @@ def test_vmap_over_grids_matches_unbatched_interpret(interpret, monkeypatch):
 def test_empty_points_under_vmap():
     """A vmap over strengths or grids with no points launches nothing and gives zeros."""
     fine_shape = FINE_SHAPES[0]
-    key = nufft_pallas.make_kernel_key(_kernel(fine_shape))
+    key = gpu_kernels.make_kernel_key(_kernel(fine_shape))
     u, c, g = _fine_problem(fine_shape, 0, 2, seed=7, batch=(3,))
 
     def spread_fn(c):
-        return nufft_pallas.pallas_nufft_spread(u[0], c, fine_shape, key)
+        return gpu_kernels.spread(u[0], c, fine_shape, key)
 
     def interp_fn(g, weights):
-        return nufft_pallas.pallas_nufft_interp(
-            u[0], g, weights, fine_shape, key, True, True
-        )
+        return gpu_kernels.interp(u[0], g, weights, fine_shape, key, True, True)
 
-    assert _pallas_calls(jax.vmap(spread_fn), c) == []
-    assert _pallas_calls(jax.vmap(interp_fn), g, c) == []
+    assert _gpu_kernel_calls(jax.vmap(spread_fn), c) == []
+    assert _gpu_kernel_calls(jax.vmap(interp_fn), g, c) == []
     grids = jax.vmap(spread_fn)(c)
     values, u_bar = jax.vmap(interp_fn)(g, c)
     assert grids.shape == (3, 2, *fine_shape) and not np.any(np.asarray(grids))
@@ -282,13 +270,13 @@ def _assert_trees_close(actual, expected, tolerance):
 def test_spread_jvp_matches_pure_jax_interpret(
     interpret, monkeypatch, fine_shape, moving
 ):
-    monkeypatch.setattr(_internal, "CRYOJAX_PALLAS_BLOCK_SIZE", 1)
+    monkeypatch.setattr(_internal, "CRYOJAX_GPU_BLOCK_SIZE", 1)
     kernel = _kernel(fine_shape)
-    key = nufft_pallas.make_kernel_key(kernel)
+    key = gpu_kernels.make_kernel_key(kernel)
     u, c, _ = _fine_problem(fine_shape, 30, 2, seed=12)
     directions = _directions((u, c), 3, seed=13)
     actual = _jvp_in(
-        lambda u, c: nufft_pallas.pallas_nufft_spread(u, c, fine_shape, key),
+        lambda u, c: gpu_kernels.spread(u, c, fine_shape, key),
         (u, c),
         moving,
         directions,
@@ -313,7 +301,7 @@ def test_interp_jvp_matches_pure_jax_interpret(
     interpret, fine_shape, values, positions, moving
 ):
     kernel = _kernel(fine_shape)
-    key = nufft_pallas.make_kernel_key(kernel)
+    key = gpu_kernels.make_kernel_key(kernel)
     # Not a multiple of the block size: the last program has masked lanes
     u, weights, g = _fine_problem(fine_shape, 150, 2, seed=14)
     primals = (u, g, weights) if positions else (u, g)
@@ -325,12 +313,10 @@ def test_interp_jvp_matches_pure_jax_interpret(
         u_bar, values_out = spread_bwd(u, weights, g, kernel)
         return (values_out if values else None), u_bar
 
-    def pallas(u, g, weights=None):
-        return nufft_pallas.pallas_nufft_interp(
-            u, g, weights, fine_shape, key, values, positions
-        )
+    def kernels(u, g, weights=None):
+        return gpu_kernels.interp(u, g, weights, fine_shape, key, values, positions)
 
-    actual = _jvp_in(pallas, primals, moving, directions)
+    actual = _jvp_in(kernels, primals, moving, directions)
     expected = _jvp_in(reference, primals, moving, directions)
     _assert_trees_close(actual, expected, 1e-12)
 
@@ -339,25 +325,23 @@ def test_tangent_kernels_specialized_on_symbolic_zeros():
     """A symbolic-zero tangent never reaches a tangent kernel, nor does a primal operand
     that only it would multiply."""
     fine_shape, ndim = FINE_SHAPES[0], 2
-    key = nufft_pallas.make_kernel_key(_kernel(fine_shape))
+    key = gpu_kernels.make_kernel_key(_kernel(fine_shape))
     u, c, g = _fine_problem(fine_shape, 150, 2, seed=16)
 
     def tangent_inputs(fn, primals, moving):
         directions = _directions(primals, 1, seed=17)
         (eqn,) = [
             eqn
-            for eqn in _pallas_eqns(lambda: _jvp_in(fn, primals, moving, directions))
+            for eqn in _gpu_kernel_eqns(lambda: _jvp_in(fn, primals, moving, directions))
             if eqn.params["name"].endswith("_tangent")
         ]
         return len(eqn.invars)
 
     def spread_fn(u, c):
-        return nufft_pallas.pallas_nufft_spread(u, c, fine_shape, key)
+        return gpu_kernels.spread(u, c, fine_shape, key)
 
     def interp_fn(u, g, weights):
-        return nufft_pallas.pallas_nufft_interp(
-            u, g, weights, fine_shape, key, True, True
-        )
+        return gpu_kernels.interp(u, g, weights, fine_shape, key, True, True)
 
     # Per axis u; tu, c, tc and the output buffer
     assert tangent_inputs(spread_fn, (u, c), (True, True)) == ndim + 4
@@ -373,10 +357,10 @@ def test_jvp_and_vmap_over_strengths_compose_interpret(interpret, monkeypatch):
     """With the positions shared, a `jax.vmap` over strengths and grids still folds the
     primal into one launch inside `jax.jvp`, and a `jax.jvp` inside `jax.vmap` matches
     pure JAX."""
-    monkeypatch.setattr(_internal, "CRYOJAX_PALLAS_BLOCK_SIZE", 1)
+    monkeypatch.setattr(_internal, "CRYOJAX_GPU_BLOCK_SIZE", 1)
     fine_shape = FINE_SHAPES[0]
     kernel = _kernel(fine_shape)
-    key = nufft_pallas.make_kernel_key(kernel)
+    key = gpu_kernels.make_kernel_key(kernel)
     u, c, g = _fine_problem(fine_shape, 30, 2, seed=18, batch=(3,))
     u = u[0]
     (tu,) = _directions((u,), 1, seed=19)
@@ -384,7 +368,7 @@ def test_jvp_and_vmap_over_strengths_compose_interpret(interpret, monkeypatch):
     tc, tg = _directions((c, g), 1, seed=20)
     tc, tg = tc[0], tg[0]
 
-    pallas_spread = partial(nufft_pallas.pallas_nufft_spread, fine_shape=fine_shape)
+    kernel_spread = partial(gpu_kernels.spread, fine_shape=fine_shape)
 
     def spread_fns(spread_fn):
         jvp_of_vmap = jax.jvp(jax.vmap(spread_fn, in_axes=(None, 0)), (u, c), (tu, tc))
@@ -393,16 +377,16 @@ def test_jvp_and_vmap_over_strengths_compose_interpret(interpret, monkeypatch):
         )(c, tc)
         return jvp_of_vmap, vmap_of_jvp
 
-    actual = spread_fns(lambda u, c: pallas_spread(u, c, kernel_key=key))
+    actual = spread_fns(lambda u, c: kernel_spread(u, c, kernel_key=key))
     expected = spread_fns(lambda u, c: spread(u, c, fine_shape, kernel))
     _assert_trees_close(actual, expected, 1e-12)
     size = int(np.prod(fine_shape))
     primal_calls = [
         [a.shape for a in _out_avals(eqn)]
-        for eqn in _pallas_eqns(
+        for eqn in _gpu_kernel_eqns(
             lambda: jax.jvp(
                 jax.vmap(
-                    lambda u, c: pallas_spread(u, c, kernel_key=key), in_axes=(None, 0)
+                    lambda u, c: kernel_spread(u, c, kernel_key=key), in_axes=(None, 0)
                 ),
                 (u, c),
                 (tu, tc),
@@ -424,12 +408,10 @@ def test_jvp_and_vmap_over_strengths_compose_interpret(interpret, monkeypatch):
     def reference(u, g, weights):
         return spread_bwd(u, weights, g, kernel)[::-1]
 
-    def pallas(u, g, weights):
-        return nufft_pallas.pallas_nufft_interp(
-            u, g, weights, fine_shape, key, True, True
-        )
+    def kernels(u, g, weights):
+        return gpu_kernels.interp(u, g, weights, fine_shape, key, True, True)
 
-    _assert_trees_close(interp_fns(pallas), interp_fns(reference), 1e-12)
+    _assert_trees_close(interp_fns(kernels), interp_fns(reference), 1e-12)
 
 
 #
@@ -445,7 +427,7 @@ DISPATCH_CASES = [
     ((64, 64), np.float32, 1e-4, 1.25),
     ((16, 15, 14), np.float32, 1e-4, 1.25),
 ]
-ENABLE_PALLAS = {"pure": False, "full": True, "bwd": {"bwd": True}}
+ENABLE_GPU_KERNELS = {"pure": False, "full": True, "bwd": {"bwd": True}}
 
 
 def _points(shape, num, seed, dtype, batch=()):
@@ -473,7 +455,7 @@ def _nufft1_vjp(positions, strengths, pixel_size, cotangent, shape, eps, sigma, 
             pixel_size=pixel_size,
             eps=eps,
             upsample_factor=sigma,
-            enable_pallas=ENABLE_PALLAS[mode],
+            enable_gpu_kernels=ENABLE_GPU_KERNELS[mode],
         )
 
     spectrum, vjp = jax.vjp(fn, positions, strengths, pixel_size)
@@ -490,7 +472,7 @@ def _nufft2_vjp(positions, spectrum, pixel_size, cotangent, shape, eps, sigma, m
             pixel_size=pixel_size,
             eps=eps,
             upsample_factor=sigma,
-            enable_pallas=ENABLE_PALLAS[mode],
+            enable_gpu_kernels=ENABLE_GPU_KERNELS[mode],
         )
 
     values, vjp = jax.vjp(fn, positions, spectrum, pixel_size)
@@ -516,7 +498,7 @@ def _assert_matches(actual, expected, positions, dtype):
 @pytest.mark.parametrize("batch", [(), (3,)])
 @pytest.mark.parametrize("mode", ["full", "bwd"])
 @pytest.mark.parametrize("shape, dtype, eps, sigma", DISPATCH_CASES)
-def test_pallas_nufft1_matches_pure_jax(shape, dtype, eps, sigma, mode, batch):
+def test_gpu_kernels_nufft1_matches_pure_jax(shape, dtype, eps, sigma, mode, batch):
     positions = _points(shape, 300, seed=0, dtype=dtype)
     strengths = jnp.asarray(np.random.default_rng(1).normal(size=(*batch, 300)), dtype)
     pixel_size = jnp.asarray(PIXEL_SIZE, dtype)
@@ -532,7 +514,7 @@ def test_pallas_nufft1_matches_pure_jax(shape, dtype, eps, sigma, mode, batch):
 @pytest.mark.parametrize("batch", [(), (3,)])
 @pytest.mark.parametrize("mode", ["full", "bwd"])
 @pytest.mark.parametrize("shape, dtype, eps, sigma", DISPATCH_CASES)
-def test_pallas_nufft2_matches_pure_jax(shape, dtype, eps, sigma, mode, batch):
+def test_gpu_kernels_nufft2_matches_pure_jax(shape, dtype, eps, sigma, mode, batch):
     positions = _points(shape, 300, seed=3, dtype=dtype)
     spectrum = _spectrum(shape, seed=4, dtype=dtype, batch=batch)
     pixel_size = jnp.asarray(PIXEL_SIZE, dtype)
@@ -569,9 +551,12 @@ def test_vmap_over_point_sets(shape):
             assert _relative_error(e, a) <= 1e-12
 
 
-def _loss(positions, strengths, spectrum, pixel_size, shape, enable_pallas):
+def _loss(positions, strengths, spectrum, pixel_size, shape, enable_gpu_kernels):
     kwargs = dict(
-        pixel_size=pixel_size, eps=1e-9, upsample_factor=2.0, enable_pallas=enable_pallas
+        pixel_size=pixel_size,
+        eps=1e-9,
+        upsample_factor=2.0,
+        enable_gpu_kernels=enable_gpu_kernels,
     )
     type1 = im.dispatch_nufft1(positions, strengths, shape, **kwargs)
     type2 = im.dispatch_nufft2(positions, spectrum, shape, **kwargs)
@@ -581,20 +566,20 @@ def _loss(positions, strengths, spectrum, pixel_size, shape, enable_pallas):
 
 @requires_gpu
 @pytest.mark.parametrize("shape", [(8, 6), (5, 7, 6)])
-def test_pallas_empty_points(shape):
+def test_gpu_kernels_empty_points(shape):
     ndim = len(shape)
     spectrum = _spectrum(shape, seed=11, dtype=np.float64)
     value_and_grad = {
-        enable_pallas: jax.value_and_grad(
-            partial(_loss, shape=shape, enable_pallas=enable_pallas),
+        enable_gpu_kernels: jax.value_and_grad(
+            partial(_loss, shape=shape, enable_gpu_kernels=enable_gpu_kernels),
             argnums=(0, 1, 2, 3),
             has_aux=True,
         )
-        for enable_pallas in (False, True)
+        for enable_gpu_kernels in (False, True)
     }
 
     empty = (jnp.zeros((0, ndim)), jnp.zeros(0), spectrum, jnp.asarray(PIXEL_SIZE))
-    assert _pallas_calls(value_and_grad[True], *empty) == []
+    assert _gpu_kernel_calls(value_and_grad[True], *empty) == []
     (value, (type1, type2)), grads = value_and_grad[True](*empty)
     assert type1.shape == (*shape[:-1], shape[-1] // 2 + 1) and type2.shape == (0,)
     assert value == 0 and np.all(np.asarray(type1) == 0)
@@ -605,7 +590,7 @@ def test_pallas_empty_points(shape):
         grad = lambda *p: value_and_grad[True](*p)[1]
         return jax.jvp(grad, args, args)
 
-    assert _pallas_calls(hvp, *empty) == []
+    assert _gpu_kernel_calls(hvp, *empty) == []
     for g in jax.tree.leaves(hvp(*empty)):
         assert not np.any(np.asarray(g))
 
@@ -619,10 +604,10 @@ def test_pallas_empty_points(shape):
     # Under a vmap over strengths and spectra, the positions shared
     batched = (empty[0], jnp.zeros((3, 0)), jnp.stack([spectrum] * 3), empty[3])
     vmapped = {
-        enable_pallas: jax.vmap(fn, in_axes=(None, 0, 0, None))
-        for enable_pallas, fn in value_and_grad.items()
+        enable_gpu_kernels: jax.vmap(fn, in_axes=(None, 0, 0, None))
+        for enable_gpu_kernels, fn in value_and_grad.items()
     }
-    assert _pallas_calls(vmapped[True], *batched) == []
+    assert _gpu_kernel_calls(vmapped[True], *batched) == []
     actual, expected = (jax.tree.leaves(vmapped[k](*batched)) for k in (True, False))
     for a, e in zip(actual, expected):
         assert a.shape == e.shape and np.array_equal(a, e)
@@ -641,14 +626,14 @@ def test_auto_ignores_backend(monkeypatch):
     monkeypatch.setattr(nufft_api, "make_pswf_kernel", make_pswf_kernel)
     shape, num = (16, 15), 10
     positions = _points(shape, num, seed=43, dtype=np.float32)
-    for enable_pallas in (False, True, {"fwd": True, "bwd": False}):
+    for enable_gpu_kernels in (False, True, {"fwd": True, "bwd": False}):
         im.dispatch_nufft1(
             positions,
             jnp.ones(num, np.float32),
             shape,
             pixel_size=PIXEL_SIZE,
             eps=1e-4,
-            enable_pallas=enable_pallas,
+            enable_gpu_kernels=enable_gpu_kernels,
         )
     assert len(picks) == 3 and len(set(picks)) == 1
 
@@ -695,7 +680,7 @@ def _hvp_directions(primals, seed, n_directions=None):
     return tuple(draw(p) for p in primals)
 
 
-def _hvp_loss(transform, shape, eps, sigma, target, enable_pallas):
+def _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels):
     dispatch = im.dispatch_nufft1 if transform == 1 else im.dispatch_nufft2
 
     def loss(positions, data, pixel_size):
@@ -706,16 +691,18 @@ def _hvp_loss(transform, shape, eps, sigma, target, enable_pallas):
             pixel_size=pixel_size,
             eps=eps,
             upsample_factor=sigma,
-            enable_pallas=enable_pallas,
+            enable_gpu_kernels=enable_gpu_kernels,
         )
         return jnp.vdot(out - target, out - target).real
 
     return loss
 
 
-@partial(jax.jit, static_argnames=("transform", "shape", "eps", "sigma", "enable_pallas"))
-def _hvp(primals, directions, target, transform, shape, eps, sigma, enable_pallas):
-    loss = _hvp_loss(transform, shape, eps, sigma, target, enable_pallas)
+@partial(
+    jax.jit, static_argnames=("transform", "shape", "eps", "sigma", "enable_gpu_kernels")
+)
+def _hvp(primals, directions, target, transform, shape, eps, sigma, enable_gpu_kernels):
+    loss = _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels)
     return jax.jvp(jax.grad(loss, argnums=(0, 1, 2)), primals, directions)
 
 
@@ -723,12 +710,12 @@ def _hvp(primals, directions, target, transform, shape, eps, sigma, enable_palla
 @pytest.mark.parametrize("batch", [(), (2,)])
 @pytest.mark.parametrize("transform", [1, 2])
 @pytest.mark.parametrize("shape, dtype, eps, sigma", HVP_CASES)
-def test_pallas_hvp_matches_pure_jax(shape, dtype, eps, sigma, transform, batch):
+def test_gpu_kernels_hvp_matches_pure_jax(shape, dtype, eps, sigma, transform, batch):
     primals, target = _hvp_problem(transform, shape, dtype, seed=30, batch=batch)
     directions = _hvp_directions(primals, seed=31)
     kwargs = dict(transform=transform, shape=shape, eps=eps, sigma=sigma)
-    expected = _hvp(primals, directions, target, **kwargs, enable_pallas=False)
-    actual = _hvp(primals, directions, target, **kwargs, enable_pallas=True)
+    expected = _hvp(primals, directions, target, **kwargs, enable_gpu_kernels=False)
+    actual = _hvp(primals, directions, target, **kwargs, enable_gpu_kernels=True)
     tolerance = 1e-4 if dtype == np.float32 else 1e-10
     (grads, hvps), (expected_grads, expected_hvps) = actual, expected
     _assert_trees_close(
@@ -749,15 +736,15 @@ def test_pallas_hvp_matches_pure_jax(shape, dtype, eps, sigma, transform, batch)
 @requires_gpu
 @pytest.mark.parametrize("transform", [1, 2])
 @pytest.mark.parametrize("argnum", [0, 1, 2])
-def test_pallas_hvp_in_one_argument(transform, argnum):
+def test_gpu_kernels_hvp_in_one_argument(transform, argnum):
     """The other arguments are constants: their tangents reach the rules as symbolic
     zeros."""
     shape, dtype, eps, sigma = HVP_CASES[0]
     primals, target = _hvp_problem(transform, shape, dtype, seed=32)
     (direction,) = _hvp_directions(primals[argnum : argnum + 1], seed=33)
 
-    def hvp(enable_pallas):
-        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_pallas)
+    def hvp(enable_gpu_kernels):
+        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels)
 
         def loss_in_one(x):
             return loss(*primals[:argnum], x, *primals[argnum + 1 :])
@@ -771,44 +758,44 @@ def test_pallas_hvp_in_one_argument(transform, argnum):
 
 @requires_gpu
 @pytest.mark.parametrize("transform", [1, 2])
-def test_pallas_linearize_value_and_grad(transform):
+def test_gpu_kernels_linearize_value_and_grad(transform):
     """`jax.linearize` keeps the primal: its tangent map runs the tangent kernels only."""
     shape, dtype, eps, sigma = HVP_CASES[0]
     primals, target = _hvp_problem(transform, shape, dtype, seed=34)
     directions = _hvp_directions(primals, seed=35)
     results = {}
-    for enable_pallas in (False, True):
-        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_pallas)
+    for enable_gpu_kernels in (False, True):
+        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels)
         value_and_grad = jax.value_and_grad(loss, argnums=(0, 1, 2))
         out, tangent_map = jax.linearize(value_and_grad, *primals)
-        results[enable_pallas] = (out, tangent_map(*directions))
-    names = _pallas_names(tangent_map, *directions)
+        results[enable_gpu_kernels] = (out, tangent_map(*directions))
+    names = _gpu_kernel_names(tangent_map, *directions)
     assert names == [n for n in HVP_KERNELS[transform] if n.endswith("_tangent")]
     _assert_trees_close(results[True], results[False], 1e-10)
 
 
 @requires_gpu
 @pytest.mark.parametrize("transform", [1, 2])
-def test_pallas_vmap_hvp_one_launch(transform):
+def test_gpu_kernels_vmap_hvp_one_launch(transform):
     """Five HVPs at one point: each tangent kernel launches once with all five
     directions, on one grid axis."""
     shape, dtype, eps, sigma = HVP_CASES[0]
     primals, target = _hvp_problem(transform, shape, dtype, seed=36)
     directions = _hvp_directions(primals, seed=37, n_directions=5)
 
-    def hvp(enable_pallas):
-        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_pallas)
+    def hvp(enable_gpu_kernels):
+        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels)
         grad = jax.grad(loss, argnums=(0, 1, 2))
         return lambda v: jax.jvp(grad, primals, v)[1]
 
     def tangent_sizes(fn, *args):
         return sorted(
             (eqn.params["name"], sum(math.prod(a.shape) for a in _out_avals(eqn)))
-            for eqn in _pallas_eqns(fn, *args)
+            for eqn in _gpu_kernel_eqns(fn, *args)
             if eqn.params["name"].endswith("_tangent")
         )
 
-    eqns = _pallas_eqns(jax.vmap(hvp(True)), directions)
+    eqns = _gpu_kernel_eqns(jax.vmap(hvp(True)), directions)
     assert sorted(eqn.params["name"] for eqn in eqns) == HVP_KERNELS[transform]
     assert all(len(eqn.params["grid"]) == 1 for eqn in eqns)
     one = jax.tree.map(lambda t: t[0], directions)
@@ -823,7 +810,7 @@ def test_pallas_vmap_hvp_one_launch(transform):
 @requires_gpu
 @pytest.mark.parametrize("transform", [1, 2])
 @pytest.mark.parametrize("n_directions, n_chunks", [(None, 1), (12, 1), (13, 2)])
-def test_pallas_hvp_launch_count(transform, n_directions, n_chunks):
+def test_gpu_kernels_hvp_launch_count(transform, n_directions, n_chunks):
     """One HVP launches each primal kernel and its tangent kernel once; a batch of
     directions beyond `MAX_JVP_DIRECTIONS` splits into chunks. Values as pure JAX."""
     assert _internal.MAX_JVP_DIRECTIONS == 12
@@ -831,13 +818,13 @@ def test_pallas_hvp_launch_count(transform, n_directions, n_chunks):
     primals, target = _hvp_problem(transform, shape, dtype, seed=38)
     directions = _hvp_directions(primals, seed=39, n_directions=n_directions)
 
-    def hvp(enable_pallas):
-        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_pallas)
+    def hvp(enable_gpu_kernels):
+        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels)
         grad = jax.grad(loss, argnums=(0, 1, 2))
         one = lambda v: jax.jvp(grad, primals, v)[1]
         return one if n_directions is None else jax.vmap(one)
 
-    names = _pallas_names(hvp(True), directions)
+    names = _gpu_kernel_names(hvp(True), directions)
     expected = [
         name
         for name in HVP_KERNELS[transform]
@@ -851,7 +838,7 @@ def test_pallas_hvp_launch_count(transform, n_directions, n_chunks):
 
 @requires_gpu
 @pytest.mark.parametrize("transform", [1, 2])
-def test_pallas_hvp_under_vmap(transform):
+def test_gpu_kernels_hvp_under_vmap(transform):
     """HVPs under a `jax.vmap` over point sets, and over data with the positions
     shared."""
     shape, dtype, eps, sigma = HVP_CASES[0]
@@ -859,8 +846,8 @@ def test_pallas_hvp_under_vmap(transform):
     positions = _points(shape, 300, seed=41, dtype=dtype, batch=(3,))
     directions = _hvp_directions((positions, *primals[1:]), seed=42)
 
-    def hvps(enable_pallas):
-        loss = _hvp_loss(transform, shape, eps, sigma, target[0], enable_pallas)
+    def hvps(enable_gpu_kernels):
+        loss = _hvp_loss(transform, shape, eps, sigma, target[0], enable_gpu_kernels)
         grad = jax.grad(loss, argnums=(0, 1, 2))
         hvp = lambda p, v: jax.jvp(grad, p, v)
         point_sets = jax.vmap(hvp, in_axes=((0, 0, None), (0, 0, None)))(
