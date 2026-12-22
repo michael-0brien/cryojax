@@ -429,7 +429,8 @@ class GaussianFourierProjection(
             pad or crop to `image_config.padded_shape`.
         - `enable_gpu_kernels`:
             Whether the native backend spreads with GPU kernels. See
-            [`cryojax.ndimage.dispatch_nufft1`][].
+            [`cryojax.ndimage.dispatch_nufft1`][]. `None` (default) defers to
+            `CRYOJAX_ENABLE_GPU_KERNELS`. To get started, see the [FAQ](https://michael-0brien.github.io/cryojax/faq/#how-do-i-use-cryojaxs-gpu-kernels).
         - `options`:
             A dictionary of options for the `jax-finufft` backend only.
         """  # noqa: E501

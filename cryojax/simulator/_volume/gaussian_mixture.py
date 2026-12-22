@@ -264,7 +264,7 @@ class GaussianMixtureProjection(
     """
     !!! example "Speed up gradients with GPU kernels"
         ```python
-        integrator = cxs.GaussianMixtureProjection(
+        volume_integrator = cxs.GaussianMixtureProjection(
             n_spread=7, enable_gpu_kernels={"bwd": True}
         )
         ```
@@ -343,6 +343,7 @@ class GaussianMixtureProjection(
             most advantageous for the *backward* pass -- `{"bwd": True}`. See
             [`cryojax.ndimage.spread_gaussians_2d`][]'s `enable_gpu_kernels` for
             the full picture. `None` (default) defers to `CRYOJAX_ENABLE_GPU_KERNELS`.
+            To get started, see the [FAQ](https://michael-0brien.github.io/cryojax/faq/#how-do-i-use-cryojaxs-gpu-kernels).
         - `upsample_factor`:
             Gaussians are spread on a grid this many times finer, then Fourier
             cropped to the image grid. Under an anisotropic magnification, the

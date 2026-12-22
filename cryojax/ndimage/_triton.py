@@ -23,7 +23,7 @@ try:
     import triton
     import triton.language as tl
     from triton.language.extra import libdevice
-except ImportError:  # Triton has wheels for Linux only; the kernels need a GPU anyway
+except ImportError:  # the optional `triton-kernels` extra, Linux only
     jt = triton = tl = libdevice = None
 
 

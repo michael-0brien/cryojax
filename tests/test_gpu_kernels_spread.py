@@ -142,6 +142,8 @@ def force_gpu_backend(monkeypatch):
     import cryojax.ndimage._internal as ndimage_internal
 
     monkeypatch.setattr(ndimage_internal.jax, "default_backend", lambda: "gpu")
+    if ndimage_internal._triton.jt is None:
+        monkeypatch.setattr(ndimage_internal._triton, "jt", object())
 
 
 def test_resolve_enable_gpu_kernels_none_defers_to_env(monkeypatch, force_gpu_backend):
@@ -188,6 +190,16 @@ def test_resolve_enable_gpu_kernels_requires_gpu_when_no_gpu_backend(monkeypatch
     monkeypatch.setattr(ndimage_internal.jax, "default_backend", lambda: "cpu")
     with pytest.raises(RuntimeError, match="requires a CUDA GPU"):
         resolve_enable_gpu_kernels(True)
+
+
+def test_resolve_enable_gpu_kernels_requires_jax_triton(monkeypatch):
+    import cryojax.ndimage._internal as ndimage_internal
+
+    monkeypatch.setattr(ndimage_internal.jax, "default_backend", lambda: "gpu")
+    monkeypatch.setattr(ndimage_internal._triton, "jt", None)
+    with pytest.raises(RuntimeError, match=r"cryojax\[triton-kernels\]"):
+        resolve_enable_gpu_kernels(True)
+    assert resolve_enable_gpu_kernels(False) == (False, False)
 
 
 def test_resolve_enable_gpu_kernels_invalid_type():

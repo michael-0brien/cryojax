@@ -38,6 +38,25 @@ These checks are performed using the function [`cryojax.jax_util.maybe_error_if`
 
 Also, note that [`cryojax.jax_util.maybe_error_if`][] is public API so that developers of downstream cryoJAX libraries may also use `CRYOJAX_ENABLE_CHECKS`!
 
+## How do I use cryoJAX's GPU kernels?
+
+On NVIDIA GPUs, cryoJAX can spread gaussians ([`cryojax.simulator.GaussianMixtureProjection`][] with `n_spread`) and run non-uniform FFTs ([`cryojax.simulator.GaussianFourierProjection`][]) with its own GPU kernels, written in [Triton](https://triton-lang.org). These mostly cut the memory and run time of gradients. Install them on Linux with `pip install "cryojax[triton-kernels]"`, then enable them per class with `enable_gpu_kernels`,
+
+```python
+volume_integrator = cxs.GaussianMixtureProjection(
+    n_spread=7, enable_gpu_kernels={"bwd": True}
+)
+```
+
+or everywhere with the environmental variable `CRYOJAX_ENABLE_GPU_KERNELS=true`.
+
+If compiling a kernel fails with `ptxas fatal : Unsupported .version`, point Triton at the `ptxas` that JAX uses (see [this issue](https://github.com/jax-ml/jax/issues/25344)):
+
+```bash
+export TRITON_PTXAS_PATH=/path/to/ptxas            # GPUs before Hopper
+export TRITON_PTXAS_BLACKWELL_PATH=/path/to/ptxas  # Hopper and newer
+```
+
 ## Can I give parameters a batch dimension?
 
 Yes. Classes such as the

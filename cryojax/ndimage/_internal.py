@@ -16,6 +16,7 @@ from jax.custom_batching import custom_vmap
 from jax.custom_derivatives import SymbolicZero
 
 from .._config import CRYOJAX_ENABLE_GPU_KERNELS, CRYOJAX_GPU_BLOCK_SIZE
+from . import _triton
 
 
 # -----------------------------------------------------------------------------
@@ -69,6 +70,12 @@ def resolve_enable_gpu_kernels(
             f"but the current JAX default backend is {jax.default_backend()!r}. "
             "Pass `enable_gpu_kernels=False` (or leave it unset, along with "
             "`CRYOJAX_ENABLE_GPU_KERNELS`) to use the pure-JAX backend instead."
+        )
+    if (use_fwd or use_bwd) and _triton.jt is None:
+        raise RuntimeError(
+            "`enable_gpu_kernels` requires `jax-triton`, which is not installed. "
+            'Install it with `pip install "cryojax[triton-kernels]"`, or pass '
+            "`enable_gpu_kernels=False` to use the pure-JAX backend instead."
         )
     return use_fwd, use_bwd
 
