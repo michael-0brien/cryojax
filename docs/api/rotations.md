@@ -14,38 +14,13 @@ The engine for handling rotations in cryoJAX is the `cryojax.rotations.SO3` clas
 
 ::: cryojax.rotations.SO3
         options:
-            members:
-                - __init__
-                - apply
-                - compose
-                - inverse
-                - from_x_radians
-                - from_y_radians
-                - from_z_radians
-                - identity
-                - from_matrix
-                - as_matrix
-                - exp
-                - log
-                - normalize
-                - sample_uniform
+            extra:
+                developer: [parameters]
 
 ::: cryojax.rotations.SO2
         options:
-            members:
-                - __init__
-                - apply
-                - compose
-                - inverse
-                - from_radians
-                - as_radians
-                - identity
-                - from_matrix
-                - as_matrix
-                - exp
-                - log
-                - normalize
-                - sample_uniform
+            extra:
+                developer: [parameters]
 
 
 ## Utilities for converting between angular parametrizations
