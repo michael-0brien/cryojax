@@ -102,7 +102,7 @@ def generate_ctf_reference():
     with `x` the half axis, so the test pins down the azimuth convention too,
     which handing cisTEM an azimuth computed here could not.
     """
-    reference = []
+    reference, wavelengths = [], []
     for defocus1, defocus2, astig_angle, kV, cs, ac, pixel_size in CTF_PARAMETERS:
         cistem_ctf = CistemCTF(
             kV=kV,
@@ -114,8 +114,9 @@ def generate_ctf_reference():
             pixel_size=pixel_size,
         )
         reference.append(_apply_ctf_to_ones(cistem_ctf, apply_beam_tilt=False).real)
+        wavelengths.append(_wavelength(cistem_ctf, pixel_size))
 
-    return np.stack(reference).astype(np.float32)
+    return np.stack(reference).astype(np.float32), np.array(wavelengths)
 
 
 def generate_beam_tilt_reference():
@@ -123,7 +124,7 @@ def generate_beam_tilt_reference():
     `generate_ctf_reference` does. The beam tilt multiplies the real CTF by a phase
     (`CTF::EvaluateBeamTiltPhaseShift`), which cisTEM evaluates on its own azimuths.
     """
-    reference = []
+    reference, wavelengths = [], []
     for (
         defocus1,
         defocus2,
@@ -149,8 +150,15 @@ def generate_beam_tilt_reference():
         reference.append(
             _apply_ctf_to_ones(cistem_ctf, apply_beam_tilt=True) / (1.0 + 1.0j)
         )
+        wavelengths.append(_wavelength(cistem_ctf, pixel_size))
 
-    return np.stack(reference).astype(np.complex64)
+    return np.stack(reference).astype(np.complex64), np.array(wavelengths)
+
+
+def _wavelength(cistem_ctf, pixel_size):
+    """cisTEM's wavelength in angstroms (its constants are rounded; the tests
+    compare at it)."""
+    return cistem_ctf.GetWavelength() * pixel_size
 
 
 def _apply_ctf_to_ones(cistem_ctf, apply_beam_tilt):
@@ -261,21 +269,23 @@ def generate_projection_reference():
 
 
 if __name__ == "__main__":
-    ctf = generate_ctf_reference()
+    ctf, ctf_wavelengths = generate_ctf_reference()
     ctf_path = os.path.join(DATA_DIR, "cistem_ctf.npz")
     np.savez_compressed(
         ctf_path,
         grid_size=np.asarray(CTF_GRID_SIZE),
         parameters=np.asarray(CTF_PARAMETERS, dtype=np.float64),
+        wavelength=ctf_wavelengths,
         ctf=ctf,
     )
 
-    beam_tilt = generate_beam_tilt_reference()
+    beam_tilt, beam_tilt_wavelengths = generate_beam_tilt_reference()
     beam_tilt_path = os.path.join(DATA_DIR, "cistem_beam_tilt.npz")
     np.savez_compressed(
         beam_tilt_path,
         grid_size=np.asarray(CTF_GRID_SIZE),
         parameters=np.asarray(BEAM_TILT_PARAMETERS, dtype=np.float64),
+        wavelength=beam_tilt_wavelengths,
         ctf=beam_tilt,
     )
 

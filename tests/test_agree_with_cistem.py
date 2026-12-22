@@ -15,6 +15,7 @@ import cryojax.simulator as cxs
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from cryojax.constants import wavelength_from_kilovolts
 from cryojax.ndimage import compute_binned_powerspectrum, make_radial_frequency_grid
 from cryojax.simulator import AstigmaticCTF, EulerAnglePose
 
@@ -26,18 +27,32 @@ _ANISOTROPY_REFERENCE = np.load(os.path.join(_DATA_DIR, "cistem_anisotropy.npz")
 _PROJECTION_REFERENCE = np.load(os.path.join(_DATA_DIR, "cistem_projection.npz"))
 
 
+def _voltage_with_wavelength(wavelength):
+    """The voltage at which `cryojax`'s wavelength is `wavelength`: cisTEM's
+    constants are rounded, so the CTFs are compared at cisTEM's wavelength."""
+    low, high = 100.0, 500.0
+    for _ in range(100):
+        middle = (low + high) / 2
+        if float(wavelength_from_kilovolts(middle)) > wavelength:
+            low = middle
+        else:
+            high = middle
+    return middle
+
+
 @pytest.mark.parametrize("index", range(len(_CTF_REFERENCE["parameters"])))
 def test_ctf_with_cistem(index):
     """Test CTF model against cisTEM.
 
     Modified from https://github.com/jojoelfe/contrasttransferfunction"""
-    defocus1, defocus2, astig_angle, kV, cs, ac, pixel_size = _CTF_REFERENCE[
-        "parameters"
-    ][index]
+    defocus1, defocus2, astig_angle, _, cs, ac, pixel_size = _CTF_REFERENCE["parameters"][
+        index
+    ]
+    voltage = _voltage_with_wavelength(_CTF_REFERENCE["wavelength"][index])
     cistem_ctf = _CTF_REFERENCE["ctf"][index]
     grid_size = int(_CTF_REFERENCE["grid_size"])
     config = cxs.BasicImageConfig(
-        (grid_size, grid_size), pixel_size, voltage_in_kilovolts=kV
+        (grid_size, grid_size), pixel_size, voltage_in_kilovolts=voltage
     )
     # Compute cryojax CTF
     optics = AstigmaticCTF(
@@ -79,7 +94,7 @@ def test_coma_matches_cistem_beam_tilt(index):
         defocus1,
         defocus2,
         astig_angle,
-        kV,
+        _,
         cs,
         ac,
         pixel_size,
@@ -88,8 +103,9 @@ def test_coma_matches_cistem_beam_tilt(index):
     ) = _BEAM_TILT_REFERENCE["parameters"][index]
     cistem_ctf = _BEAM_TILT_REFERENCE["ctf"][index]
     grid_size = int(_BEAM_TILT_REFERENCE["grid_size"])
+    voltage = _voltage_with_wavelength(_BEAM_TILT_REFERENCE["wavelength"][index])
     config = cxs.BasicImageConfig(
-        (grid_size, grid_size), pixel_size, voltage_in_kilovolts=kV
+        (grid_size, grid_size), pixel_size, voltage_in_kilovolts=voltage
     )
     astigmatic_ctf = AstigmaticCTF(
         defocus_in_angstroms=(defocus1 + defocus2) / 2,
