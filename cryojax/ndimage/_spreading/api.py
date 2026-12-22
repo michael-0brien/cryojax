@@ -12,6 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Float, Int
 
+from ..._internal import match_varying_axes
 from ...jax_util import FloatLike, NDArrayLike
 from .._internal import resolve_enable_gpu_kernels
 from . import gpu_kernels
@@ -485,8 +486,10 @@ def _spread_2d_dispatch_bwd(
 ):
     del use_gpu_kernels_fwd
     if use_gpu_kernels_bwd:
-        return gpu_kernels.spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
-    return spread_2d_bwd(ny, nx, n_spread, use_erf, res, g)
+        cotangents = gpu_kernels.spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
+    else:
+        cotangents = spread_2d_bwd(ny, nx, n_spread, use_erf, res, g)
+    return match_varying_axes(cotangents, res)
 
 
 _spread_2d_dispatch.defvjp(_spread_2d_dispatch_fwd, _spread_2d_dispatch_bwd)
@@ -588,8 +591,10 @@ def _spread_3d_dispatch_bwd(
 ):
     del use_gpu_kernels_fwd
     if use_gpu_kernels_bwd:
-        return gpu_kernels.spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g)
-    return spread_3d_bwd(nz, ny, nx, n_spread, use_erf, res, g)
+        cotangents = gpu_kernels.spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g)
+    else:
+        cotangents = spread_3d_bwd(nz, ny, nx, n_spread, use_erf, res, g)
+    return match_varying_axes(cotangents, res)
 
 
 _spread_3d_dispatch.defvjp(_spread_3d_dispatch_fwd, _spread_3d_dispatch_bwd)

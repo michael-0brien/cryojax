@@ -8,8 +8,6 @@ with no GPU) and is the trusted reference the GPU kernels in `gpu_kernels.py`
 are validated against.
 """
 
-from functools import partial
-
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
@@ -26,11 +24,11 @@ from jaxtyping import Array, Float
 # pixel/voxel (the "erf" kernel, used to sample the average value within a
 # pixel rather than its value at a point).
 #
-# The custom VJP rule mirrors `nufftax`'s spreading (NUFFT type 1): the
-# gradient w.r.t. `amplitude` is the *adjoint* operation, i.e. interpolation
-# (NUFFT type 2) at the same positions/kernel, and the gradients w.r.t.
-# positions/`variance`/`pixel_size` use the analytic kernel derivatives
-# (`_spread_*d_bwd`), rather than differentiating through
+# The backward pass (`spread_*d_bwd`, for the custom VJPs in `api.py`) mirrors
+# `nufftax`'s spreading (NUFFT type 1): the gradient w.r.t. `amplitude` is the
+# *adjoint* operation, i.e. interpolation (NUFFT type 2) at the same
+# positions/kernel, and the gradients w.r.t. positions/`variance`/`pixel_size` use
+# the analytic kernel derivatives, rather than differentiating through
 # `jnp.ceil`/`segment_sum`/`jax.vjp` directly.
 #
 # `amplitude` carries the *entire* per-point scattering weight (e.g. an
@@ -184,36 +182,6 @@ def spread_2d_impl(i, j, amplitude, variance, ny, nx, *, pixel_size, n_spread, u
     return fw.reshape(ny, nx)
 
 
-@partial(jax.custom_vjp, nondiff_argnums=(5, 6, 7, 8))
-def _spread_2d(i, j, amplitude, variance, pixel_size, ny, nx, n_spread, use_erf):
-    return spread_2d_impl(
-        i,
-        j,
-        amplitude,
-        variance,
-        ny,
-        nx,
-        pixel_size=pixel_size,
-        n_spread=n_spread,
-        use_erf=use_erf,
-    )
-
-
-def _spread_2d_fwd(i, j, amplitude, variance, pixel_size, ny, nx, n_spread, use_erf):
-    out = spread_2d_impl(
-        i,
-        j,
-        amplitude,
-        variance,
-        ny,
-        nx,
-        pixel_size=pixel_size,
-        n_spread=n_spread,
-        use_erf=use_erf,
-    )
-    return out, (i, j, amplitude, variance, pixel_size)
-
-
 def spread_2d_bwd(ny, nx, n_spread, use_erf, res, g):
     """Analytic backward pass. The adjoint of spreading is interpolation at
     the same positions/kernel (`damplitude`); position gradients use the
@@ -264,9 +232,6 @@ def spread_2d_bwd(ny, nx, n_spread, use_erf, res, g):
     return di, dj, damplitude, dvariance, dpixel_size
 
 
-_spread_2d.defvjp(_spread_2d_fwd, spread_2d_bwd)
-
-
 # ── 3-D ──────────────────────────────────────────────────────────────────────
 
 
@@ -296,42 +261,6 @@ def spread_3d_impl(
         weighted_amplitude.ravel(), indices_3d.ravel(), num_segments=nz * ny * nx
     )
     return fw.reshape(nz, ny, nx)
-
-
-@partial(jax.custom_vjp, nondiff_argnums=(6, 7, 8, 9, 10))
-def _spread_3d(i, j, k, amplitude, variance, voxel_size, nz, ny, nx, n_spread, use_erf):
-    return spread_3d_impl(
-        i,
-        j,
-        k,
-        amplitude,
-        variance,
-        nz,
-        ny,
-        nx,
-        voxel_size=voxel_size,
-        n_spread=n_spread,
-        use_erf=use_erf,
-    )
-
-
-def _spread_3d_fwd(
-    i, j, k, amplitude, variance, voxel_size, nz, ny, nx, n_spread, use_erf
-):
-    out = spread_3d_impl(
-        i,
-        j,
-        k,
-        amplitude,
-        variance,
-        nz,
-        ny,
-        nx,
-        voxel_size=voxel_size,
-        n_spread=n_spread,
-        use_erf=use_erf,
-    )
-    return out, (i, j, k, amplitude, variance, voxel_size)
 
 
 def spread_3d_bwd(nz, ny, nx, n_spread, use_erf, res, g):
@@ -389,6 +318,3 @@ def spread_3d_bwd(nz, ny, nx, n_spread, use_erf, res, g):
     dvoxel_size = jnp.sum(dvoxel_size_per_point)
 
     return di, dj, dk, damplitude, dvariance, dvoxel_size
-
-
-_spread_3d.defvjp(_spread_3d_fwd, spread_3d_bwd)

@@ -18,6 +18,7 @@ from cryojax.ndimage._nufft import api as nufft_api, gpu_kernels
 from cryojax.ndimage._nufft.kernel import make_pswf_kernel
 from cryojax.ndimage._nufft.spread import interp, interp_bwd, spread, spread_bwd
 from jax.extend import core as jax_core  # jaxpr inspection only
+from jax.sharding import NamedSharding, PartitionSpec as P
 
 
 jax.config.update("jax_enable_x64", True)
@@ -851,3 +852,61 @@ def test_gpu_kernels_hvp_under_vmap(transform):
         return point_sets, shared
 
     _assert_trees_close(jax.jit(hvps, static_argnums=0)(True), hvps(False), 1e-10)
+
+
+#
+# Under `shard_map`
+#
+@pytest.mark.parametrize("transform", [1, 2])
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize(
+    "enable_gpu_kernels",
+    [
+        False,
+        pytest.param({"bwd": True}, marks=requires_gpu),
+        pytest.param(True, marks=requires_gpu),
+    ],
+)
+def test_gradients_under_shard_map_match_unsharded(transform, ndim, enable_gpu_kernels):
+    """A batch of point sets split over every device, type 1's strengths or type 2's
+    grid shared, with `check_vma=True`: the shared inputs' cotangents are summed over
+    the devices, as JAX's own transpose of a shared input does."""
+    n_devices = jax.device_count()
+    mesh = jax.make_mesh((n_devices,), ("d",))
+    rng = np.random.default_rng(0)
+    shape = (16, 12) if ndim == 2 else (12, 10, 8)
+    m = 60
+    positions = jnp.asarray(rng.uniform(-5, 5, (2 * n_devices, m, ndim)))
+    strengths = jnp.asarray(rng.normal(size=m))
+    spectrum = jnp.fft.rfftn(jnp.asarray(rng.normal(size=shape)))
+    kwargs = dict(eps=1e-8, enable_gpu_kernels=enable_gpu_kernels)
+
+    def loss(shared, positions):
+        def one(p):
+            if transform == 1:
+                return jnp.sum(
+                    jnp.abs(im.dispatch_nufft1(p, shared, shape, **kwargs)) ** 2
+                )
+            return jnp.sum(im.dispatch_nufft2(p, shared, shape, **kwargs) ** 2)
+
+        return jnp.sum(jax.vmap(one)(positions))
+
+    def sharded_loss(shared, positions):
+        local = jax.shard_map(
+            lambda s, p: jax.lax.psum(loss(s, p), "d"),
+            mesh=mesh,
+            in_specs=(P(), P("d")),
+            out_specs=P(),
+            check_vma=True,
+        )
+        return local(shared, positions)
+
+    shared = strengths if transform == 1 else spectrum
+    expected = jax.jit(jax.grad(loss, argnums=(0, 1)))(shared, positions)
+    shared_on_mesh = jax.device_put(shared, NamedSharding(mesh, P()))
+    positions_on_mesh = jax.device_put(positions, NamedSharding(mesh, P("d")))
+    actual = jax.jit(jax.grad(sharded_loss, argnums=(0, 1)))(
+        shared_on_mesh, positions_on_mesh
+    )
+    for a, e in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
+        assert _relative_error(a, e) <= 1e-10

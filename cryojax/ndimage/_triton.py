@@ -17,6 +17,8 @@ import numpy as np
 from jax.custom_batching import custom_vmap
 from jax.extend import core as jax_core
 
+from .._internal import get_varying_axes, vary
+
 
 try:
     import jax_triton as jt
@@ -384,10 +386,8 @@ def launch(build, operands, out_shapes, accumulate, grid_size, dtype, name, leve
 def _vary_like(operands, outs):
     """Under `shard_map`, outputs vary over every mesh axis an operand varies over: the
     kernel call declares none."""
-    axes = frozenset().union(*(jax.typeof(x).manual_axis_type.varying for x in operands))
-    if not axes:
-        return outs
-    return [jax.lax.pcast(out, tuple(sorted(axes)), to="varying") for out in outs]
+    axes = frozenset().union(*(get_varying_axes(x) for x in operands))
+    return [vary(out, axes) for out in outs]
 
 
 def _batch_strides(sizes, batched, inner):

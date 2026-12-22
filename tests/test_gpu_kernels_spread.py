@@ -22,10 +22,12 @@ compilation cache actually do its job across the `scalar_variance` /
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 from cryojax.ndimage import spread_gaussians_2d, spread_gaussians_3d
 from cryojax.ndimage._internal import resolve_enable_gpu_kernels
 from cryojax.ndimage._spreading import gpu_kernels
+from jax.sharding import NamedSharding, PartitionSpec as P
 
 
 requires_gpu = pytest.mark.skipif(
@@ -1141,3 +1143,66 @@ def test_linearized_hvp_3d_matches_pure_jax(points_3d, n_directions):
     for r, q in zip(hv_r, hv_p):
         assert not jnp.any(jnp.isnan(q))
         assert jnp.allclose(q, r, atol=1e-3, rtol=1e-3)
+
+
+# ── Under `shard_map` ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize(
+    "enable_gpu_kernels",
+    [
+        False,
+        pytest.param({"bwd": True}, marks=requires_gpu),
+        pytest.param(True, marks=requires_gpu),
+    ],
+)
+def test_gradients_under_shard_map_match_unsharded(ndim, enable_gpu_kernels):
+    """A batch of point sets split over every device, the amplitudes, variance and
+    pixel size shared, with `check_vma=True`: the shared inputs' cotangents are summed
+    over the devices, as JAX's own transpose of a shared input does."""
+    n_devices = jax.device_count()
+    mesh = jax.make_mesh((n_devices,), ("d",))
+    rng = np.random.default_rng(0)
+    shape = (40, 36) if ndim == 2 else (24, 20, 16)
+    m = 150
+    positions = jnp.asarray(rng.uniform(-8, 8, (2 * n_devices, ndim, m)))
+    amplitude = jnp.asarray(rng.uniform(0.5, 1.5, m))
+    variance, pixel_size = jnp.asarray(1.7), jnp.asarray(1.1)
+    spread = spread_gaussians_2d if ndim == 2 else spread_gaussians_3d
+    size = "pixel_size" if ndim == 2 else "voxel_size"
+
+    def image(shared, xyz):
+        amplitude, variance, pixel_size = shared
+        return spread(
+            *xyz,
+            amplitude,
+            variance,
+            shape,
+            **{size: pixel_size},
+            n_spread=5,
+            enable_gpu_kernels=enable_gpu_kernels,
+        )
+
+    def loss(shared, positions):
+        return jnp.sum(jax.vmap(image, in_axes=(None, 0))(shared, positions) ** 2)
+
+    def sharded_loss(shared, positions):
+        local = jax.shard_map(
+            lambda s, p: jax.lax.psum(loss(s, p), "d"),
+            mesh=mesh,
+            in_specs=(P(), P("d")),
+            out_specs=P(),
+            check_vma=True,
+        )
+        return local(shared, positions)
+
+    shared = (amplitude, variance, pixel_size)
+    expected = jax.jit(jax.grad(loss, argnums=(0, 1)))(shared, positions)
+    shared_on_mesh = jax.device_put(shared, NamedSharding(mesh, P()))
+    positions_on_mesh = jax.device_put(positions, NamedSharding(mesh, P("d")))
+    actual = jax.jit(jax.grad(sharded_loss, argnums=(0, 1)))(
+        shared_on_mesh, positions_on_mesh
+    )
+    for a, e in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
+        np.testing.assert_allclose(a, e, rtol=1e-10, atol=1e-10 * np.abs(e).max())

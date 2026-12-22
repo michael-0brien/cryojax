@@ -12,6 +12,7 @@ import numpy as np
 from jaxtyping import Array, Complex, Float
 
 from ..._config import CRYOJAX_FINUFFT_BACKEND
+from ..._internal import match_varying_axes
 from ...jax_util import FloatLike
 from .._internal import resolve_enable_gpu_kernels
 from . import gpu_kernels
@@ -436,8 +437,9 @@ def _spread_dispatch_bwd(
         c_bar, u_bar = _interp_with_gpu_kernels(
             u, g_bar, c, fine_shape, kernel, values=True, positions=True
         )
-        return u_bar, c_bar
-    return spread_bwd(u, c, g_bar, kernel)
+    else:
+        u_bar, c_bar = spread_bwd(u, c, g_bar, kernel)
+    return match_varying_axes((u_bar, c_bar), res)
 
 
 _spread_dispatch.defvjp(_spread_dispatch_fwd, _spread_dispatch_bwd)
@@ -471,8 +473,9 @@ def _interp_dispatch_bwd(kernel, use_gpu_kernels_fwd, use_gpu_kernels_bwd, res, 
         _, u_bar = _interp_with_gpu_kernels(
             u, g, f_bar, g.shape[1:], kernel, values=False, positions=True
         )
-        return u_bar, g_bar
-    return interp_bwd(u, g, f_bar, kernel)
+    else:
+        u_bar, g_bar = interp_bwd(u, g, f_bar, kernel)
+    return match_varying_axes((u_bar, g_bar), res)
 
 
 _interp_dispatch.defvjp(_interp_dispatch_fwd, _interp_dispatch_bwd)
