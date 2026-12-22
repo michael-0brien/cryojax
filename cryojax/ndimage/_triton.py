@@ -203,8 +203,10 @@ class Writer:
         )
 
     def atomic_add(self, param, offset, value):
+        # Relaxed: the sum is read only after the kernel ends
         self.emit(
-            f"tl.atomic_add({param} + {source(offset)}, {source(value)}{self._masked()})"
+            f"tl.atomic_add({param} + {source(offset)}, {source(value)}"
+            f"{self._masked()}, sem='relaxed')"
         )
 
     def load_scalar(self, param, index=0) -> Value:
