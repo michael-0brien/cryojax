@@ -20,11 +20,7 @@
 # Explicit wavefunction methods
 
 ??? abstract "`cryojax.simulator.AbstractWaveScatteringTheory`"
-    ::: cryojax.simulator.AbstractScatteringTheory
-        options:
-            members:
-                - transfer_theory
-                - compute_exit_wave
+    ::: cryojax.simulator.AbstractWaveScatteringTheory
 
 ::: cryojax.simulator.RytovScatteringTheory
         options:

@@ -1,0 +1,79 @@
+{% extends "_base/class.html.jinja" %}
+
+{% block heading scoped %}
+  {{ super() }}
+  {%- set generated = class.extra.cryojax_api_docs -%}
+  {%- if generated.bases -%}
+    <code>(
+    {%- for base, documented in generated.bases -%}
+      {%- if documented -%}
+        <autoref identifier="{{ base }}">{{ base }}</autoref>
+      {%- else -%}
+        {{ base }}
+      {%- endif -%}
+      {%- if not loop.last %}, {% endif -%}
+    {%- endfor -%}
+    )</code>
+  {%- endif -%}
+  {%- if generated.url %} <a class="cryojax-source" href="{{ generated.url }}">[source]</a>{% endif -%}
+{% endblock heading %}
+
+{#- Generated member lists and the developer block: see `docs/_griffe/cryojax_api_docs.py`.
+A page's `members:` replaces the generated user section, `developer:` moves names into
+the developer block and `exclude:` drops them. -#}
+{% block children scoped %}
+  {% set root = False %}
+  {% set heading_level = heading_level + 1 %}
+  {% set generated = class.extra.cryojax_api_docs %}
+  {% if root_members and generated.user is defined %}
+    {% set exclude = config.extra.exclude or [] %}
+    {% set developer = config.extra.developer or [] %}
+    {% for name in exclude + developer %}
+      {% if name not in all_members %}
+        {% include "cryojax-api-docs: `" ~ name ~ "` in `exclude:` or `developer:` is not a member of `" ~ class.path ~ "`." %}
+      {% elif config.members is iterable and name in config.members %}
+        {% include "cryojax-api-docs: `" ~ name ~ "` is in `members:` and in `exclude:` or `developer:` of `" ~ class.path ~ "`." %}
+      {% endif %}
+    {% endfor %}
+
+    {% if config.members is none %}
+      <div class="doc doc-children">
+        {% for name in generated.user if name not in exclude and name not in developer %}
+          {% with child = all_members[name] %}
+            {% include "cryojax_api_docs/child.html.jinja" with context %}
+          {% endwith %}
+        {% endfor %}
+      </div>
+    {% else %}
+      {% include "children.html.jinja" with context %}
+    {% endif %}
+
+    {% set entries = generated.developer | rejectattr("name", "in", exclude) | list %}
+    {% for name in developer %}
+      {% set _ = entries.append({"name": name}) %}
+    {% endfor %}
+    {% if entries %}
+      <details class="quote cryojax-developer">
+        <summary>Developer</summary>
+        <div class="doc doc-children">
+          {% for entry in entries %}
+            {% with child = all_members[entry.name] %}
+              {% include "cryojax_api_docs/child.html.jinja" with context %}
+            {% endwith %}
+            {% if entry.answers %}
+              <p class="cryojax-answers">Implements
+                {% if entry.answers_identifier -%}
+                  <autoref identifier="{{ entry.answers_identifier }}"><code>{{ entry.answers }}</code></autoref>
+                {%- else -%}
+                  <code>{{ entry.answers }}</code>
+                {%- endif %}.
+              </p>
+            {% endif %}
+          {% endfor %}
+        </div>
+      </details>
+    {% endif %}
+  {% else %}
+    {% include "children.html.jinja" with context %}
+  {% endif %}
+{% endblock children %}

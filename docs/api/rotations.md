@@ -6,6 +6,12 @@
 
 The engine for handling rotations in cryoJAX is the `cryojax.rotations.SO3` class. This is based on the implementation in the package [`jaxlie`](https://github.com/brentyi/jaxlie).
 
+??? abstract "`cryojax.rotations.AbstractRotation`"
+    ::: cryojax.rotations.AbstractRotation
+
+??? abstract "`cryojax.rotations.AbstractMatrixLieGroup`"
+    ::: cryojax.rotations.AbstractMatrixLieGroup
+
 ::: cryojax.rotations.SO3
         options:
             members:

@@ -14,5 +14,7 @@ tests/outputs/
 build/
 dist/
 site/
+.cache/
+docs/superpowers/
 __pycache__
 *.lock
