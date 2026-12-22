@@ -11,12 +11,9 @@ from collections.abc import Mapping
 from functools import reduce
 
 import jax
-import jax.experimental.pallas as pl
-import jax.experimental.pallas.triton as pltriton
 import jax.numpy as jnp
 from jax.custom_batching import custom_vmap
 from jax.custom_derivatives import SymbolicZero
-from jaxtyping import Array
 
 from .._config import CRYOJAX_ENABLE_PALLAS, CRYOJAX_PALLAS_BLOCK_SIZE
 
@@ -24,14 +21,6 @@ from .._config import CRYOJAX_ENABLE_PALLAS, CRYOJAX_PALLAS_BLOCK_SIZE
 # -----------------------------------------------------------------------------
 # Pallas/Triton kernels
 # -----------------------------------------------------------------------------
-
-
-# The Triton compiler-params class has been renamed across jax versions
-# (`TritonCompilerParams` up to jax 0.5.3, `CompilerParams` from 0.9.1+) --
-# isolate the version-compat shim to this one place.
-CompilerParams = getattr(pltriton, "CompilerParams", None) or getattr(
-    pltriton, "TritonCompilerParams"
-)
 
 
 def choose_block_size(n_spread: int, ndim: int) -> int:
@@ -53,15 +42,6 @@ def choose_block_size(n_spread: int, ndim: int) -> int:
     if CRYOJAX_PALLAS_BLOCK_SIZE is not None:
         return CRYOJAX_PALLAS_BLOCK_SIZE
     return 128
-
-
-def valid_lane_mask(block_size: int, m_total: int) -> Array:
-    """Boolean mask marking which lanes in the current grid program
-    correspond to real points vs. padding past `m_total` (when `m_total`
-    isn't a multiple of `block_size`)."""
-    prog = pl.program_id(0)
-    lane = jax.lax.broadcasted_iota(jnp.int32, (block_size,), 0)
-    return (prog * block_size + lane) < m_total
 
 
 def resolve_enable_pallas(
@@ -111,16 +91,6 @@ def neg(x):
     return None if x is None else -x
 
 
-def tprod2(a, b, ta, tb):
-    """Tangent of `a b` by the product rule, `None` tangents dropped."""
-    return add(mul(ta, b), mul(tb, a))
-
-
-def tprod3(a, b, c, ta, tb, tc):
-    """Tangent of `a b c` by the product rule, `None` tangents dropped."""
-    return add(mul(ta, b * c), mul(tb, a * c), mul(tc, a * b))
-
-
 def jvp_over_nonzero(fn, args, tangents):
     """`jax.jvp(fn, args, tangents)` over only the arguments whose tangent is not
     `None`; the rest are closed over as constants, so no zero term is traced."""
@@ -158,35 +128,6 @@ def like_operands(tangents, operand, dtype):
 #: direction is flat from 2 to 12 directions and rises ~1.8x at 16, so 12 sits below
 #: the knee with float32 having more headroom.
 MAX_JVP_DIRECTIONS = 12
-
-
-def read_directions(refs, nonzero, names, n_directions):
-    """Per-direction dicts `{name: value | None}` of the nonzero tangents, read once
-    from their refs: a per-point ref is `(n_directions, block)`, a scalar ref
-    `(n_directions,)`."""
-    nonzero_names = [name for name, is_nonzero in zip(names, nonzero) if is_nonzero]
-    directions = [dict.fromkeys(names) for _ in range(n_directions)]
-    for name, ref in zip(nonzero_names, refs):
-        for d in range(n_directions):
-            directions[d][name] = ref[d]
-    return directions
-
-
-def direction_specs(
-    nonzero, names, block_size, n_directions, scalar_names, image_names, n_pixels
-):
-    """One `BlockSpec` per nonzero tangent, matching `read_directions`' layout."""
-    specs = []
-    for name, is_nonzero in zip(names, nonzero):
-        if not is_nonzero:
-            continue
-        if name in scalar_names:
-            specs.append(pl.BlockSpec((n_directions,), lambda p: (0,)))
-        elif name in image_names:
-            specs.append(pl.BlockSpec((n_directions * n_pixels,), lambda p: (0,)))
-        else:
-            specs.append(pl.BlockSpec((n_directions, block_size), lambda p: (0, p)))
-    return specs
 
 
 def tangent_operands(nonzero_tangents, nonzero_operands, nonzero_names, dtype):

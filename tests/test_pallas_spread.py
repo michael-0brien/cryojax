@@ -210,25 +210,10 @@ def test_resolve_enable_pallas_invalid_type():
 # through the whole public dispatch chain just for testing.
 
 
-@pytest.mark.skipif(
-    jax.default_backend() == "gpu",
-    reason="Pallas interpret mode has no rule for the GPU kernel's masked Triton "
-    "atomic add (`_atomic_rmw_discharge_rule` raises `NotImplementedError`, JAX 0.12)",
-)
+@requires_gpu  # jax-triton has no interpret mode
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_pallas_bwd_2d_matches_pure_jax_interpret(
-    monkeypatch, points_2d, use_erf, scalar_variance
-):
-    import jax.experimental.pallas as pl
-
-    real_pallas_call = pl.pallas_call
-    monkeypatch.setattr(
-        pl,
-        "pallas_call",
-        lambda *a, **kw: real_pallas_call(*a, **{**kw, "interpret": True}),
-    )
-
+def test_pallas_bwd_2d_matches_pure_jax_interpret(points_2d, use_erf, scalar_variance):
     x, y, amplitude, variance, pixel_size, shape = points_2d
     if scalar_variance:
         variance = variance[0]
@@ -717,7 +702,7 @@ from jax.extend import core as _jax_core  # noqa: E402  (jaxpr inspection only)
 
 
 def _pallas_calls(fn, *args):
-    """Every `pallas_call` in `fn`'s traced program, as
+    """Every kernel call in `fn`'s traced program, as
     `(n_outputs, out_shape, n_grid_axes)`."""
     found = []
 
@@ -735,9 +720,13 @@ def _pallas_calls(fn, *args):
 
     def visit(jaxpr):
         for eqn in jaxpr.eqns:
-            if eqn.primitive.name == "pallas_call":
-                grid = eqn.params["grid_mapping"].grid
-                found.append((len(eqn.outvars), eqn.outvars[-1].aval.shape, len(grid)))
+            if eqn.primitive.name == "triton_kernel_call":
+                # The scatter's zeros buffer is a ref it adds into
+                outs = [
+                    v.aval.inner_aval for v in eqn.invars if hasattr(v.aval, "inner_aval")
+                ]
+                outs += [v.aval for v in eqn.outvars]
+                found.append((len(outs), outs[-1].shape, len(eqn.params["grid"])))
             for v in eqn.params.values():
                 walk(v)
 

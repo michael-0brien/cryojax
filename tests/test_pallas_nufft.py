@@ -12,7 +12,6 @@ from functools import partial
 
 import cryojax.ndimage as im
 import jax
-import jax.experimental.pallas as pl
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -38,10 +37,16 @@ def _relative_error(actual, expected):
     return np.linalg.norm(actual - expected) / np.linalg.norm(expected)
 
 
+def _out_avals(eqn):
+    """A kernel's outputs: its results and the zeros buffers (refs) it adds into."""
+    refs = [v.aval.inner_aval for v in eqn.invars if hasattr(v.aval, "inner_aval")]
+    return refs + [v.aval for v in eqn.outvars]
+
+
 def _pallas_calls(fn, *args):
-    """Every `pallas_call` in `fn`'s traced program, as `(out_shapes, n_grid_axes)`."""
+    """Every kernel call in `fn`'s traced program, as `(out_shapes, n_grid_axes)`."""
     return [
-        ([v.aval.shape for v in eqn.outvars], len(eqn.params["grid_mapping"].grid))
+        ([a.shape for a in _out_avals(eqn)], len(eqn.params["grid"]))
         for eqn in _pallas_eqns(fn, *args)
     ]
 
@@ -68,7 +73,7 @@ def _pallas_eqns(fn, *args):
 
     def visit(jaxpr):
         for eqn in jaxpr.eqns:
-            if eqn.primitive.name == "pallas_call":
+            if eqn.primitive.name == "triton_kernel_call":
                 found.append(eqn)
             for v in eqn.params.values():
                 walk(v)
@@ -78,13 +83,10 @@ def _pallas_eqns(fn, *args):
 
 
 @pytest.fixture
-def interpret(monkeypatch):
-    real_pallas_call = pl.pallas_call
-    monkeypatch.setattr(
-        pl,
-        "pallas_call",
-        lambda *a, **kw: real_pallas_call(*a, **{**kw, "interpret": True}),
-    )
+def interpret():
+    """jax-triton has no interpret mode: these run compiled."""
+    if jax.default_backend() != "gpu":
+        pytest.skip("Triton kernels require a CUDA GPU")
 
 
 def _fine_problem(fine_shape, num_points, num_grids, seed, batch=()):
@@ -357,12 +359,12 @@ def test_tangent_kernels_specialized_on_symbolic_zeros():
             u, g, weights, fine_shape, key, True, True
         )
 
-    # Per axis u and tu; c, tc and the output buffer
-    assert tangent_inputs(spread_fn, (u, c), (True, True)) == 2 * ndim + 3
-    assert tangent_inputs(spread_fn, (u, c), (True, False)) == 2 * ndim + 2
+    # Per axis u; tu, c, tc and the output buffer
+    assert tangent_inputs(spread_fn, (u, c), (True, True)) == ndim + 4
+    assert tangent_inputs(spread_fn, (u, c), (True, False)) == ndim + 3
     assert tangent_inputs(spread_fn, (u, c), (False, True)) == ndim + 2
-    # Per axis u and tu; g, weights, tg, tw
-    assert tangent_inputs(interp_fn, (u, g, c), (True, True, True)) == 2 * ndim + 4
+    # Per axis u; tu, g, weights, tg, tw
+    assert tangent_inputs(interp_fn, (u, g, c), (True, True, True)) == ndim + 5
     assert tangent_inputs(interp_fn, (u, g, c), (False, True, False)) == ndim + 2
     assert tangent_inputs(interp_fn, (u, g, c), (False, False, True)) == ndim + 2
 
@@ -396,7 +398,7 @@ def test_jvp_and_vmap_over_strengths_compose_interpret(interpret, monkeypatch):
     _assert_trees_close(actual, expected, 1e-12)
     size = int(np.prod(fine_shape))
     primal_calls = [
-        [v.aval.shape for v in eqn.outvars]
+        [a.shape for a in _out_avals(eqn)]
         for eqn in _pallas_eqns(
             lambda: jax.jvp(
                 jax.vmap(
@@ -801,14 +803,14 @@ def test_pallas_vmap_hvp_one_launch(transform):
 
     def tangent_sizes(fn, *args):
         return sorted(
-            (eqn.params["name"], sum(math.prod(v.aval.shape) for v in eqn.outvars))
+            (eqn.params["name"], sum(math.prod(a.shape) for a in _out_avals(eqn)))
             for eqn in _pallas_eqns(fn, *args)
             if eqn.params["name"].endswith("_tangent")
         )
 
     eqns = _pallas_eqns(jax.vmap(hvp(True)), directions)
     assert sorted(eqn.params["name"] for eqn in eqns) == HVP_KERNELS[transform]
-    assert all(len(eqn.params["grid_mapping"].grid) == 1 for eqn in eqns)
+    assert all(len(eqn.params["grid"]) == 1 for eqn in eqns)
     one = jax.tree.map(lambda t: t[0], directions)
     assert tangent_sizes(jax.vmap(hvp(True)), directions) == [
         (name, 5 * size) for name, size in tangent_sizes(hvp(True), one)

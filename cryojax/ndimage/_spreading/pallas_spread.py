@@ -1,4 +1,4 @@
-"""Pallas/Triton GPU kernel backend for Gaussian spreading, modeled on
+"""Triton GPU kernel backend (through `jax_triton`) for Gaussian spreading, modeled on
 FINUFFT's CUDA spreader (`gpu_method=1`, "nupts-driven": a grid-stride loop
 over points, atomically scattering each point's kernel footprint straight
 into the global output array). Unlike the pure-JAX backend in `spread.py`
@@ -27,47 +27,36 @@ custom-VJP dispatch that chooses between this file's kernels and the
 pure-JAX backend in `spread.py` lives in `api.py`, alongside the public
 `spread_gaussians_2d`/`spread_gaussians_3d` functions that call it.
 
-Implementation notes, each hard-won prototyping directly on GPU (see the
-`pallas-triton-gotchas` note):
-- `jax.scipy.special.erf` does not lower in Pallas-Triton (replaced by
-  `_erf_approx` below, accurate to ~3.6e-7 vs. `jsp.special.erf`).
-- `pl.pallas_call` output buffers are *not* zero-initialized, so the forward
-  (atomic-add) kernel must explicitly alias a `jnp.zeros(...)` input into
-  its output.
-- The `n_spread x n_spread[ x n_spread]` neighborhood loop is implemented
-  with nested `jax.lax.fori_loop`, not a Python-unrolled loop: unrolling
-  makes compile time scale with `n_spread**ndim` (up to ~10s at
-  `n_spread=17`), while `fori_loop` compiles one copy of the loop body and
-  iterates at runtime instead (~130ms regardless of `n_spread`), with no
-  correctness or runtime cost (verified byte-identical output, noise-level
-  runtime difference).
+Implementation notes:
+- The weights are the `jnp` functions below, written into each kernel as Triton
+  by `Writer.apply`; the tangent kernels' second derivatives are `jax.jvp` of
+  them, so forward mode stays autodiff.
+- `_erf_approx` (accurate to ~3.6e-7 vs. `jsp.special.erf`) dates from
+  Pallas-Triton, which could not lower `erf`; Triton has a native one.
+- The scatter adds into a zeros buffer (see `launch`).
+- The `n_spread x n_spread[ x n_spread]` neighborhood is a nested loop, not
+  unrolled: unrolling makes compile time scale with `n_spread**ndim`.
 """
 
 import math
-from functools import cache, partial
+import operator
+from functools import cache, partial, reduce
 
 import jax
-import jax.experimental.pallas as pl
-import jax.experimental.pallas.triton as pltriton
 import jax.numpy as jnp
 from jaxtyping import Array
 
 from .._internal import (
-    CompilerParams,
     add,
     batchable,
     choose_block_size,
-    direction_specs,
     is_zero,
     jvp_over_nonzero,
     mul,
     neg,
-    read_directions,
     tangent_operands,
-    tprod2,
-    tprod3,
-    valid_lane_mask,
 )
+from .._triton import Writer, launch
 
 
 # ============================================================================
@@ -138,7 +127,8 @@ def _kernel_weight_and_grads(
 
 
 # ============================================================================
-# Primal: atomic-add scatter ("nupts-driven")
+# Kernels, for any number of grid axes: the axes `(z, y, x)` are walked outermost
+# first, the coordinates are passed `(i, j, k)` = `(x, y, z)`
 # ============================================================================
 #
 # TODO(pallas-output-driven): FINUFFT's own `gpu_method=0` ("auto") default
@@ -148,391 +138,464 @@ def _kernel_weight_and_grads(
 # found conclusively worse than nupts-driven on every axis benchmarked --
 # see project memory. Don't revisit without new information.
 
-
-@cache
-def _make_spread_kernel_2d(
-    ny: int, nx: int, n_spread: int, use_erf: bool, block_size: int, m_total: int
-):
-    def kernel(i_ref, j_ref, amp_ref, var_ref, pixel_size_ref, zeros_ref, out_ref):
-        del zeros_ref  # aliased into out_ref; only used to force zero-init
-        i, j, amp, variance = i_ref[...], j_ref[...], amp_ref[...], var_ref[...]
-        pixel_size = pixel_size_ref[0]
-        valid = valid_lane_mask(block_size, m_total)
-
-        i0x = jnp.ceil(i - n_spread / 2.0).astype(jnp.int32)
-        i0y = jnp.ceil(j - n_spread / 2.0).astype(jnp.int32)
-
-        def outer_body(oy, carry):
-            idx_y = (i0y + oy) % ny
-            z_y = (i0y + oy).astype(i.dtype) - j
-            wy = _kernel_weight(z_y, variance, pixel_size, use_erf=use_erf)
-
-            def inner_body(ox, carry2):
-                idx_x = (i0x + ox) % nx
-                z_x = (i0x + ox).astype(i.dtype) - i
-                wx = _kernel_weight(z_x, variance, pixel_size, use_erf=use_erf)
-                val = amp * wy * wx
-                flat = idx_y * nx + idx_x
-                pltriton.atomic_add(out_ref, (flat,), val, mask=valid)
-                return carry2
-
-            jax.lax.fori_loop(0, n_spread, inner_body, 0)
-            return carry
-
-        jax.lax.fori_loop(0, n_spread, outer_body, 0)
-
-    return kernel
+_COORDINATES = ("i", "j", "k")
 
 
-@cache
-def _make_spread_kernel_3d(
-    nz: int, ny: int, nx: int, n_spread: int, use_erf: bool, block_size: int, m_total: int
-):
-    def kernel(i_ref, j_ref, k_ref, amp_ref, var_ref, voxel_size_ref, zeros_ref, out_ref):
-        del zeros_ref
-        i, j, k = i_ref[...], j_ref[...], k_ref[...]
-        amp, variance = amp_ref[...], var_ref[...]
-        voxel_size = voxel_size_ref[0]
-        valid = valid_lane_mask(block_size, m_total)
-
-        i0x = jnp.ceil(i - n_spread / 2.0).astype(jnp.int32)
-        i0y = jnp.ceil(j - n_spread / 2.0).astype(jnp.int32)
-        i0z = jnp.ceil(k - n_spread / 2.0).astype(jnp.int32)
-
-        def oz_body(oz, carry):
-            idx_z = (i0z + oz) % nz
-            z_z = (i0z + oz).astype(i.dtype) - k
-            wz = _kernel_weight(z_z, variance, voxel_size, use_erf=use_erf)
-
-            def oy_body(oy, carry2):
-                idx_y = (i0y + oy) % ny
-                z_y = (i0y + oy).astype(i.dtype) - j
-                wy = _kernel_weight(z_y, variance, voxel_size, use_erf=use_erf)
-                wzy = wz * wy
-
-                def ox_body(ox, carry3):
-                    idx_x = (i0x + ox) % nx
-                    z_x = (i0x + ox).astype(i.dtype) - i
-                    wx = _kernel_weight(z_x, variance, voxel_size, use_erf=use_erf)
-                    val = amp * wzy * wx
-                    flat = idx_z * (nx * ny) + idx_y * nx + idx_x
-                    pltriton.atomic_add(out_ref, (flat,), val, mask=valid)
-                    return carry3
-
-                jax.lax.fori_loop(0, n_spread, ox_body, 0)
-                return carry2
-
-            jax.lax.fori_loop(0, n_spread, oy_body, 0)
-            return carry
-
-        jax.lax.fori_loop(0, n_spread, oz_body, 0)
-
-    return kernel
+def _product(values):
+    return reduce(operator.mul, values)
 
 
-@partial(jax.custom_jvp, nondiff_argnums=(5, 6, 7, 8))
-def pallas_spread_2d(i, j, amplitude, variance, pixel_size, ny, nx, n_spread, use_erf):
-    m_total, dtype = i.shape[0], i.dtype
-    j = j.astype(dtype)
-    amplitude = amplitude.astype(dtype)
-    variance_b = jnp.broadcast_to(variance, (m_total,)).astype(dtype)
-    pixel_size_b = jnp.reshape(pixel_size, (1,)).astype(dtype)
-    block_size = choose_block_size(n_spread, ndim=2)
-    grid = (pl.cdiv(m_total, block_size),)
-    kernel = _make_spread_kernel_2d(ny, nx, n_spread, use_erf, block_size, m_total)
-    zeros = jnp.zeros((ny * nx,), dtype=dtype)
-    out = pl.pallas_call(
-        kernel,
-        grid=grid,
-        in_specs=[
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((1,), lambda p: (0,)),
-            pl.BlockSpec((ny * nx,), lambda p: (0,)),
-        ],
-        out_specs=pl.BlockSpec((ny * nx,), lambda p: (0,)),
-        out_shape=jax.ShapeDtypeStruct((ny * nx,), dtype),
-        input_output_aliases={5: 0},
-        compiler_params=CompilerParams(),
-    )(i, j, amplitude, variance_b, pixel_size_b, zeros)
-    return out.reshape(ny, nx)
-
-
-@partial(jax.custom_jvp, nondiff_argnums=(6, 7, 8, 9, 10))
-def pallas_spread_3d(
-    i, j, k, amplitude, variance, voxel_size, nz, ny, nx, n_spread, use_erf
-):
-    m_total, dtype = i.shape[0], i.dtype
-    j = j.astype(dtype)
-    k = k.astype(dtype)
-    amplitude = amplitude.astype(dtype)
-    variance_b = jnp.broadcast_to(variance, (m_total,)).astype(dtype)
-    voxel_size_b = jnp.reshape(voxel_size, (1,)).astype(dtype)
-    block_size = choose_block_size(n_spread, ndim=3)
-    grid = (pl.cdiv(m_total, block_size),)
-    kernel = _make_spread_kernel_3d(nz, ny, nx, n_spread, use_erf, block_size, m_total)
-    zeros = jnp.zeros((nz * ny * nx,), dtype=dtype)
-    out = pl.pallas_call(
-        kernel,
-        grid=grid,
-        in_specs=[
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((1,), lambda p: (0,)),
-            pl.BlockSpec((nz * ny * nx,), lambda p: (0,)),
-        ],
-        out_specs=pl.BlockSpec((nz * ny * nx,), lambda p: (0,)),
-        out_shape=jax.ShapeDtypeStruct((nz * ny * nx,), dtype),
-        input_output_aliases={6: 0},
-        compiler_params=CompilerParams(),
-    )(i, j, k, amplitude, variance_b, voxel_size_b, zeros)
-    return out.reshape(nz, ny, nx)
-
-
-# ============================================================================
-# VJP: pure gather ("interpolation", the adjoint of spreading) -- no
-# atomics needed; see module docstring.
-# ============================================================================
-
-
-@cache
-def _make_spread_vjp_kernel_2d(
-    ny: int, nx: int, n_spread: int, use_erf: bool, block_size: int, m_total: int
-):
-    def kernel(
-        i_ref,
-        j_ref,
-        amp_ref,
-        var_ref,
-        pixel_size_ref,
-        g_ref,
-        di_ref,
-        dj_ref,
-        damp_ref,
-        dvar_ref,
-        dpix_ref,
-    ):
-        i, j, amp, variance = i_ref[...], j_ref[...], amp_ref[...], var_ref[...]
-        pixel_size = pixel_size_ref[0]
-        valid = valid_lane_mask(block_size, m_total)
-
-        i0x = jnp.ceil(i - n_spread / 2.0).astype(jnp.int32)
-        i0y = jnp.ceil(j - n_spread / 2.0).astype(jnp.int32)
-
-        zero = jnp.zeros((block_size,), dtype=i.dtype)
-
-        def outer_body(oy, carry):
-            damp, di, dj, dvar, dpix = carry
-            idx_y = (i0y + oy) % ny
-            z_y = (i0y + oy).astype(i.dtype) - j
-            wy, dwy_dz, dwy_dvar, dwy_dpix = _kernel_weight_and_grads(
-                z_y, variance, pixel_size, use_erf=use_erf
-            )
-
-            def inner_body(ox, carry2):
-                damp, di, dj, dvar, dpix = carry2
-                idx_x = (i0x + ox) % nx
-                z_x = (i0x + ox).astype(i.dtype) - i
-                wx, dwx_dz, dwx_dvar, dwx_dpix = _kernel_weight_and_grads(
-                    z_x, variance, pixel_size, use_erf=use_erf
-                )
-                flat = idx_y * nx + idx_x
-                g_val = pltriton.load(g_ref.at[flat], mask=valid, other=0.0)
-
-                damp = damp + g_val * wy * wx
-                di = di + amp * g_val * wy * (-dwx_dz)
-                dj = dj + amp * g_val * wx * (-dwy_dz)
-                dvar = dvar + amp * g_val * (wy * dwx_dvar + wx * dwy_dvar)
-                dpix = dpix + amp * g_val * (wy * dwx_dpix + wx * dwy_dpix)
-                return damp, di, dj, dvar, dpix
-
-            return jax.lax.fori_loop(0, n_spread, inner_body, (damp, di, dj, dvar, dpix))
-
-        damp, di, dj, dvar, dpix = jax.lax.fori_loop(
-            0, n_spread, outer_body, (zero, zero, zero, zero, zero)
-        )
-
-        pltriton.store(di_ref, di, mask=valid)
-        pltriton.store(dj_ref, dj, mask=valid)
-        pltriton.store(damp_ref, damp, mask=valid)
-        pltriton.store(dvar_ref, dvar, mask=valid)
-        pltriton.store(dpix_ref, dpix, mask=valid)
-
-    return kernel
-
-
-@cache
-def _make_spread_vjp_kernel_3d(
-    nz: int, ny: int, nx: int, n_spread: int, use_erf: bool, block_size: int, m_total: int
-):
-    def kernel(
-        i_ref,
-        j_ref,
-        k_ref,
-        amp_ref,
-        var_ref,
-        voxel_size_ref,
-        g_ref,
-        di_ref,
-        dj_ref,
-        dk_ref,
-        damp_ref,
-        dvar_ref,
-        dpix_ref,
-    ):
-        i, j, k = i_ref[...], j_ref[...], k_ref[...]
-        amp, variance = amp_ref[...], var_ref[...]
-        voxel_size = voxel_size_ref[0]
-        valid = valid_lane_mask(block_size, m_total)
-
-        i0x = jnp.ceil(i - n_spread / 2.0).astype(jnp.int32)
-        i0y = jnp.ceil(j - n_spread / 2.0).astype(jnp.int32)
-        i0z = jnp.ceil(k - n_spread / 2.0).astype(jnp.int32)
-
-        zero = jnp.zeros((block_size,), dtype=i.dtype)
-
-        def oz_body(oz, carry):
-            damp, di, dj, dk, dvar, dpix = carry
-            idx_z = (i0z + oz) % nz
-            z_z = (i0z + oz).astype(i.dtype) - k
-            wz, dwz_dz, dwz_dvar, dwz_dpix = _kernel_weight_and_grads(
-                z_z, variance, voxel_size, use_erf=use_erf
-            )
-
-            def oy_body(oy, carry2):
-                damp, di, dj, dk, dvar, dpix = carry2
-                idx_y = (i0y + oy) % ny
-                z_y = (i0y + oy).astype(i.dtype) - j
-                wy, dwy_dz, dwy_dvar, dwy_dpix = _kernel_weight_and_grads(
-                    z_y, variance, voxel_size, use_erf=use_erf
-                )
-
-                def ox_body(ox, carry3):
-                    damp, di, dj, dk, dvar, dpix = carry3
-                    idx_x = (i0x + ox) % nx
-                    z_x = (i0x + ox).astype(i.dtype) - i
-                    wx, dwx_dz, dwx_dvar, dwx_dpix = _kernel_weight_and_grads(
-                        z_x, variance, voxel_size, use_erf=use_erf
-                    )
-                    flat = idx_z * (nx * ny) + idx_y * nx + idx_x
-                    g_val = pltriton.load(g_ref.at[flat], mask=valid, other=0.0)
-
-                    wzy, wzx, wyx = wz * wy, wz * wx, wy * wx
-                    damp = damp + g_val * wzy * wx
-                    di = di + amp * g_val * wzy * (-dwx_dz)
-                    dj = dj + amp * g_val * wzx * (-dwy_dz)
-                    dk = dk + amp * g_val * wyx * (-dwz_dz)
-                    dvar = dvar + amp * g_val * (
-                        wzy * dwx_dvar + wzx * dwy_dvar + wyx * dwz_dvar
-                    )
-                    dpix = dpix + amp * g_val * (
-                        wzy * dwx_dpix + wzx * dwy_dpix + wyx * dwz_dpix
-                    )
-                    return damp, di, dj, dk, dvar, dpix
-
-                return jax.lax.fori_loop(
-                    0, n_spread, ox_body, (damp, di, dj, dk, dvar, dpix)
-                )
-
-            return jax.lax.fori_loop(0, n_spread, oy_body, (damp, di, dj, dk, dvar, dpix))
-
-        damp, di, dj, dk, dvar, dpix = jax.lax.fori_loop(
-            0, n_spread, oz_body, (zero, zero, zero, zero, zero, zero)
-        )
-
-        pltriton.store(di_ref, di, mask=valid)
-        pltriton.store(dj_ref, dj, mask=valid)
-        pltriton.store(dk_ref, dk, mask=valid)
-        pltriton.store(damp_ref, damp, mask=valid)
-        pltriton.store(dvar_ref, dvar, mask=valid)
-        pltriton.store(dpix_ref, dpix, mask=valid)
-
-    return kernel
-
-
-@partial(jax.custom_jvp, nondiff_argnums=(0, 1, 2, 3))
-def pallas_spread_vjp_2d(ny, nx, n_spread, use_erf, res, g):
-    i, j, amplitude, variance, pixel_size = res
-    m_total, dtype = i.shape[0], i.dtype
-    j = j.astype(dtype)
-    amplitude = amplitude.astype(dtype)
-    variance_b = jnp.broadcast_to(variance, (m_total,)).astype(dtype)
-    pixel_size_b = jnp.reshape(pixel_size, (1,)).astype(dtype)
-    g = g.astype(dtype)
-    block_size = choose_block_size(n_spread, ndim=2)
-    grid = (pl.cdiv(m_total, block_size),)
-    kernel = _make_spread_vjp_kernel_2d(ny, nx, n_spread, use_erf, block_size, m_total)
-    out_shapes = [jax.ShapeDtypeStruct((m_total,), dtype)] * 5
-    di, dj, damplitude, dvariance_pp, dpixel_size_pp = pl.pallas_call(
-        kernel,
-        grid=grid,
-        in_specs=[
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((1,), lambda p: (0,)),
-            pl.BlockSpec((ny * nx,), lambda p: (0,)),
-        ],
-        out_specs=[pl.BlockSpec((block_size,), lambda p: (p,))] * 5,
-        out_shape=out_shapes,
-        compiler_params=CompilerParams(),
-    )(i, j, amplitude, variance_b, pixel_size_b, g.reshape(-1))
-    dvariance = jnp.sum(dvariance_pp) if jnp.ndim(variance) == 0 else dvariance_pp
-    dpixel_size = jnp.sum(dpixel_size_pp)
-    return di, dj, damplitude, dvariance, dpixel_size
-
-
-@partial(jax.custom_jvp, nondiff_argnums=(0, 1, 2, 3, 4))
-def pallas_spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g):
-    i, j, k, amplitude, variance, voxel_size = res
-    m_total, dtype = i.shape[0], i.dtype
-    j = j.astype(dtype)
-    k = k.astype(dtype)
-    amplitude = amplitude.astype(dtype)
-    variance_b = jnp.broadcast_to(variance, (m_total,)).astype(dtype)
-    voxel_size_b = jnp.reshape(voxel_size, (1,)).astype(dtype)
-    g = g.astype(dtype)
-    block_size = choose_block_size(n_spread, ndim=3)
-    grid = (pl.cdiv(m_total, block_size),)
-    kernel = _make_spread_vjp_kernel_3d(
-        nz, ny, nx, n_spread, use_erf, block_size, m_total
+def _tprod(values, tangents):
+    """Tangent of `prod(values)` by the product rule, `None` tangents dropped."""
+    return add(
+        *(mul(t, _product(values[:k] + values[k + 1 :])) for k, t in enumerate(tangents))
     )
-    out_shapes = [jax.ShapeDtypeStruct((m_total,), dtype)] * 6
-    di, dj, dk, damplitude, dvariance_pp, dvoxel_size_pp = pl.pallas_call(
-        kernel,
-        grid=grid,
-        in_specs=[
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((block_size,), lambda p: (p,)),
-            pl.BlockSpec((1,), lambda p: (0,)),
-            pl.BlockSpec((nz * ny * nx,), lambda p: (0,)),
-        ],
-        out_specs=[pl.BlockSpec((block_size,), lambda p: (p,))] * 6,
-        out_shape=out_shapes,
-        compiler_params=CompilerParams(),
-    )(i, j, k, amplitude, variance_b, voxel_size_b, g.reshape(-1))
-    dvariance = jnp.sum(dvariance_pp) if jnp.ndim(variance) == 0 else dvariance_pp
-    dvoxel_size = jnp.sum(dvoxel_size_pp)
-    return di, dj, dk, damplitude, dvariance, dvoxel_size
+
+
+def _others(values, a):
+    return values[:a] + values[a + 1 :]
+
+
+def _setup(w, ndim, n_spread):
+    """The coordinates, amplitude, variance and pixel size, and per grid axis the
+    first neighbour's index and the coordinate."""
+    coords = [w.load_point(c) for c in _COORDINATES[:ndim]]
+    amp, variance, pixel_size = (
+        w.load_point("amp"),
+        w.load_point("var"),
+        w.load_scalar("pix"),
+    )
+    per_axis = coords[::-1]
+    starts = [w.to_int32(w.ceil(c - n_spread / 2.0)) for c in per_axis]
+    return amp, variance, pixel_size, per_axis, starts
+
+
+def _walk(w, shape, n_spread, starts, per_axis, dtype, visit, init):
+    """Loop over the neighbourhood, outermost grid axis first. `visit(axis, z, prefix)`
+    is called per neighbour of each axis with its offset `z = index - coord` and must
+    return what the next axis sees; at the last axis, `visit` also gets the flat index
+    and the carry and returns the new carry."""
+    ndim = len(shape)
+    strides = [math.prod(shape[a + 1 :]) for a in range(ndim)]
+
+    def loop(axis, flat, prefix, carry):
+        def body(t, carry):
+            index = (starts[axis] + t) % shape[axis]
+            z = w.cast(starts[axis] + t, dtype) - per_axis[axis]
+            here = index * strides[axis] if flat is None else flat + index * strides[axis]
+            factors = prefix + [visit(axis, z)]
+            if axis == ndim - 1:
+                return visit.last(here, factors, carry)
+            return loop(axis + 1, here, factors, carry)
+
+        return w.fori_loop(0, n_spread, body, carry)
+
+    return loop(0, None, [], init)
+
+
+class _Visitor:
+    def __init__(self, per_neighbour, last):
+        self.per_neighbour, self.last = per_neighbour, last
+
+    def __call__(self, axis, z):
+        return self.per_neighbour(axis, z)
+
+
+def _read_directions(w, nonzero, names, n_directions, num_points):
+    """Per direction, `{name: value | None}` of the nonzero tangents: per point from
+    `(n_directions, num_points)` operands, `pix` a scalar per direction."""
+    directions = [dict.fromkeys(names) for _ in range(n_directions)]
+    for name, is_nonzero in zip(names, nonzero):
+        if not is_nonzero or name == "g":
+            continue
+        for d in range(n_directions):
+            directions[d][name] = (
+                w.load_scalar(f"t_{name}", d)
+                if name == "pix"
+                else w.load_point(f"t_{name}", d, num_points)
+            )
+    return directions
+
+
+def _tangent_params(names, nonzero):
+    return [f"t_{n}" for n, is_nonzero in zip(names, nonzero) if is_nonzero]
+
+
+@cache
+def _make_spread_kernel(shape, n_spread, use_erf, block_size, m_total, dtype, batch):
+    ndim = len(shape)
+    params = [*_COORDINATES[:ndim], "amp", "var", "pix", "out"]
+    w = Writer("spread", params, block_size, m_total, batch)
+    amp, variance, pixel_size, per_axis, starts = _setup(w, ndim, n_spread)
+    weight = partial(_kernel_weight, use_erf=use_erf)
+
+    def last(flat, weights, carry):
+        w.atomic_add("out", flat, amp * _product(weights))
+        return carry
+
+    visit = _Visitor(
+        lambda axis, z: w.apply(weight, (z, variance, pixel_size), dtype), last
+    )
+    _walk(w, shape, n_spread, starts, per_axis, dtype, visit, ())
+    return w.compile()
+
+
+@cache
+def _make_spread_vjp_kernel(shape, n_spread, use_erf, block_size, m_total, dtype, batch):
+    ndim = len(shape)
+    coordinates = _COORDINATES[:ndim]
+    params = [*coordinates, "amp", "var", "pix", "g"]
+    params += [f"d{c}" for c in coordinates] + ["damp", "dvar", "dpix"]
+    w = Writer("spread_vjp", params, block_size, m_total, batch)
+    amp, variance, pixel_size, per_axis, starts = _setup(w, ndim, n_spread)
+    weight_and_grads = partial(_kernel_weight_and_grads, use_erf=use_erf)
+    zero = w.zeros("i")
+
+    def last(flat, factors, acc):
+        damp, dcoords, dvar, dpix = acc
+        ws, dws, vws, hws = (list(f) for f in zip(*factors))
+        g = w.gather("g", flat)
+        ag = amp * g
+        damp = damp + g * _product(ws)
+        dcoords = [
+            d + ag * (_product(_others(ws, a)) * (-dws[a])) for a, d in enumerate(dcoords)
+        ]
+        dvar = dvar + ag * add(*(_product(_others(ws, a)) * vws[a] for a in range(ndim)))
+        dpix = dpix + ag * add(*(_product(_others(ws, a)) * hws[a] for a in range(ndim)))
+        return [damp, dcoords, dvar, dpix]
+
+    visit = _Visitor(
+        lambda axis, z: w.apply(weight_and_grads, (z, variance, pixel_size), dtype), last
+    )
+    damp, dcoords, dvar, dpix = _walk(
+        w,
+        shape,
+        n_spread,
+        starts,
+        per_axis,
+        dtype,
+        visit,
+        [zero, [zero] * ndim, zero, zero],
+    )
+    # `dcoords` runs (z, y, x), as the grid axes
+    for c, value in zip(coordinates, dcoords[::-1]):
+        w.store_point(f"d{c}", value)
+    w.store_point("damp", damp)
+    w.store_point("dvar", dvar)
+    w.store_point("dpix", dpix)
+    return w.compile()
+
+
+def _weight_tangent(dw_dz, dw_dvar, dw_dpix, tcoord, tvar, tpix):
+    """Total differential of one separable weight. `z = index - coord`, so the
+    coordinate tangent enters with `-dw/dz`."""
+    return add(
+        None if tcoord is None else -dw_dz * tcoord,
+        mul(dw_dvar, tvar),
+        mul(dw_dpix, tpix),
+    )
+
+
+@cache
+def _make_spread_tangent_kernel(
+    shape, n_spread, use_erf, block_size, m_total, dtype, nonzero, n_directions, batch
+):
+    """The tangent of `_make_spread_kernel` in `n_directions` directions:
+    `d(a prod w) = da prod w + a sum_a tw_a prod_{b != a} w_b`, weights evaluated once
+    per neighbour, one atomic add per direction."""
+    ndim = len(shape)
+    coordinates = _COORDINATES[:ndim]
+    names = (*coordinates, "amp", "var", "pix")
+    nonzero_of = dict(zip(names, nonzero))
+    per_axis_names = coordinates[::-1]
+    n_pixels = math.prod(shape)
+    params = [*coordinates, "amp", "var", "pix", *_tangent_params(names, nonzero), "out"]
+    w = Writer("spread_tangent", params, block_size, m_total, batch)
+    amp, variance, pixel_size, per_axis, starts = _setup(w, ndim, n_spread)
+    T = _read_directions(w, nonzero, names, n_directions, m_total)
+    weight = partial(_kernel_weight, use_erf=use_erf)
+    weight_and_grads = partial(_kernel_weight_and_grads, use_erf=use_erf)
+
+    def per_neighbour(axis, z):
+        c = per_axis_names[axis]
+        if not (nonzero_of[c] or nonzero_of["var"] or nonzero_of["pix"]):
+            return w.apply(weight, (z, variance, pixel_size), dtype), [
+                None
+            ] * n_directions
+        wv, dw_dz, dw_dvar, dw_dpix = w.apply(
+            weight_and_grads, (z, variance, pixel_size), dtype
+        )
+        return wv, [
+            _weight_tangent(dw_dz, dw_dvar, dw_dpix, t[c], t["var"], t["pix"]) for t in T
+        ]
+
+    def last(flat, factors, carry):
+        ws = [f[0] for f in factors]
+        for d in range(n_directions):
+            tval = add(
+                mul(T[d]["amp"], _product(ws)),
+                mul(amp, _tprod(ws, [f[1][d] for f in factors])),
+            )
+            w.atomic_add("out", d * n_pixels + flat, tval)
+        return carry
+
+    _walk(w, shape, n_spread, starts, per_axis, dtype, _Visitor(per_neighbour, last), ())
+    return w.compile()
+
+
+@cache
+def _make_spread_vjp_tangent_kernel(
+    shape, n_spread, use_erf, block_size, m_total, dtype, nonzero, n_directions, batch
+):
+    """The tangent of `_make_spread_vjp_kernel` in `n_directions` directions, by the
+    product rule.
+
+    The gather is linear in `g`, so `g`'s tangent is the gather of `tg` with the
+    primal factors. Each residual tangent needs the total differential of every
+    per-pixel factor -- second derivatives of the weight -- which `jax.jvp` of
+    `_kernel_weight_and_grads` supplies, written into the kernel, over only the
+    nonzero inputs. The weights and their derivatives are evaluated once per neighbour
+    and contracted with every direction; the primal gather is not accumulated."""
+    ndim = len(shape)
+    coordinates = _COORDINATES[:ndim]
+    names = (*coordinates, "amp", "var", "pix", "g")
+    nonzero_of = dict(zip(names, nonzero))
+    per_axis_names = coordinates[::-1]
+    n_pixels = math.prod(shape)
+    params = [*coordinates, "amp", "var", "pix", "g", *_tangent_params(names, nonzero)]
+    params += [f"od{c}" for c in coordinates] + ["odamp", "odvar", "odpix"]
+    w = Writer("spread_vjp_tangent", params, block_size, m_total, batch)
+    amp, variance, pixel_size, per_axis, starts = _setup(w, ndim, n_spread)
+    T = _read_directions(w, nonzero, names, n_directions, m_total)
+    weight_and_grads = partial(_kernel_weight_and_grads, use_erf=use_erf)
+    zero = w.zeros("i")
+
+    def weight_tangent(z, tangents):
+        """`jax.jvp` of the weight and its gradient over the non-`None` tangents."""
+        present = tuple(t is not None for t in tangents)
+
+        def fn(z, variance, pixel_size, *nonzero_tangents):
+            it = iter(nonzero_tangents)
+            full = [next(it) if p else None for p in present]
+            return jvp_over_nonzero(weight_and_grads, (z, variance, pixel_size), full)[1]
+
+        args = (z, variance, pixel_size, *(t for t in tangents if t is not None))
+        return w.apply(fn, args, dtype)
+
+    def per_neighbour(axis, z):
+        c = per_axis_names[axis]
+        primal = w.apply(weight_and_grads, (z, variance, pixel_size), dtype)
+        if not (nonzero_of[c] or nonzero_of["var"] or nonzero_of["pix"]):
+            return primal, [(None,) * 4] * n_directions
+        tangents = []
+        for t in T:
+            tz = None if t[c] is None else -t[c]
+            tangents.append(weight_tangent(z, (tz, t["var"], t["pix"])))
+        return primal, tangents
+
+    def last(flat, factors, acc):
+        (ws, dws, vws, hws) = (list(f) for f in zip(*(p for p, _ in factors)))
+        g = w.gather("g", flat)
+        f_amp = _product(ws)
+        f_coords = [-(dws[a] * _product(_others(ws, a))) for a in range(ndim)]
+        f_var = add(*(vws[a] * _product(_others(ws, a)) for a in range(ndim)))
+        f_pix = add(*(hws[a] * _product(_others(ws, a)) for a in range(ndim)))
+        new_acc = []
+        for d in range(n_directions):
+            Tws, Tdws, Tvws, Thws = (list(f) for f in zip(*(t[d] for _, t in factors)))
+            Tf_amp = _tprod(ws, Tws)
+            Tf_coords = [
+                neg(_tprod([dws[a], *_others(ws, a)], [Tdws[a], *_others(Tws, a)]))
+                for a in range(ndim)
+            ]
+            Tf_var = add(
+                *(
+                    _tprod([vws[a], *_others(ws, a)], [Tvws[a], *_others(Tws, a)])
+                    for a in range(ndim)
+                )
+            )
+            Tf_pix = add(
+                *(
+                    _tprod([hws[a], *_others(ws, a)], [Thws[a], *_others(Tws, a)])
+                    for a in range(ndim)
+                )
+            )
+            tg = w.gather("t_g", d * n_pixels + flat) if nonzero_of["g"] else None
+            tamp = T[d]["amp"]
+
+            def tangent(f, Tf):
+                return add(mul(tg, amp * f), mul(g, add(mul(tamp, f), mul(amp, Tf))))
+
+            odamp, odcoords, odvar, odpix = acc[d]
+            new_acc.append(
+                [
+                    add(odamp, mul(tg, f_amp), mul(g, Tf_amp)),
+                    [
+                        add(o, tangent(f, Tf))
+                        for o, f, Tf in zip(odcoords, f_coords, Tf_coords)
+                    ],
+                    add(odvar, tangent(f_var, Tf_var)),
+                    add(odpix, tangent(f_pix, Tf_pix)),
+                ]
+            )
+        return new_acc
+
+    init = [[zero, [zero] * ndim, zero, zero] for _ in range(n_directions)]
+    acc = _walk(
+        w, shape, n_spread, starts, per_axis, dtype, _Visitor(per_neighbour, last), init
+    )
+    for d, (odamp, odcoords, odvar, odpix) in enumerate(acc):
+        for c, value in zip(coordinates, odcoords[::-1]):
+            w.store_point(f"od{c}", value, d, m_total)
+        w.store_point("odamp", odamp, d, m_total)
+        w.store_point("odvar", odvar, d, m_total)
+        w.store_point("odpix", odpix, d, m_total)
+    return w.compile()
 
 
 # ============================================================================
-# Forward-mode (JVP) rules
+# Calls
+# ============================================================================
+
+
+def _launch(
+    make, shape, operands, out_shapes, accumulate, n_spread, use_erf, name, *extra
+):
+    m_total, dtype = operands[0].shape[0], operands[0].dtype
+    block_size = choose_block_size(n_spread, ndim=len(shape))
+    build = partial(
+        make, shape, n_spread, use_erf, block_size, m_total, dtype.name, *extra
+    )
+    return launch(
+        build,
+        operands,
+        out_shapes,
+        accumulate,
+        math.ceil(m_total / block_size),
+        dtype,
+        name,
+    )
+
+
+def _primal_operands(coords, amplitude, variance, pixel_size):
+    """The kernels' primal operands: per point, then the pixel size as `(1,)`."""
+    m_total, dtype = coords[0].shape[0], coords[0].dtype
+    return (
+        coords[0],
+        *(c.astype(dtype) for c in coords[1:]),
+        amplitude.astype(dtype),
+        jnp.broadcast_to(variance, (m_total,)).astype(dtype),
+        jnp.reshape(pixel_size, (1,)).astype(dtype),
+    )
+
+
+def _spread(shape, coords, amplitude, variance, pixel_size, n_spread, use_erf):
+    operands = _primal_operands(coords, amplitude, variance, pixel_size)
+    (out,) = _launch(
+        _make_spread_kernel,
+        shape,
+        operands,
+        [(math.prod(shape),)],
+        True,
+        n_spread,
+        use_erf,
+        "spread",
+    )
+    return out.reshape(shape)
+
+
+def _spread_vjp(shape, res, g, n_spread, use_erf):
+    *coords, amplitude, variance, pixel_size = res
+    operands = _primal_operands(coords, amplitude, variance, pixel_size)
+    dtype, m_total = operands[0].dtype, operands[0].shape[0]
+    out = _launch(
+        _make_spread_vjp_kernel,
+        shape,
+        [*operands, g.astype(dtype).reshape(-1)],
+        [(m_total,)] * (len(shape) + 3),
+        False,
+        n_spread,
+        use_erf,
+        "spread_vjp",
+    )
+    *dcoords, damplitude, dvariance_pp, dpixel_size_pp = out
+    dvariance = jnp.sum(dvariance_pp) if jnp.ndim(variance) == 0 else dvariance_pp
+    return (*dcoords, damplitude, dvariance, jnp.sum(dpixel_size_pp))
+
+
+def _spread_tangent(shape, primals, nonzero_tangents, nonzero, n_spread, use_erf):
+    """The scatter's tangent in every direction of `nonzero_tangents`, each with a
+    leading direction axis (aligned with the `True`s of `nonzero`):
+    `(n_directions, *shape)`."""
+    *coords, amplitude, variance, pixel_size = primals
+    n_directions = nonzero_tangents[0].shape[0]
+    operands = _primal_operands(coords, amplitude, variance, pixel_size)
+    names = (*_COORDINATES[: len(shape)], "amp", "var", "pix")
+    tangents = tangent_operands(
+        nonzero_tangents,
+        [p for p, nz in zip(operands, nonzero) if nz],
+        [n for n, nz in zip(names, nonzero) if nz],
+        operands[0].dtype,
+    )
+    (out,) = _launch(
+        _make_spread_tangent_kernel,
+        shape,
+        [*operands, *tangents],
+        [(n_directions * math.prod(shape),)],
+        True,
+        n_spread,
+        use_erf,
+        "spread_tangent",
+        nonzero,
+        n_directions,
+    )
+    return out.reshape(n_directions, *shape)
+
+
+def _spread_vjp_tangent(shape, res, g, nonzero_tangents, nonzero, n_spread, use_erf):
+    """The gather's tangent -- its outputs' -- in every direction of
+    `nonzero_tangents` (leading direction axis, aligned with the `True`s of
+    `nonzero`)."""
+    *coords, amplitude, variance, pixel_size = res
+    n_directions = nonzero_tangents[0].shape[0]
+    operands = _primal_operands(coords, amplitude, variance, pixel_size)
+    dtype, m_total = operands[0].dtype, operands[0].shape[0]
+    operands = (*operands, g.astype(dtype).reshape(-1))
+    names = (*_COORDINATES[: len(shape)], "amp", "var", "pix", "g")
+    tangents = tangent_operands(
+        nonzero_tangents,
+        [p for p, nz in zip(operands, nonzero) if nz],
+        [n for n, nz in zip(names, nonzero) if nz],
+        dtype,
+    )
+    out = _launch(
+        _make_spread_vjp_tangent_kernel,
+        shape,
+        [*operands, *tangents],
+        [(n_directions, m_total)] * (len(shape) + 3),
+        False,
+        n_spread,
+        use_erf,
+        "spread_vjp_tangent",
+        nonzero,
+        n_directions,
+    )
+    *odcoords, odamplitude, odvariance_pp, odpixel_size_pp = out
+    return (
+        *odcoords,
+        odamplitude,
+        jnp.sum(odvariance_pp, axis=-1) if jnp.ndim(variance) == 0 else odvariance_pp,
+        jnp.sum(odpixel_size_pp, axis=-1),
+    )
+
+
+# ============================================================================
+# Wrappers and forward-mode (JVP) rules
 # ============================================================================
 #
-# JAX cannot differentiate these kernels itself: the scatter aliases its zero-init
-# buffer into the output, which `_pallas_call_jvp_rule` refuses outright, and the
-# generic rule cannot trace a kernel whose block index maps read `program_id`. Each
-# wrapper therefore carries a `jax.custom_jvp` whose tangent is a kernel of its own.
+# JAX cannot differentiate these kernels itself (jax_triton gives its call no JVP
+# rule), so each wrapper carries a `jax.custom_jvp` whose tangent is a kernel of its
+# own.
 #
 # A rule returns the primal kernel and a TANGENT-ONLY kernel as two separate calls,
 # never one fused kernel producing both. That is what makes the rules linearizable:
@@ -551,290 +614,59 @@ def pallas_spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g):
 # being a static key of the cached kernel factory.
 
 
-def _weight_tangent(dw_dz, dw_dvar, dw_dpix, tcoord, tvar, tpix):
-    """Total differential of one separable weight. `z = index - coord`, so the
-    coordinate tangent enters with `-dw/dz`."""
-    return add(
-        None if tcoord is None else -dw_dz * tcoord,
-        mul(dw_dvar, tvar),
-        mul(dw_dpix, tpix),
+@partial(jax.custom_jvp, nondiff_argnums=(5, 6, 7, 8))
+def pallas_spread_2d(i, j, amplitude, variance, pixel_size, ny, nx, n_spread, use_erf):
+    return _spread((ny, nx), (i, j), amplitude, variance, pixel_size, n_spread, use_erf)
+
+
+@partial(jax.custom_jvp, nondiff_argnums=(6, 7, 8, 9, 10))
+def pallas_spread_3d(
+    i, j, k, amplitude, variance, voxel_size, nz, ny, nx, n_spread, use_erf
+):
+    return _spread(
+        (nz, ny, nx), (i, j, k), amplitude, variance, voxel_size, n_spread, use_erf
     )
 
 
-# ── 2D ──────────────────────────────────────────────────────────────────────
+@partial(jax.custom_jvp, nondiff_argnums=(0, 1, 2, 3))
+def pallas_spread_vjp_2d(ny, nx, n_spread, use_erf, res, g):
+    return _spread_vjp((ny, nx), res, g, n_spread, use_erf)
+
+
+@partial(jax.custom_jvp, nondiff_argnums=(0, 1, 2, 3, 4))
+def pallas_spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g):
+    return _spread_vjp((nz, ny, nx), res, g, n_spread, use_erf)
 
 
 @cache
-def _make_spread_tangent_kernel_2d(
-    ny: int,
-    nx: int,
-    n_spread: int,
-    use_erf: bool,
-    block_size: int,
-    m_total: int,
-    nonzero: tuple[bool, bool, bool, bool, bool],
-    n_directions: int,
-):
-    """The tangent of `_make_spread_kernel_2d` in `n_directions` directions:
-    `d(a wx wy) = da wx wy + a (twx wy + wx twy)`, weights evaluated once per
-    neighbour, one atomic add per direction."""
-    nonzero_i, nonzero_j, nonzero_amp, nonzero_var, nonzero_pix = nonzero
-    nonzero_x = nonzero_i or nonzero_var or nonzero_pix
-    nonzero_y = nonzero_j or nonzero_var or nonzero_pix
-    n_nonzero, n_pixels = sum(nonzero), ny * nx
-    names = ("i", "j", "amp", "var", "pix")
+def _spread_tangent_batchable(shape, n_spread, use_erf, nonzero):
+    num_primals = len(shape) + 3
 
-    def kernel(i_ref, j_ref, amp_ref, var_ref, pixel_size_ref, *refs):
-        tangent_refs, tout_ref = refs[:n_nonzero], refs[-1]
-        # refs[n_nonzero] is the zeros buffer aliased into the output
-        i, j, amp, variance = i_ref[...], j_ref[...], amp_ref[...], var_ref[...]
-        pixel_size = pixel_size_ref[0]
-        T = read_directions(tangent_refs, nonzero, names, n_directions)
-        valid = valid_lane_mask(block_size, m_total)
-
-        i0x = jnp.ceil(i - n_spread / 2.0).astype(jnp.int32)
-        i0y = jnp.ceil(j - n_spread / 2.0).astype(jnp.int32)
-
-        def weight(z, coord_name, nonzero_axis):
-            if not nonzero_axis:
-                return _kernel_weight(z, variance, pixel_size, use_erf=use_erf), None
-            w, dw_dz, dw_dvar, dw_dpix = _kernel_weight_and_grads(
-                z, variance, pixel_size, use_erf=use_erf
-            )
-            return w, [
-                _weight_tangent(
-                    dw_dz, dw_dvar, dw_dpix, t[coord_name], t["var"], t["pix"]
-                )
-                for t in T
-            ]
-
-        def at(tangents, d):
-            return None if tangents is None else tangents[d]
-
-        def outer_body(oy, carry):
-            idx_y = (i0y + oy) % ny
-            wy, twy = weight((i0y + oy).astype(i.dtype) - j, "j", nonzero_y)
-
-            def inner_body(ox, carry2):
-                idx_x = (i0x + ox) % nx
-                wx, twx = weight((i0x + ox).astype(i.dtype) - i, "i", nonzero_x)
-                flat = idx_y * nx + idx_x
-                for d in range(n_directions):
-                    tval = add(
-                        mul(T[d]["amp"], wx * wy),
-                        mul(at(twx, d), amp * wy),
-                        mul(at(twy, d), amp * wx),
-                    )
-                    pltriton.atomic_add(
-                        tout_ref, (flat + d * n_pixels,), tval, mask=valid
-                    )
-                return carry2
-
-            jax.lax.fori_loop(0, n_spread, inner_body, 0)
-            return carry
-
-        jax.lax.fori_loop(0, n_spread, outer_body, 0)
-
-    return kernel
-
-
-@cache
-def _make_spread_vjp_tangent_kernel_2d(
-    ny: int,
-    nx: int,
-    n_spread: int,
-    use_erf: bool,
-    block_size: int,
-    m_total: int,
-    nonzero: tuple[bool, bool, bool, bool, bool, bool],
-    n_directions: int,
-):
-    """The tangent of `_make_spread_vjp_kernel_2d` in `n_directions` directions, by
-    the product rule.
-
-    The gather is linear in `g`, so `g`'s tangent is the gather of `tg` with the
-    primal factors. Each residual tangent needs the total differential of every
-    per-pixel factor -- second derivatives of the weight -- which `jax.jvp` of
-    `_kernel_weight_and_grads` supplies inside the kernel body, forward mode over
-    elementwise math, over only the nonzero inputs. The weights and their derivatives
-    are evaluated once per neighbour and contracted with every direction; the primal
-    gather itself is not accumulated."""
-    nonzero_i, nonzero_j, nonzero_amp, nonzero_var, nonzero_pix, nonzero_g = nonzero
-    nonzero_x = nonzero_i or nonzero_var or nonzero_pix
-    nonzero_y = nonzero_j or nonzero_var or nonzero_pix
-    n_nonzero, n_pixels = sum(nonzero), ny * nx
-    names = ("i", "j", "amp", "var", "pix", "g")
-
-    def weight_and_grads(z, variance, pixel_size):
-        return _kernel_weight_and_grads(z, variance, pixel_size, use_erf=use_erf)
-
-    def kernel(i_ref, j_ref, amp_ref, var_ref, pixel_size_ref, g_ref, *refs):
-        tangent_refs, out_refs = refs[:n_nonzero], refs[n_nonzero:]
-        odi_ref, odj_ref, odamp_ref, odvar_ref, odpix_ref = out_refs
-        i, j, amp, variance = i_ref[...], j_ref[...], amp_ref[...], var_ref[...]
-        pixel_size = pixel_size_ref[0]
-        nonzero_names = [n for n, nz_ in zip(names, nonzero) if nz_]
-        T = read_directions(
-            [r for r, name in zip(tangent_refs, nonzero_names) if name != "g"],
-            nonzero[:5],
-            names[:5],
-            n_directions,
-        )
-        tg_ref = tangent_refs[-1] if nonzero_g else None
-        valid = valid_lane_mask(block_size, m_total)
-
-        i0x = jnp.ceil(i - n_spread / 2.0).astype(jnp.int32)
-        i0y = jnp.ceil(j - n_spread / 2.0).astype(jnp.int32)
-
-        zero = jnp.zeros((block_size,), dtype=i.dtype)
-
-        def weights(z, coord_name, nonzero_axis):
-            """Primal `(w, dw/dz, dw/dvar, dw/dpix)` and, per direction, their tangents
-            (`None`s when this axis has no nonzero tangent)."""
-            primal = weight_and_grads(z, variance, pixel_size)
-            if not nonzero_axis:
-                return primal, [(None,) * 4] * n_directions
-            tangents = []
-            for t in T:
-                tz = None if t[coord_name] is None else -t[coord_name]
-                tangents.append(
-                    jvp_over_nonzero(
-                        weight_and_grads,
-                        (z, variance, pixel_size),
-                        (tz, t["var"], t["pix"]),
-                    )[1]
-                )
-            return primal, tangents
-
-        def outer_body(oy, carry):
-            idx_y = (i0y + oy) % ny
-            (wy, dwy, vwy, hwy), Ty = weights(
-                (i0y + oy).astype(i.dtype) - j, "j", nonzero_y
-            )
-
-            def inner_body(ox, acc):
-                idx_x = (i0x + ox) % nx
-                (wx, dwx, vwx, hwx), Tx = weights(
-                    (i0x + ox).astype(i.dtype) - i, "i", nonzero_x
-                )
-                flat = idx_y * nx + idx_x
-                g_val = pltriton.load(g_ref.at[flat], mask=valid, other=0.0)
-
-                f_amp = wy * wx
-                f_i = -dwx * wy
-                f_j = -dwy * wx
-                f_var = wy * vwx + wx * vwy
-                f_pix = wy * hwx + wx * hwy
-
-                new_acc = []
-                for d in range(n_directions):
-                    (Twx, Tdwx, Tvwx, Thwx), (Twy, Tdwy, Tvwy, Thwy) = Tx[d], Ty[d]
-                    Tf_amp = tprod2(wy, wx, Twy, Twx)
-                    Tf_i = neg(tprod2(dwx, wy, Tdwx, Twy))
-                    Tf_j = neg(tprod2(dwy, wx, Tdwy, Twx))
-                    Tf_var = add(tprod2(wy, vwx, Twy, Tvwx), tprod2(wx, vwy, Twx, Tvwy))
-                    Tf_pix = add(tprod2(wy, hwx, Twy, Thwx), tprod2(wx, hwy, Twx, Thwy))
-                    tg_val = (
-                        pltriton.load(
-                            tg_ref.at[flat + d * n_pixels], mask=valid, other=0.0
-                        )
-                        if nonzero_g
-                        else None
-                    )
-                    tamp = T[d]["amp"]
-
-                    def tangent(f, Tf):
-                        return add(
-                            mul(tg_val, amp * f),
-                            mul(g_val, add(mul(tamp, f), mul(amp, Tf))),
-                        )
-
-                    odamp, odi, odj, odvar, odpix = acc[5 * d : 5 * d + 5]
-                    new_acc += [
-                        add(odamp, mul(tg_val, f_amp), mul(g_val, Tf_amp)),
-                        add(odi, tangent(f_i, Tf_i)),
-                        add(odj, tangent(f_j, Tf_j)),
-                        add(odvar, tangent(f_var, Tf_var)),
-                        add(odpix, tangent(f_pix, Tf_pix)),
-                    ]
-                return tuple(new_acc)
-
-            return jax.lax.fori_loop(0, n_spread, inner_body, carry)
-
-        acc = jax.lax.fori_loop(0, n_spread, outer_body, (zero,) * (5 * n_directions))
-        for d in range(n_directions):
-            odamp, odi, odj, odvar, odpix = acc[5 * d : 5 * d + 5]
-            for ref, value in (
-                (odi_ref, odi),
-                (odj_ref, odj),
-                (odamp_ref, odamp),
-                (odvar_ref, odvar),
-                (odpix_ref, odpix),
-            ):
-                pltriton.store(ref.at[d], value, mask=valid)
-
-    return kernel
-
-
-def _spread_tangent_2d_impl(
-    primals, nonzero_tangents, nonzero, ny, nx, n_spread, use_erf
-):
-    """The scatter's tangent in every direction of `nonzero_tangents`, each of which
-    carries a leading direction axis (aligned with the `True`s of `nonzero`):
-    `(n_directions, ny, nx)`."""
-    i, j, amplitude, variance, pixel_size = primals
-    n_directions = nonzero_tangents[0].shape[0]
-    m_total, dtype = i.shape[0], i.dtype
-    primals_b = (
-        i,
-        j.astype(dtype),
-        amplitude.astype(dtype),
-        jnp.broadcast_to(variance, (m_total,)).astype(dtype),
-        jnp.reshape(pixel_size, (1,)).astype(dtype),
-    )
-    names = ("i", "j", "amp", "var", "pix")
-    tangents_b = tangent_operands(
-        nonzero_tangents,
-        [p for p, nz_ in zip(primals_b, nonzero) if nz_],
-        [n for n, nz_ in zip(names, nonzero) if nz_],
-        dtype,
-    )
-    block_size = choose_block_size(n_spread, ndim=2)
-    grid = (pl.cdiv(m_total, block_size),)
-    kernel = _make_spread_tangent_kernel_2d(
-        ny, nx, n_spread, use_erf, block_size, m_total, nonzero, n_directions
-    )
-    n_pixels = ny * nx
-    per_point = pl.BlockSpec((block_size,), lambda p: (p,))
-    scalar = pl.BlockSpec((1,), lambda p: (0,))
-    timage = pl.BlockSpec((n_directions * n_pixels,), lambda p: (0,))
-    tangent_specs = direction_specs(
-        nonzero, names, block_size, n_directions, ("pix",), (), n_pixels
-    )
-    tout = pl.pallas_call(
-        kernel,
-        grid=grid,
-        in_specs=[per_point] * 4 + [scalar] + tangent_specs + [timage],
-        out_specs=timage,
-        out_shape=jax.ShapeDtypeStruct((n_directions * n_pixels,), dtype),
-        input_output_aliases={5 + len(tangents_b): 0},
-        compiler_params=CompilerParams(),
-    )(*primals_b, *tangents_b, jnp.zeros((n_directions * n_pixels,), dtype=dtype))
-    return tout.reshape(n_directions, ny, nx)
-
-
-@cache
-def _spread_tangent_2d_batchable(ny, nx, n_spread, use_erf, nonzero):
     def impl(primals, tangents):
-        return _spread_tangent_2d_impl(
-            primals, tangents, nonzero, ny, nx, n_spread, use_erf
-        )
+        return _spread_tangent(shape, primals, tangents, nonzero, n_spread, use_erf)
 
     def single(*args):
-        primals, tangents = args[:5], args[5:]
+        primals, tangents = args[:num_primals], args[num_primals:]
         return impl(primals, tuple(t[None] for t in tangents))[0]
 
-    return batchable(single, 5, impl)
+    return batchable(single, num_primals, impl)
+
+
+@cache
+def _spread_vjp_tangent_batchable(shape, n_spread, use_erf, nonzero):
+    num_primals = len(shape) + 4
+
+    def impl(primals, tangents):
+        res, g = primals[:-1], primals[-1]
+        return _spread_vjp_tangent(shape, res, g, tangents, nonzero, n_spread, use_erf)
+
+    def single(*args):
+        primals, tangents = args[:num_primals], args[num_primals:]
+        return jax.tree.map(
+            lambda t: t[0], impl(primals, tuple(t[None] for t in tangents))
+        )
+
+    return batchable(single, num_primals, impl)
 
 
 def pallas_spread_tangent_2d(
@@ -844,92 +676,21 @@ def pallas_spread_tangent_2d(
     zeros allowed and dropped at trace time. Under `jax.vmap` over the tangents, every
     direction runs in one launch."""
     nonzero = tuple(not is_zero(t) for t in tangents)
-    fn = _spread_tangent_2d_batchable(ny, nx, n_spread, use_erf, nonzero)
+    fn = _spread_tangent_batchable((ny, nx), n_spread, use_erf, nonzero)
     return fn(
         i, j, amplitude, variance, pixel_size, *(t for t in tangents if not is_zero(t))
     )
 
 
-def _spread_2d_jvp_rule(ny, nx, n_spread, use_erf, primals, tangents):
-    # Two calls, never one: the primal stays known under `jax.linearize`.
-    out = pallas_spread_2d(*primals, ny, nx, n_spread, use_erf)
-    if all(is_zero(t) for t in tangents):
-        return out, jnp.zeros_like(out)
-    return out, pallas_spread_tangent_2d(*primals, tangents, ny, nx, n_spread, use_erf)
-
-
-pallas_spread_2d.defjvp(_spread_2d_jvp_rule, symbolic_zeros=True)
-
-
-def _spread_vjp_tangent_2d_impl(
-    res, g, nonzero_tangents, nonzero, ny, nx, n_spread, use_erf
+def pallas_spread_tangent_3d(
+    i, j, k, amplitude, variance, voxel_size, tangents, nz, ny, nx, n_spread, use_erf
 ):
-    """The gather's tangent -- its five outputs' -- in every direction of
-    `nonzero_tangents` (leading direction axis, aligned with the `True`s of
-    `nonzero`)."""
-    i, j, amplitude, variance, pixel_size = res
-    n_directions = nonzero_tangents[0].shape[0]
-    m_total, dtype = i.shape[0], i.dtype
-    n_pixels = ny * nx
-    primals_b = (
-        i,
-        j.astype(dtype),
-        amplitude.astype(dtype),
-        jnp.broadcast_to(variance, (m_total,)).astype(dtype),
-        jnp.reshape(pixel_size, (1,)).astype(dtype),
-        g.astype(dtype).reshape(-1),
+    """3D twin of `pallas_spread_tangent_2d`."""
+    nonzero = tuple(not is_zero(t) for t in tangents)
+    fn = _spread_tangent_batchable((nz, ny, nx), n_spread, use_erf, nonzero)
+    return fn(
+        i, j, k, amplitude, variance, voxel_size, *(t for t in tangents if not is_zero(t))
     )
-    names = ("i", "j", "amp", "var", "pix", "g")
-    tangents_b = tangent_operands(
-        nonzero_tangents,
-        [p for p, nz_ in zip(primals_b, nonzero) if nz_],
-        [n for n, nz_ in zip(names, nonzero) if nz_],
-        dtype,
-    )
-    block_size = choose_block_size(n_spread, ndim=2)
-    grid = (pl.cdiv(m_total, block_size),)
-    kernel = _make_spread_vjp_tangent_kernel_2d(
-        ny, nx, n_spread, use_erf, block_size, m_total, nonzero, n_directions
-    )
-    per_point = pl.BlockSpec((block_size,), lambda p: (p,))
-    scalar = pl.BlockSpec((1,), lambda p: (0,))
-    image = pl.BlockSpec((n_pixels,), lambda p: (0,))
-    per_direction = pl.BlockSpec((n_directions, block_size), lambda p: (0, p))
-    tangent_specs = direction_specs(
-        nonzero, names, block_size, n_directions, ("pix",), ("g",), n_pixels
-    )
-    odi, odj, odamplitude, odvariance_pp, odpixel_size_pp = pl.pallas_call(
-        kernel,
-        grid=grid,
-        in_specs=[per_point] * 4 + [scalar, image] + tangent_specs,
-        out_specs=[per_direction] * 5,
-        out_shape=[jax.ShapeDtypeStruct((n_directions, m_total), dtype)] * 5,
-        compiler_params=CompilerParams(),
-    )(*primals_b, *tangents_b)
-    return (
-        odi,
-        odj,
-        odamplitude,
-        jnp.sum(odvariance_pp, axis=-1) if jnp.ndim(variance) == 0 else odvariance_pp,
-        jnp.sum(odpixel_size_pp, axis=-1),
-    )
-
-
-@cache
-def _spread_vjp_tangent_2d_batchable(ny, nx, n_spread, use_erf, nonzero):
-    def impl(primals, tangents):
-        res, g = primals[:5], primals[5]
-        return _spread_vjp_tangent_2d_impl(
-            res, g, tangents, nonzero, ny, nx, n_spread, use_erf
-        )
-
-    def single(*args):
-        primals, tangents = args[:6], args[6:]
-        return jax.tree.map(
-            lambda t: t[0], impl(primals, tuple(t[None] for t in tangents))
-        )
-
-    return batchable(single, 6, impl)
 
 
 def pallas_spread_vjp_tangent_2d(ny, nx, n_spread, use_erf, res, g, tres, tg):
@@ -938,338 +699,24 @@ def pallas_spread_vjp_tangent_2d(ny, nx, n_spread, use_erf, res, g, tres, tg):
     one launch."""
     tangents = (*tres, tg)
     nonzero = tuple(not is_zero(t) for t in tangents)
-    fn = _spread_vjp_tangent_2d_batchable(ny, nx, n_spread, use_erf, nonzero)
+    fn = _spread_vjp_tangent_batchable((ny, nx), n_spread, use_erf, nonzero)
     return fn(*res, g, *(t for t in tangents if not is_zero(t)))
 
 
-def _spread_vjp_2d_jvp_rule(ny, nx, n_spread, use_erf, primals, tangents):
-    res, g = primals
-    tres, tg = tangents
-    out = pallas_spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
-    if is_zero(tg) and all(is_zero(t) for t in tres):
-        return out, jax.tree.map(jnp.zeros_like, out)
-    return out, pallas_spread_vjp_tangent_2d(ny, nx, n_spread, use_erf, res, g, tres, tg)
-
-
-pallas_spread_vjp_2d.defjvp(_spread_vjp_2d_jvp_rule, symbolic_zeros=True)
-
-
-# ── 3D ──────────────────────────────────────────────────────────────────────
-
-
-@cache
-def _make_spread_tangent_kernel_3d(
-    nz: int,
-    ny: int,
-    nx: int,
-    n_spread: int,
-    use_erf: bool,
-    block_size: int,
-    m_total: int,
-    nonzero: tuple[bool, bool, bool, bool, bool, bool],
-    n_directions: int,
-):
-    """3D twin of `_make_spread_tangent_kernel_2d`."""
-    nonzero_i, nonzero_j, nonzero_k, nonzero_amp, nonzero_var, nonzero_pix = nonzero
-    nonzero_x = nonzero_i or nonzero_var or nonzero_pix
-    nonzero_y = nonzero_j or nonzero_var or nonzero_pix
-    nonzero_z = nonzero_k or nonzero_var or nonzero_pix
-    n_nonzero, n_voxels = sum(nonzero), nz * ny * nx
-    names = ("i", "j", "k", "amp", "var", "pix")
-
-    def kernel(i_ref, j_ref, k_ref, amp_ref, var_ref, voxel_size_ref, *refs):
-        tangent_refs, tout_ref = refs[:n_nonzero], refs[-1]
-        i, j, k = i_ref[...], j_ref[...], k_ref[...]
-        amp, variance = amp_ref[...], var_ref[...]
-        voxel_size = voxel_size_ref[0]
-        T = read_directions(tangent_refs, nonzero, names, n_directions)
-        valid = valid_lane_mask(block_size, m_total)
-
-        i0x = jnp.ceil(i - n_spread / 2.0).astype(jnp.int32)
-        i0y = jnp.ceil(j - n_spread / 2.0).astype(jnp.int32)
-        i0z = jnp.ceil(k - n_spread / 2.0).astype(jnp.int32)
-
-        def weight(z, coord_name, nonzero_axis):
-            if not nonzero_axis:
-                return _kernel_weight(z, variance, voxel_size, use_erf=use_erf), None
-            w, dw_dz, dw_dvar, dw_dpix = _kernel_weight_and_grads(
-                z, variance, voxel_size, use_erf=use_erf
-            )
-            return w, [
-                _weight_tangent(
-                    dw_dz, dw_dvar, dw_dpix, t[coord_name], t["var"], t["pix"]
-                )
-                for t in T
-            ]
-
-        def at(tangents, d):
-            return None if tangents is None else tangents[d]
-
-        def oz_body(oz, carry):
-            idx_z = (i0z + oz) % nz
-            wz, twz = weight((i0z + oz).astype(i.dtype) - k, "k", nonzero_z)
-
-            def oy_body(oy, carry2):
-                idx_y = (i0y + oy) % ny
-                wy, twy = weight((i0y + oy).astype(i.dtype) - j, "j", nonzero_y)
-
-                def ox_body(ox, carry3):
-                    idx_x = (i0x + ox) % nx
-                    wx, twx = weight((i0x + ox).astype(i.dtype) - i, "i", nonzero_x)
-                    flat = idx_z * (nx * ny) + idx_y * nx + idx_x
-                    for d in range(n_directions):
-                        tval = add(
-                            mul(T[d]["amp"], wz * wy * wx),
-                            mul(
-                                amp,
-                                tprod3(wz, wy, wx, at(twz, d), at(twy, d), at(twx, d)),
-                            ),
-                        )
-                        pltriton.atomic_add(
-                            tout_ref, (flat + d * n_voxels,), tval, mask=valid
-                        )
-                    return carry3
-
-                jax.lax.fori_loop(0, n_spread, ox_body, 0)
-                return carry2
-
-            jax.lax.fori_loop(0, n_spread, oy_body, 0)
-            return carry
-
-        jax.lax.fori_loop(0, n_spread, oz_body, 0)
-
-    return kernel
-
-
-@cache
-def _make_spread_vjp_tangent_kernel_3d(
-    nz: int,
-    ny: int,
-    nx: int,
-    n_spread: int,
-    use_erf: bool,
-    block_size: int,
-    m_total: int,
-    nonzero: tuple[bool, bool, bool, bool, bool, bool, bool],
-    n_directions: int,
-):
-    """3D twin of `_make_spread_vjp_tangent_kernel_2d`."""
-    nonzero_i, nonzero_j, nonzero_k, nonzero_amp, nonzero_var, nonzero_pix, nonzero_g = (
-        nonzero
-    )
-    nonzero_x = nonzero_i or nonzero_var or nonzero_pix
-    nonzero_y = nonzero_j or nonzero_var or nonzero_pix
-    nonzero_z = nonzero_k or nonzero_var or nonzero_pix
-    n_nonzero, n_voxels = sum(nonzero), nz * ny * nx
-    names = ("i", "j", "k", "amp", "var", "pix", "g")
-
-    def weight_and_grads(z, variance, voxel_size):
-        return _kernel_weight_and_grads(z, variance, voxel_size, use_erf=use_erf)
-
-    def kernel(i_ref, j_ref, k_ref, amp_ref, var_ref, voxel_size_ref, g_ref, *refs):
-        tangent_refs, out_refs = refs[:n_nonzero], refs[n_nonzero:]
-        odi_ref, odj_ref, odk_ref, odamp_ref, odvar_ref, odpix_ref = out_refs
-        i, j, k = i_ref[...], j_ref[...], k_ref[...]
-        amp, variance = amp_ref[...], var_ref[...]
-        voxel_size = voxel_size_ref[0]
-        nonzero_names = [n for n, nz_ in zip(names, nonzero) if nz_]
-        T = read_directions(
-            [r for r, name in zip(tangent_refs, nonzero_names) if name != "g"],
-            nonzero[:6],
-            names[:6],
-            n_directions,
-        )
-        tg_ref = tangent_refs[-1] if nonzero_g else None
-        valid = valid_lane_mask(block_size, m_total)
-
-        i0x = jnp.ceil(i - n_spread / 2.0).astype(jnp.int32)
-        i0y = jnp.ceil(j - n_spread / 2.0).astype(jnp.int32)
-        i0z = jnp.ceil(k - n_spread / 2.0).astype(jnp.int32)
-
-        zero = jnp.zeros((block_size,), dtype=i.dtype)
-
-        def weights(z, coord_name, nonzero_axis):
-            primal = weight_and_grads(z, variance, voxel_size)
-            if not nonzero_axis:
-                return primal, [(None,) * 4] * n_directions
-            tangents = []
-            for t in T:
-                tz = None if t[coord_name] is None else -t[coord_name]
-                tangents.append(
-                    jvp_over_nonzero(
-                        weight_and_grads,
-                        (z, variance, voxel_size),
-                        (tz, t["var"], t["pix"]),
-                    )[1]
-                )
-            return primal, tangents
-
-        def oz_body(oz, carry):
-            idx_z = (i0z + oz) % nz
-            (wz, dwz, vwz, hwz), Tz = weights(
-                (i0z + oz).astype(i.dtype) - k, "k", nonzero_z
-            )
-
-            def oy_body(oy, carry2):
-                idx_y = (i0y + oy) % ny
-                (wy, dwy, vwy, hwy), Ty = weights(
-                    (i0y + oy).astype(i.dtype) - j, "j", nonzero_y
-                )
-
-                def ox_body(ox, acc):
-                    idx_x = (i0x + ox) % nx
-                    (wx, dwx, vwx, hwx), Tx = weights(
-                        (i0x + ox).astype(i.dtype) - i, "i", nonzero_x
-                    )
-                    flat = idx_z * (nx * ny) + idx_y * nx + idx_x
-                    g_val = pltriton.load(g_ref.at[flat], mask=valid, other=0.0)
-
-                    wzy, wzx, wyx = wz * wy, wz * wx, wy * wx
-                    f_amp = wzy * wx
-                    f_i, f_j, f_k = -dwx * wzy, -dwy * wzx, -dwz * wyx
-                    f_var = wzy * vwx + wzx * vwy + wyx * vwz
-                    f_pix = wzy * hwx + wzx * hwy + wyx * hwz
-
-                    new_acc = []
-                    for d in range(n_directions):
-                        (Twx, Tdwx, Tvwx, Thwx) = Tx[d]
-                        (Twy, Tdwy, Tvwy, Thwy) = Ty[d]
-                        (Twz, Tdwz, Tvwz, Thwz) = Tz[d]
-                        Tf_amp = tprod3(wz, wy, wx, Twz, Twy, Twx)
-                        Tf_i = neg(tprod3(dwx, wz, wy, Tdwx, Twz, Twy))
-                        Tf_j = neg(tprod3(dwy, wz, wx, Tdwy, Twz, Twx))
-                        Tf_k = neg(tprod3(dwz, wy, wx, Tdwz, Twy, Twx))
-                        Tf_var = add(
-                            tprod3(wz, wy, vwx, Twz, Twy, Tvwx),
-                            tprod3(wz, wx, vwy, Twz, Twx, Tvwy),
-                            tprod3(wy, wx, vwz, Twy, Twx, Tvwz),
-                        )
-                        Tf_pix = add(
-                            tprod3(wz, wy, hwx, Twz, Twy, Thwx),
-                            tprod3(wz, wx, hwy, Twz, Twx, Thwy),
-                            tprod3(wy, wx, hwz, Twy, Twx, Thwz),
-                        )
-                        tg_val = (
-                            pltriton.load(
-                                tg_ref.at[flat + d * n_voxels], mask=valid, other=0.0
-                            )
-                            if nonzero_g
-                            else None
-                        )
-                        tamp = T[d]["amp"]
-
-                        def tangent(f, Tf):
-                            return add(
-                                mul(tg_val, amp * f),
-                                mul(g_val, add(mul(tamp, f), mul(amp, Tf))),
-                            )
-
-                        odamp, odi, odj, odk, odvar, odpix = acc[6 * d : 6 * d + 6]
-                        new_acc += [
-                            add(odamp, mul(tg_val, f_amp), mul(g_val, Tf_amp)),
-                            add(odi, tangent(f_i, Tf_i)),
-                            add(odj, tangent(f_j, Tf_j)),
-                            add(odk, tangent(f_k, Tf_k)),
-                            add(odvar, tangent(f_var, Tf_var)),
-                            add(odpix, tangent(f_pix, Tf_pix)),
-                        ]
-                    return tuple(new_acc)
-
-                return jax.lax.fori_loop(0, n_spread, ox_body, carry2)
-
-            return jax.lax.fori_loop(0, n_spread, oy_body, carry)
-
-        acc = jax.lax.fori_loop(0, n_spread, oz_body, (zero,) * (6 * n_directions))
-        for d in range(n_directions):
-            odamp, odi, odj, odk, odvar, odpix = acc[6 * d : 6 * d + 6]
-            for ref, value in (
-                (odi_ref, odi),
-                (odj_ref, odj),
-                (odk_ref, odk),
-                (odamp_ref, odamp),
-                (odvar_ref, odvar),
-                (odpix_ref, odpix),
-            ):
-                pltriton.store(ref.at[d], value, mask=valid)
-
-    return kernel
-
-
-def _spread_tangent_3d_impl(
-    primals, nonzero_tangents, nonzero, nz, ny, nx, n_spread, use_erf
-):
-    """3D twin of `_spread_tangent_2d_impl`: `(n_directions, nz, ny, nx)`."""
-    i, j, k, amplitude, variance, voxel_size = primals
-    n_directions = nonzero_tangents[0].shape[0]
-    m_total, dtype = i.shape[0], i.dtype
-    primals_b = (
-        i,
-        j.astype(dtype),
-        k.astype(dtype),
-        amplitude.astype(dtype),
-        jnp.broadcast_to(variance, (m_total,)).astype(dtype),
-        jnp.reshape(voxel_size, (1,)).astype(dtype),
-    )
-    names = ("i", "j", "k", "amp", "var", "pix")
-    tangents_b = tangent_operands(
-        nonzero_tangents,
-        [p for p, nz_ in zip(primals_b, nonzero) if nz_],
-        [n for n, nz_ in zip(names, nonzero) if nz_],
-        dtype,
-    )
-    block_size = choose_block_size(n_spread, ndim=3)
-    grid = (pl.cdiv(m_total, block_size),)
-    kernel = _make_spread_tangent_kernel_3d(
-        nz, ny, nx, n_spread, use_erf, block_size, m_total, nonzero, n_directions
-    )
-    n_voxels = nz * ny * nx
-    per_point = pl.BlockSpec((block_size,), lambda p: (p,))
-    scalar = pl.BlockSpec((1,), lambda p: (0,))
-    tvolume = pl.BlockSpec((n_directions * n_voxels,), lambda p: (0,))
-    tangent_specs = direction_specs(
-        nonzero, names, block_size, n_directions, ("pix",), (), n_voxels
-    )
-    tout = pl.pallas_call(
-        kernel,
-        grid=grid,
-        in_specs=[per_point] * 5 + [scalar] + tangent_specs + [tvolume],
-        out_specs=tvolume,
-        out_shape=jax.ShapeDtypeStruct((n_directions * n_voxels,), dtype),
-        input_output_aliases={6 + len(tangents_b): 0},
-        compiler_params=CompilerParams(),
-    )(*primals_b, *tangents_b, jnp.zeros((n_directions * n_voxels,), dtype=dtype))
-    return tout.reshape(n_directions, nz, ny, nx)
-
-
-@cache
-def _spread_tangent_3d_batchable(nz, ny, nx, n_spread, use_erf, nonzero):
-    def impl(primals, tangents):
-        return _spread_tangent_3d_impl(
-            primals, tangents, nonzero, nz, ny, nx, n_spread, use_erf
-        )
-
-    def single(*args):
-        primals, tangents = args[:6], args[6:]
-        return impl(primals, tuple(t[None] for t in tangents))[0]
-
-    return batchable(single, 6, impl)
-
-
-def pallas_spread_tangent_3d(
-    i, j, k, amplitude, variance, voxel_size, tangents, nz, ny, nx, n_spread, use_erf
-):
-    """3D twin of `pallas_spread_tangent_2d`."""
+def pallas_spread_vjp_tangent_3d(nz, ny, nx, n_spread, use_erf, res, g, tres, tg):
+    """3D twin of `pallas_spread_vjp_tangent_2d`."""
+    tangents = (*tres, tg)
     nonzero = tuple(not is_zero(t) for t in tangents)
-    fn = _spread_tangent_3d_batchable(nz, ny, nx, n_spread, use_erf, nonzero)
-    return fn(
-        i,
-        j,
-        k,
-        amplitude,
-        variance,
-        voxel_size,
-        *(t for t in tangents if not is_zero(t)),
-    )
+    fn = _spread_vjp_tangent_batchable((nz, ny, nx), n_spread, use_erf, nonzero)
+    return fn(*res, g, *(t for t in tangents if not is_zero(t)))
+
+
+def _spread_2d_jvp_rule(ny, nx, n_spread, use_erf, primals, tangents):
+    # Two calls, never one: the primal stays known under `jax.linearize`.
+    out = pallas_spread_2d(*primals, ny, nx, n_spread, use_erf)
+    if all(is_zero(t) for t in tangents):
+        return out, jnp.zeros_like(out)
+    return out, pallas_spread_tangent_2d(*primals, tangents, ny, nx, n_spread, use_erf)
 
 
 def _spread_3d_jvp_rule(nz, ny, nx, n_spread, use_erf, primals, tangents):
@@ -1281,86 +728,13 @@ def _spread_3d_jvp_rule(nz, ny, nx, n_spread, use_erf, primals, tangents):
     )
 
 
-pallas_spread_3d.defjvp(_spread_3d_jvp_rule, symbolic_zeros=True)
-
-
-def _spread_vjp_tangent_3d_impl(
-    res, g, nonzero_tangents, nonzero, nz, ny, nx, n_spread, use_erf
-):
-    """3D twin of `_spread_vjp_tangent_2d_impl`."""
-    i, j, k, amplitude, variance, voxel_size = res
-    n_directions = nonzero_tangents[0].shape[0]
-    m_total, dtype = i.shape[0], i.dtype
-    n_voxels = nz * ny * nx
-    primals_b = (
-        i,
-        j.astype(dtype),
-        k.astype(dtype),
-        amplitude.astype(dtype),
-        jnp.broadcast_to(variance, (m_total,)).astype(dtype),
-        jnp.reshape(voxel_size, (1,)).astype(dtype),
-        g.astype(dtype).reshape(-1),
-    )
-    names = ("i", "j", "k", "amp", "var", "pix", "g")
-    tangents_b = tangent_operands(
-        nonzero_tangents,
-        [p for p, nz_ in zip(primals_b, nonzero) if nz_],
-        [n for n, nz_ in zip(names, nonzero) if nz_],
-        dtype,
-    )
-    block_size = choose_block_size(n_spread, ndim=3)
-    grid = (pl.cdiv(m_total, block_size),)
-    kernel = _make_spread_vjp_tangent_kernel_3d(
-        nz, ny, nx, n_spread, use_erf, block_size, m_total, nonzero, n_directions
-    )
-    per_point = pl.BlockSpec((block_size,), lambda p: (p,))
-    scalar = pl.BlockSpec((1,), lambda p: (0,))
-    volume = pl.BlockSpec((n_voxels,), lambda p: (0,))
-    per_direction = pl.BlockSpec((n_directions, block_size), lambda p: (0, p))
-    tangent_specs = direction_specs(
-        nonzero, names, block_size, n_directions, ("pix",), ("g",), n_voxels
-    )
-    odi, odj, odk, odamplitude, odvariance_pp, odvoxel_size_pp = pl.pallas_call(
-        kernel,
-        grid=grid,
-        in_specs=[per_point] * 5 + [scalar, volume] + tangent_specs,
-        out_specs=[per_direction] * 6,
-        out_shape=[jax.ShapeDtypeStruct((n_directions, m_total), dtype)] * 6,
-        compiler_params=CompilerParams(),
-    )(*primals_b, *tangents_b)
-    return (
-        odi,
-        odj,
-        odk,
-        odamplitude,
-        jnp.sum(odvariance_pp, axis=-1) if jnp.ndim(variance) == 0 else odvariance_pp,
-        jnp.sum(odvoxel_size_pp, axis=-1),
-    )
-
-
-@cache
-def _spread_vjp_tangent_3d_batchable(nz, ny, nx, n_spread, use_erf, nonzero):
-    def impl(primals, tangents):
-        res, g = primals[:6], primals[6]
-        return _spread_vjp_tangent_3d_impl(
-            res, g, tangents, nonzero, nz, ny, nx, n_spread, use_erf
-        )
-
-    def single(*args):
-        primals, tangents = args[:7], args[7:]
-        return jax.tree.map(
-            lambda t: t[0], impl(primals, tuple(t[None] for t in tangents))
-        )
-
-    return batchable(single, 7, impl)
-
-
-def pallas_spread_vjp_tangent_3d(nz, ny, nx, n_spread, use_erf, res, g, tres, tg):
-    """3D twin of `pallas_spread_vjp_tangent_2d`."""
-    tangents = (*tres, tg)
-    nonzero = tuple(not is_zero(t) for t in tangents)
-    fn = _spread_vjp_tangent_3d_batchable(nz, ny, nx, n_spread, use_erf, nonzero)
-    return fn(*res, g, *(t for t in tangents if not is_zero(t)))
+def _spread_vjp_2d_jvp_rule(ny, nx, n_spread, use_erf, primals, tangents):
+    res, g = primals
+    tres, tg = tangents
+    out = pallas_spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
+    if is_zero(tg) and all(is_zero(t) for t in tres):
+        return out, jax.tree.map(jnp.zeros_like, out)
+    return out, pallas_spread_vjp_tangent_2d(ny, nx, n_spread, use_erf, res, g, tres, tg)
 
 
 def _spread_vjp_3d_jvp_rule(nz, ny, nx, n_spread, use_erf, primals, tangents):
@@ -1374,4 +748,7 @@ def _spread_vjp_3d_jvp_rule(nz, ny, nx, n_spread, use_erf, primals, tangents):
     )
 
 
+pallas_spread_2d.defjvp(_spread_2d_jvp_rule, symbolic_zeros=True)
+pallas_spread_3d.defjvp(_spread_3d_jvp_rule, symbolic_zeros=True)
+pallas_spread_vjp_2d.defjvp(_spread_vjp_2d_jvp_rule, symbolic_zeros=True)
 pallas_spread_vjp_3d.defjvp(_spread_vjp_3d_jvp_rule, symbolic_zeros=True)
