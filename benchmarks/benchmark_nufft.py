@@ -7,12 +7,13 @@ error is against `<cache-dir>/pts_*_ref.npy`, if present: the type-1 rfft half g
 CPU finufft in double at eps 1e-12, from a generator outside this script.
 
 ```
-python benchmark_nufft.py --backend pallas --ndim 2 --n 4096 --M 4000000 \
+python benchmark_nufft.py --backend gpu_kernels --ndim 2 --n 4096 --M 4000000 \
     --eps 1e-4 --sigma 1.25 --cache-dir scratch --out results.jsonl
 ```
 
-Backends: `jax` and `pallas` (native, both passes), `pallas_bwd` (native, backward pass
-only), `gmp` and `gmp_bwd` (`GaussianMixtureProjection` point mode, pure JAX or Pallas
+Backends: `jax` and `gpu_kernels` (native, both passes), `gpu_kernels_bwd` (native,
+backward pass
+only), `gmp` and `gmp_bwd` (`GaussianMixtureProjection` point mode, pure JAX or GPU kernel
 backward pass, at `upsample_factor=2` with `tolerance=eps`).
 """
 
@@ -40,8 +41,8 @@ ATOMS_PER_BLOB = 7000
 BLOB_HALF_WIDTH = 20.0
 STEP = 1.5
 ATOM_VARIANCE = 0.5
-PALLAS = {"jax": False, "pallas": True, "pallas_bwd": {"bwd": True}}
-GMP_PALLAS = {"gmp": False, "gmp_bwd": {"bwd": True}}
+GPU_KERNELS = {"jax": False, "gpu_kernels": True, "gpu_kernels_bwd": {"bwd": True}}
+GMP_GPU_KERNELS = {"gmp": False, "gmp_bwd": {"bwd": True}}
 
 
 def make_points(ndim, n, M, order, seed=0):
@@ -140,11 +141,11 @@ def run(args):
         order=args.order,
         device=str(jax.devices()[0]),
     )
-    if args.backend in PALLAS:
+    if args.backend in GPU_KERNELS:
         kernel = make_pswf_kernel(args.eps, args.sigma, ndim, np.float32)
         fine_shape = tuple(fine_grid_size(s, args.sigma, kernel.width) for s in shape)
         row.update(width=kernel.width, fine_shape=list(fine_shape))
-        pallas = PALLAS[args.backend]
+        gpu_kernels = GPU_KERNELS[args.backend]
 
         def transform(pos, c):
             return dispatch_nufft1(
@@ -154,10 +155,10 @@ def run(args):
                 pixel_size=PIXEL_SIZE,
                 eps=args.eps,
                 upsample_factor=args.sigma,
-                enable_gpu_kernels=pallas,
+                enable_gpu_kernels=gpu_kernels,
             )
     else:
-        pallas = GMP_PALLAS[args.backend]
+        gpu_kernels = GMP_GPU_KERNELS[args.backend]
         pos3 = jnp.concatenate([positions, jnp.zeros((M, 3 - ndim))], axis=1)
         volume = cxs.GaussianMixtureVolume(pos3, strengths, jnp.full((M,), ATOM_VARIANCE))
         config = cxs.BasicImageConfig(
@@ -170,7 +171,7 @@ def run(args):
             upsample_factor=2,
             tolerance=args.eps,
             cutoff_sigma=math.sqrt(2 * math.log(10 / args.eps)),
-            enable_gpu_kernels=pallas,
+            enable_gpu_kernels=gpu_kernels,
         )
         row.update(n_spread=[int(v) for v in np.atleast_1d(integrator.n_spread)])
 
@@ -196,7 +197,7 @@ def run(args):
         row["peak_bytes_forward"] = peak_bytes()
         row["value_grad_ms"] = median_ms(lambda: value_and_grad(positions, strengths))
         row["peak_bytes_value_grad"] = peak_bytes()
-        if args.backend in PALLAS:
+        if args.backend in GPU_KERNELS:
             row["hvp_ms"] = median_ms(lambda: hvp(positions, strengths, dpos, dstr))
             row["peak_bytes_hvp"] = peak_bytes()
     except Exception as err:  # noqa: BLE001
@@ -206,7 +207,7 @@ def run(args):
         ref_file = ref_file.with_name(ref_file.name + "_ref.npy")
         if ref_file.exists():
             out = forward(positions, strengths)
-            if args.backend in GMP_PALLAS:
+            if args.backend in GMP_GPU_KERNELS:
                 # Pixel-sampled gaussians of variance `ATOM_VARIANCE`, image pixels
                 freqs = [np.fft.fftfreq(s, PIXEL_SIZE) for s in shape[:-1]]
                 freqs.append(np.fft.rfftfreq(shape[-1], PIXEL_SIZE))
@@ -218,15 +219,19 @@ def run(args):
                 )
             else:
                 row["rel_error"] = rel_error(out, ref_file)
-    if args.backend in PALLAS and "forward_ms" in row:
+    if args.backend in GPU_KERNELS and "forward_ms" in row:
         row.update(split_ms(args, positions, strengths, shape, kernel, fine_shape, keys))
     return row
 
 
 def split_ms(args, positions, strengths, shape, kernel, fine_shape, keys):
     """Forward-pass time of the spread, of the fine `rfftn`, and of the whole."""
-    use_pallas = PALLAS[args.backend]
-    fwd = use_pallas if isinstance(use_pallas, bool) else use_pallas.get("fwd", False)
+    use_gpu_kernels = GPU_KERNELS[args.backend]
+    fwd = (
+        use_gpu_kernels
+        if isinstance(use_gpu_kernels, bool)
+        else use_gpu_kernels.get("fwd", False)
+    )
     c = strengths[None]
 
     def spread_only(pos, c):
@@ -244,7 +249,9 @@ def split_ms(args, positions, strengths, shape, kernel, fine_shape, keys):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--backend", choices=[*PALLAS, *GMP_PALLAS], default="jax")
+    parser.add_argument(
+        "--backend", choices=[*GPU_KERNELS, *GMP_GPU_KERNELS], default="jax"
+    )
     parser.add_argument("--ndim", type=int, choices=[2, 3], default=2)
     parser.add_argument("--n", type=int, default=4096)
     parser.add_argument("--M", type=int, default=4_000_000)

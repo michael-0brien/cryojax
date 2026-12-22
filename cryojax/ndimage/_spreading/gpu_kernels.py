@@ -101,12 +101,6 @@ def _kernel_weight_and_grads(
         scaling = 1.0 / jnp.sqrt(2 * variance)
         left, right = scaling * (r - pixel_size / 2), scaling * (r + pixel_size / 2)
         exp_left, exp_right = jnp.exp(-(left**2)), jnp.exp(-(right**2))
-        # A plain Python float (not `2.0 / jnp.sqrt(jnp.pi)`): that computes
-        # `jnp.sqrt` on a bare constant with no traced array anywhere in the
-        # expression to inherit a concrete dtype from, which Pallas-Triton
-        # silently resolves to float32 regardless of the surrounding
-        # computation's actual (e.g. float64) dtype -- the root cause of a
-        # real ('f64', 'f32') lowering crash in the `use_erf=True` branch.
         two_over_sqrt_pi = 2.0 / math.sqrt(math.pi)
         weight = (_erf(right) - _erf(left)) / (2 * pixel_size)
         diff_term = two_over_sqrt_pi * (exp_right - exp_left)
@@ -127,7 +121,7 @@ def _kernel_weight_and_grads(
 # first, the coordinates are passed `(i, j, k)` = `(x, y, z)`
 # ============================================================================
 #
-# TODO(pallas-output-driven): FINUFFT's own `gpu_method=0` ("auto") default
+# TODO(output-driven): FINUFFT's own `gpu_method=0` ("auto") default
 # picks `subprob` (`gpu_method=2`), not `nupts-driven`, for NUFFT type-1
 # (spread) specifically. A bin-sorted, tile-local-accumulation follow-up
 # ("Milestone B" / output-driven) was tried in this project's history and

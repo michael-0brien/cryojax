@@ -5,16 +5,16 @@ Compares three configurations across a sweep of `M` (atom count) and
 `n_spread`:
 
   - `enable_gpu_kernels=False`      -- pure-JAX forward + pure-JAX backward (default)
-  - `enable_gpu_kernels={"bwd": True}` -- pure-JAX forward + Pallas backward ("mixed")
-  - `enable_gpu_kernels=True`       -- Pallas forward + Pallas backward ("full")
+  - `enable_gpu_kernels={"bwd": True}` -- pure-JAX forward + GPU kernel backward ("mixed")
+  - `enable_gpu_kernels=True`       -- GPU kernel forward + GPU kernel backward ("full")
 
 For each cell, times three things: the forward pass alone, the backward pass
 alone (isolated via `jax.vjp`'s pullback, not bundled with the forward-value
 computation), and the full `value_and_grad` pipeline (what a real loss
 evaluation actually runs). See project history/memory for the full
 cross-hardware investigation this distills; briefly: pure-JAX forward
-usually wins outright (Pallas forward needs an atomic scatter, which
-contends under realistic density), Pallas backward is a real win in both
+usually wins outright (the GPU kernel forward needs an atomic scatter, which
+contends under realistic density), the GPU kernel backward is a real win in both
 memory and speed (a pure gather, no contention), and "mixed" is generally
 the best full-pipeline choice, though the right choice is hardware- and
 scale-dependent -- there is no universal winner, which is exactly why
@@ -24,12 +24,11 @@ single on/off switch.
 Positions are synthetic but density-calibrated (~2 atoms/px, matching real
 PDB structures projected to 2D -- see project memory), not uniform-random
 over the whole grid, which was found earlier in this project to overstate
-Pallas's advantage.
+the GPU kernels' advantage.
 
-Requires a real CUDA GPU (the Pallas/Triton backend); run with
-`~/venvs/cryojax-env/bin/python benchmarks/benchmark_pallas_spread.py` (or
-whatever environment has a CUDA-enabled `jaxlib` installed) -- the repo's
-own `.venv` is CPU-only and cannot run this.
+Requires a real CUDA GPU and `cryojax[triton-kernels]`; run with
+`python benchmarks/benchmark_gpu_kernels_spread.py` from an environment with a
+CUDA-enabled `jaxlib`.
 """
 
 import math
@@ -45,14 +44,14 @@ from cryojax.ndimage import spread_gaussians_2d
 
 
 assert jax.default_backend() == "gpu", (
-    "This benchmark requires a real CUDA GPU (the Pallas/Triton backend); "
+    "This benchmark requires a real CUDA GPU (the GPU kernels); "
     f"the current JAX default backend is {jax.default_backend()!r}."
 )
 
 COMBOS = {
     "pure_jax": False,
     "mixed": {"bwd": True},
-    "full_pallas": True,
+    "full_gpu_kernels": True,
 }
 DENSITY = 2.0  # atoms/px, real-PDB-calibrated (see project memory)
 PIXEL_SIZE = 1.0
@@ -169,7 +168,11 @@ def plot_results(df: pd.DataFrame, out_path: str):
         "bwd": "Backward only",
         "full": "value_and_grad",
     }
-    colors = {"pure_jax": "tab:blue", "mixed": "tab:orange", "full_pallas": "tab:green"}
+    colors = {
+        "pure_jax": "tab:blue",
+        "mixed": "tab:orange",
+        "full_gpu_kernels": "tab:green",
+    }
 
     fig, axes = plt.subplots(
         len(n_spread_values),
@@ -206,8 +209,8 @@ if __name__ == "__main__":
     df = run_sweep(m_values, n_spread_values)
 
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    csv_path = f"benchmarks/benchmark_pallas_spread_{timestamp}.csv"
+    csv_path = f"benchmarks/benchmark_gpu_kernels_spread_{timestamp}.csv"
     df.to_csv(csv_path, index=False)
     print(f"Saved results to {csv_path}")
 
-    plot_results(df, f"benchmarks/benchmark_pallas_spread_{timestamp}.png")
+    plot_results(df, f"benchmarks/benchmark_gpu_kernels_spread_{timestamp}.png")

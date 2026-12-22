@@ -39,8 +39,7 @@ def points_2d():
     # Deliberately larger than the kernel's internal block size, and
     # crossing a block boundary with a ragged trailing block, to exercise
     # the padding-lane masking as well as heavy overlap between points'
-    # kernel footprints (the case `interpret=True` can't simulate for the
-    # scatter kernel; see module docstring).
+    # kernel footprints.
     key = jax.random.PRNGKey(0)
     m = 150
     ny, nx = 48, 40
@@ -210,12 +209,10 @@ def test_resolve_enable_gpu_kernels_invalid_type():
 # ── Backward (gather) ────────────────────────────────────────────────────────
 
 
-@requires_gpu  # jax-triton has no interpret mode
+@requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_gpu_kernels_bwd_2d_matches_pure_jax_interpret(
-    points_2d, use_erf, scalar_variance
-):
+def test_gpu_kernels_bwd_2d_matches_pure_jax(points_2d, use_erf, scalar_variance):
     x, y, amplitude, variance, pixel_size, shape = points_2d
     if scalar_variance:
         variance = variance[0]
@@ -309,11 +306,10 @@ def test_gpu_kernels_2d_grads_match_pure_jax(
     # produced NaN in specific entries of an *earlier, fully-valid* block --
     # not even the ragged block itself -- traced to unmasked output stores
     # letting the ragged block's internal NaN (from zero-padded `variance`)
-    # leak across blocks; (2) the `use_erf=True` branch's
-    # `2.0 / jnp.sqrt(jnp.pi)` constant (no traced array anywhere in that
-    # expression) silently resolved to float32 in Pallas-Triton regardless
-    # of the surrounding computation's actual dtype, crashing under
-    # `jax_enable_x64` (this repo's test `conftest.py` enables it globally).
+    # leak across blocks; (2) a bare `2.0 / jnp.sqrt(jnp.pi)` constant in the
+    # `use_erf=True` branch once resolved to float32 whatever the computation's
+    # dtype, crashing under `jax_enable_x64` (this repo's test `conftest.py`
+    # enables it globally).
     x, y, amplitude, variance, pixel_size, shape = points_2d
     if scalar_variance:
         variance = variance[0]

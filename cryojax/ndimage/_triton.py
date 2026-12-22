@@ -1,7 +1,7 @@
 """Triton source written by Python kernel builders, compiled with `triton.jit` and
 called through `jax_triton`.
 
-A builder runs once per static configuration, as a Pallas kernel was traced: its Python
+A builder runs once per static configuration, at trace time: its Python
 loops unroll, and each arithmetic operation on a `Value` appends one line of Triton.
 `fori_loop` writes a Triton `for` loop whose carries are reassigned names.
 """
@@ -28,7 +28,7 @@ except ImportError:  # the optional `triton-kernels` extra, Linux only
 
 
 _counter = itertools.count()
-# Without FMA contraction, as Pallas-Triton compiled: a direction's tangent is then
+# Without FMA contraction: a direction's tangent is then
 # bitwise the same however many directions share its launch. Explicit, as Triton 3.10
 # changes the default.
 _OPTIONS = {"backend_options": {"enable_fp_fusion": False}}
@@ -212,7 +212,7 @@ class Writer:
         return self.let(f"{source(x)}.to({_TL_DTYPES[np.dtype(dtype).name]})")
 
     def apply(self, fn, args, dtype):
-        """`fn` (elementwise `jnp` math, as a Pallas kernel body would run it) on the
+        """`fn` (elementwise `jnp` math) on the
         `Value`s `args`: traced with JAX at `(block_size,)` arrays of `dtype`, each
         primitive written as Triton. The result has `fn`'s output structure."""
         shape = jax.ShapeDtypeStruct((self.block_size,), np.dtype(dtype))
@@ -248,7 +248,7 @@ class Writer:
         if name == "neg":
             return self.let(f"-{s[0]}")
         if name in ("exp", "sqrt"):
-            # As Pallas-Triton lowered them: libdevice, not Triton's fast approximations
+            # libdevice, not Triton's fast approximations
             return self.let(f"libdevice.{name}({s[0]})")
         if name == "erf":
             return self.let(f"tl.erf({s[0]})")
@@ -270,7 +270,7 @@ class Writer:
         raise NotImplementedError(f"no Triton translation of the primitive {name!r}")
 
     def _integer_pow(self, x, y):
-        """Square and multiply, as Pallas-Triton lowered `integer_pow`."""
+        """`integer_pow` by squaring and multiplying."""
         if y == 0:
             return self.let(f"{source(x)} * 0 + 1")
         reciprocal, y, acc = y < 0, abs(y), None
@@ -315,7 +315,7 @@ class Writer:
 def launch(build, operands, out_shapes, accumulate, grid_size, dtype, name, levels=()):
     """Run the kernel `build(batch)` on `grid_size` programs: `out_shapes` plain outputs,
     or with `accumulate` one zeros buffer it atomically adds into. Under `jax.vmap`, one
-    launch with grid axis 1 over the batch, as Pallas batches a `pallas_call`; `levels`
+    launch with grid axis 1 over the batch; `levels`
     are the enclosing vmaps, outermost first, as `(size, batched per operand)`."""
     sizes = tuple(size for size, _ in levels)
     if grid_size == 0:

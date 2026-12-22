@@ -1,7 +1,7 @@
 """The native NUFFT's GPU kernels against its pure-JAX backend.
 
 The kernels compile with Triton (jax-triton has no interpret mode), so every kernel test
-needs a GPU. Some still run one point per program, as Pallas's interpret mode required.
+needs a GPU.
 """
 
 import itertools
@@ -80,13 +80,6 @@ def _gpu_kernel_eqns(fn, *args):
     return found
 
 
-@pytest.fixture
-def interpret():
-    """jax-triton has no interpret mode: these run compiled."""
-    if jax.default_backend() != "gpu":
-        pytest.skip("Triton kernels require a CUDA GPU")
-
-
 def _fine_problem(fine_shape, num_points, num_grids, seed, batch=()):
     """Fine-grid coordinates over twice the box, so that points wrap, with strengths and
     grids."""
@@ -103,11 +96,11 @@ def _kernel(fine_shape):
 
 
 #
-# Kernels, interpret mode
+# Kernels
 #
+@requires_gpu
 @pytest.mark.parametrize("fine_shape", FINE_SHAPES)
-def test_spread_matches_pure_jax_interpret(interpret, monkeypatch, fine_shape):
-    monkeypatch.setattr(_internal, "CRYOJAX_GPU_BLOCK_SIZE", 1)
+def test_spread_matches_pure_jax(fine_shape):
     kernel = _kernel(fine_shape)
     u, c, _ = _fine_problem(fine_shape, 40, 2, seed=0)
     actual = gpu_kernels.spread(u, c, fine_shape, gpu_kernels.make_kernel_key(kernel))
@@ -116,11 +109,12 @@ def test_spread_matches_pure_jax_interpret(interpret, monkeypatch, fine_shape):
     assert _relative_error(actual, expected) <= 1e-12
 
 
+@requires_gpu
 @pytest.mark.parametrize(
     "values, positions", [(True, False), (True, True), (False, True)]
 )
 @pytest.mark.parametrize("fine_shape", FINE_SHAPES)
-def test_interp_matches_pure_jax_interpret(interpret, fine_shape, values, positions):
+def test_interp_matches_pure_jax(fine_shape, values, positions):
     kernel = _kernel(fine_shape)
     # Not a multiple of the block size: the last program has masked lanes
     u, weights, g = _fine_problem(fine_shape, 150, 2, seed=1)
@@ -144,7 +138,8 @@ def test_interp_matches_pure_jax_interpret(interpret, fine_shape, values, positi
         assert actual_u_bar is None
 
 
-def test_spread_vjp_gather_matches_pure_jax_interpret(interpret):
+@requires_gpu
+def test_spread_vjp_gather_matches_pure_jax():
     fine_shape = FINE_SHAPES[0]
     kernel = _kernel(fine_shape)
     u, c, g_bar = _fine_problem(fine_shape, 150, 3, seed=2)
@@ -179,7 +174,8 @@ def test_vmap_over_strengths_is_one_launch(fine_shape):
     ]
 
 
-def test_vmap_over_grids_matches_unbatched_interpret(interpret, monkeypatch):
+@requires_gpu
+def test_vmap_over_grids_matches_unbatched():
     """The batched kernel reduces the position gradient within each batch member."""
     fine_shape = FINE_SHAPES[0]
     kernel = _kernel(fine_shape)
@@ -204,7 +200,6 @@ def test_vmap_over_grids_matches_unbatched_interpret(interpret, monkeypatch):
             assert _relative_error(values[b], expected_values) <= 1e-12
             assert _relative_error(u_bar[b], expected_u_bar) <= 1e-12
 
-    monkeypatch.setattr(_internal, "CRYOJAX_GPU_BLOCK_SIZE", 1)
     u, batched_c, _ = _fine_problem(fine_shape, 30, 2, seed=6, batch=(3,))
     grids = jax.vmap(lambda c: gpu_kernels.spread(u[0], c, fine_shape, key))(batched_c)
     for b in range(3):
@@ -233,7 +228,7 @@ def test_empty_points_under_vmap():
 
 
 #
-# Forward mode, interpret mode
+# Forward mode
 #
 def _directions(primals, n_directions, seed):
     rng = np.random.default_rng(seed)
@@ -265,12 +260,10 @@ def _assert_trees_close(actual, expected, tolerance):
             assert not np.any(np.asarray(a))
 
 
+@requires_gpu
 @pytest.mark.parametrize("moving", [(True, True), (True, False), (False, True)])
 @pytest.mark.parametrize("fine_shape", FINE_SHAPES)
-def test_spread_jvp_matches_pure_jax_interpret(
-    interpret, monkeypatch, fine_shape, moving
-):
-    monkeypatch.setattr(_internal, "CRYOJAX_GPU_BLOCK_SIZE", 1)
+def test_spread_jvp_matches_pure_jax(fine_shape, moving):
     kernel = _kernel(fine_shape)
     key = gpu_kernels.make_kernel_key(kernel)
     u, c, _ = _fine_problem(fine_shape, 30, 2, seed=12)
@@ -295,11 +288,10 @@ INTERP_JVP_CASES = [
 ]
 
 
+@requires_gpu
 @pytest.mark.parametrize("values, positions, moving", INTERP_JVP_CASES)
 @pytest.mark.parametrize("fine_shape", FINE_SHAPES)
-def test_interp_jvp_matches_pure_jax_interpret(
-    interpret, fine_shape, values, positions, moving
-):
+def test_interp_jvp_matches_pure_jax(fine_shape, values, positions, moving):
     kernel = _kernel(fine_shape)
     key = gpu_kernels.make_kernel_key(kernel)
     # Not a multiple of the block size: the last program has masked lanes
@@ -353,11 +345,11 @@ def test_tangent_kernels_specialized_on_symbolic_zeros():
     assert tangent_inputs(interp_fn, (u, g, c), (False, False, True)) == ndim + 2
 
 
-def test_jvp_and_vmap_over_strengths_compose_interpret(interpret, monkeypatch):
+@requires_gpu
+def test_jvp_and_vmap_over_strengths_compose():
     """With the positions shared, a `jax.vmap` over strengths and grids still folds the
     primal into one launch inside `jax.jvp`, and a `jax.jvp` inside `jax.vmap` matches
     pure JAX."""
-    monkeypatch.setattr(_internal, "CRYOJAX_GPU_BLOCK_SIZE", 1)
     fine_shape = FINE_SHAPES[0]
     kernel = _kernel(fine_shape)
     key = gpu_kernels.make_kernel_key(kernel)
