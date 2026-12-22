@@ -417,7 +417,7 @@ def _analytic_anisotropic_projection(config, center, is_pixel_averaged=False):
 @pytest.mark.parametrize("translate_mode", ["fft", "atom"])
 def test_anisotropic_projection_is_the_analytic_projection(translate_mode):
     """A specimen-frame offset `t` means the same in both translation modes."""
-    config = cxs.AnisotropicImageConfig(_SHAPE, _PIXEL_SIZE, anisotropy_xy=_ANISOTROPY_XY)
+    config = cxs.BasicImageConfig(_SHAPE, _PIXEL_SIZE, anisotropy_xy=_ANISOTROPY_XY)
     position, offset = np.array([3.5, -2.2, 0.0]), np.array([4.0, 1.5])
     model = cxs.ProjectionImageModel(
         _gaussian_volume(position),
@@ -444,7 +444,7 @@ def test_anisotropic_projection_is_the_analytic_projection(translate_mode):
 def test_anisotropic_linear_image_applies_the_ctf_at_the_distorted_frequencies(
     integrator, is_voxel_volume, rtol
 ):
-    config = cxs.AnisotropicImageConfig(_SHAPE, _PIXEL_SIZE, anisotropy_xy=_ANISOTROPY_XY)
+    config = cxs.BasicImageConfig(_SHAPE, _PIXEL_SIZE, anisotropy_xy=_ANISOTROPY_XY)
     position, offset = np.array([3.5, -2.2, 0.0]), np.array([4.0, 1.5])
     volume = _gaussian_volume(position)
     if is_voxel_volume:
@@ -486,7 +486,7 @@ def _ewald_test_volume():
 
 
 def test_anisotropic_ewald_sphere_matches_fourier_slice_at_high_voltage():
-    config = cxs.AnisotropicImageConfig(
+    config = cxs.BasicImageConfig(
         (32, 32), 1.0, voltage_in_kilovolts=1e6, anisotropy_xy=_ANISOTROPY_XY
     )
 
@@ -524,7 +524,7 @@ def test_projection_image_model_refuses_ewald_sphere_integrators():
 
 
 def test_anisotropic_rytov_matches_weak_phase():
-    config = cxs.AnisotropicImageConfig(_SHAPE, _PIXEL_SIZE, anisotropy_xy=_ANISOTROPY_XY)
+    config = cxs.BasicImageConfig(_SHAPE, _PIXEL_SIZE, anisotropy_xy=_ANISOTROPY_XY)
     ctf = cxs.AstigmaticCTF(defocus_in_angstroms=2500.0)
     volume, pose = _gaussian_volume(np.array([3.5, -2.2, 0.0])), cxs.EulerAnglePose()
     integrator = cxs.GaussianMixtureProjection(sampling_mode="point")

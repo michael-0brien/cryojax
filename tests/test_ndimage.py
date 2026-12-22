@@ -7,6 +7,10 @@ import jax.random as jr
 import numpy as np
 import pytest
 from cryojax.ndimage import make_frequency_grid, make_radial_frequency_grid
+from cryojax.ndimage._fourier_statistics import (
+    _make_radial_frequency_bins,
+    _radial_digitize_evenly,
+)
 from cryojax.ndimage._spreading import spread_gaussians_2d, spread_gaussians_3d
 from jax.test_util import check_grads
 
@@ -332,10 +336,24 @@ def test_frc_fsc_jit(shape):
         )
 
 
+@pytest.mark.parametrize("shape", [(96, 64), (101, 256), (49, 49, 49), (64, 96, 128)])
+@pytest.mark.parametrize("minimum_frequency", [0.0, 0.05])
+def test_fsc_bins_match_digitize(shape, minimum_frequency):
+    # Rectangular grids put modes on bin edges, where arithmetic alone breaks ties.
+    grid = make_radial_frequency_grid(shape)
+    bins = _make_radial_frequency_bins(grid.shape, minimum_frequency, math.sqrt(2) / 2)
+    np.testing.assert_array_equal(
+        _radial_digitize_evenly(grid, bins, 1.0 / max(*grid.shape)),
+        jnp.digitize(grid, bins, right=True),
+    )
+
+
 @pytest.mark.parametrize("shape", [(12, 12), (12, 11), (8, 8, 8), (8, 9, 10)])
-def test_frc_fsc_matches_full_grid_definition(shape):
+@pytest.mark.parametrize("maximum_frequency", [math.sqrt(2) / 2, 0.25])
+def test_frc_fsc_matches_full_grid_definition(shape, maximum_frequency):
     # Per shell, sum Re(F1 F2*) / sqrt(sum |F1|^2 sum |F2|^2), as in RELION -- not
-    # the shell mean of each mode's own normalized correlation
+    # the shell mean of each mode's own normalized correlation. At 0.25 most modes lie
+    # past the last bin and must be dropped from every sum.
     if len(shape) == 2:
         correlation_fn = im.compute_fourier_ring_correlation
     else:
@@ -346,6 +364,7 @@ def test_frc_fsc_matches_full_grid_definition(shape):
         jnp.fft.rfftn(x1),
         jnp.fft.rfftn(x2),
         make_radial_frequency_grid(shape),
+        maximum_frequency=maximum_frequency,
         real_shape=shape,
     )
     f1, f2 = np.fft.fftn(x1), np.fft.fftn(x2)
@@ -1213,10 +1232,10 @@ def test_dispatch_nufft1_rejects_dimension_mismatch(positions_shape, shape):
 
 @pytest.mark.parametrize(
     "kwargs, expected_upsampfac",
-    [({}, 1.25), ({"upsampfac": 2.0}, 2.0), ({"options": {"upsampfac": 3.0}}, 3.0)],
+    [({}, 1.25), ({"options": {"upsampfac": 3.0}}, 3.0)],
 )
 def test_dispatch_nufft1_upsampfac(monkeypatch, kwargs, expected_upsampfac):
-    """The default is 1.25, and backend `options` take precedence."""
+    """nufftax's default is 1.25, and backend `options` take precedence."""
     from cryojax.ndimage import _nufft
 
     recorded = {}
@@ -1232,7 +1251,12 @@ def test_dispatch_nufft1_upsampfac(monkeypatch, kwargs, expected_upsampfac):
     assert recorded["upsampfac"] == expected_upsampfac
 
 
-def test_dispatch_nufft1_with_upsampfac_2_reaches_eps_for_broadband_signals():
+def test_dispatch_nufft1_with_upsampfac_2_reaches_eps_for_broadband_signals(
+    monkeypatch,
+):
+    from cryojax.ndimage import _nufft
+
+    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "nufftax")
     shape = (32, 32)
     image = np.random.default_rng(0).normal(size=shape)
     fourier_image = im.dispatch_nufft1(
@@ -1240,7 +1264,7 @@ def test_dispatch_nufft1_with_upsampfac_2_reaches_eps_for_broadband_signals():
         jnp.asarray(image.ravel(), dtype=complex),
         shape,
         eps=1e-10,
-        upsampfac=2.0,
+        options={"upsampfac": 2.0},
     )
     expected = np.fft.fftn(image)
     np.testing.assert_allclose(

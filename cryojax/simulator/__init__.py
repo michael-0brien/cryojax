@@ -13,7 +13,6 @@ from ._detector import (
 )
 from ._image_config import (
     AbstractImageConfig as AbstractImageConfig,
-    AnisotropicImageConfig as AnisotropicImageConfig,
     BasicImageConfig as BasicImageConfig,
     DoseImageConfig as DoseImageConfig,
 )
@@ -53,6 +52,7 @@ from ._transfer_theory import (
     AstigmaticCTF as AstigmaticCTF,
     ContrastTransferTheory as ContrastTransferTheory,
     WaveTransferTheory as WaveTransferTheory,
+    ZernikeCTF as ZernikeCTF,
 )
 from ._volume import (
     AbstractAtomVolume as AbstractAtomVolume,

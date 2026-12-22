@@ -57,6 +57,15 @@ This documentation describes the elements of transfer theory in `cryojax`. More 
                 - compute_aberration_phase_shifts
                 - __call__
 
+---
+
+::: cryojax.simulator.ZernikeCTF
+        options:
+            members:
+                - __init__
+                - compute_aberration_phase_shifts
+                - __call__
+
 ## Transfer Theories
 
 ??? abstract "`cryojax.simulator.AbstractTransferTheory`"

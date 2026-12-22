@@ -155,7 +155,7 @@ class FourierSliceExtraction(
     strict=True,
 ):
     """Integrate points to the exit plane using the Fourier
-    projection-slice theorem. With an `AnisotropicImageConfig`, it samples the slice at
+    projection-slice theorem. With an anisotropic magnification, it samples the slice at
     `Dᵀk`.
 
     The interpolation method is read from `FourierVoxelGridVolume.interp`.

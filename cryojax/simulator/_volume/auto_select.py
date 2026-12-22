@@ -6,6 +6,7 @@ from jaxtyping import Array, Float
 
 from ...jax_util import FloatLike
 from .._image_config import AbstractImageConfig
+from .._internal import check_anisotropy_supported
 from .base_volume import (
     AbstractVolumeIntegrator,
     AbstractVolumeRenderFn,
@@ -27,7 +28,6 @@ from .gaussian_mixture import (
     GaussianMixtureRenderFn,
     GaussianMixtureVolume,
 )
-from .internal import check_anisotropy_supported
 
 
 class AutoVolumeProjection(
