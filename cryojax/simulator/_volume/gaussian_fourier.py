@@ -21,6 +21,7 @@ from ...ndimage import (
     resize_with_crop_or_pad,
 )
 from .._image_config import AbstractImageConfig
+from .._internal import check_anisotropy_supported
 from .._pose import AbstractPose
 from .base_volume import (
     AbstractAtomVolume,
@@ -29,7 +30,7 @@ from .base_volume import (
     ProjectionArray,
     VoxelArray,
 )
-from .internal import check_anisotropy_supported, eval_separable_impl, make_frequencies_1d
+from .internal import eval_separable_impl, make_frequencies_1d
 
 
 T = TypeVar("T")

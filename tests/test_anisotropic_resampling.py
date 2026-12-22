@@ -53,7 +53,7 @@ def test_resampling_matches_a_direct_anisotropic_gaussian_render(shape, anisotro
     `D r` and covariance `σ² D Dᵀ`, per frequency shell. The bounds are those of cubic
     interpolation with its response divided out, for `σ = 1` pixel; the last shell
     before Nyquist is dominated by aliasing of the point samples themselves."""
-    config = cxs.AnisotropicImageConfig(shape, 1.0, anisotropy_xy=anisotropy_xy)
+    config = cxs.BasicImageConfig(shape, 1.0, anisotropy_xy=anisotropy_xy)
     D = np.asarray(config.anisotropy_matrix)
     rng = np.random.default_rng(0)
     centers, sigma = rng.uniform(-20, 20, (40, 2)), 1.0
@@ -76,7 +76,7 @@ def test_resampling_matches_a_direct_anisotropic_gaussian_render(shape, anisotro
     [((32, 32), None), ((31, 28), None), ((64, 56), (32, 28)), ((63, 57), (21, 19))],
 )
 def test_resampling_with_zero_anisotropy_is_the_fft(shape, cropped_shape):
-    config = cxs.AnisotropicImageConfig(shape, 1.3, anisotropy_xy=(0.0, 0.0))
+    config = cxs.BasicImageConfig(shape, 1.3, anisotropy_xy=(0.0, 0.0))
     image = jnp.asarray(np.random.default_rng(0).normal(size=shape))
     expected = (
         jnp.fft.rfftn(image)
@@ -226,7 +226,7 @@ def test_integrators_apply_the_anisotropic_magnification(
     field) to `outcome` of its peak, with its real-space output the `irfftn` of its
     fourier-space output, or raises for the integrator named by `outcome`, through an
     image model or when `integrate`, which does not translate, is called directly."""
-    config = cxs.AnisotropicImageConfig((64, 64), 1.0, anisotropy_xy=anisotropy_xy)
+    config = cxs.BasicImageConfig((64, 64), 1.0, anisotropy_xy=anisotropy_xy)
     volume_representation = volumes[volume].rotate_to_pose(_POSE)
     if is_direct:
         simulate = lambda: integrator.integrate(
@@ -289,7 +289,7 @@ def test_point_sampling_resamples_odd_grids_about_their_center(
 ):
     """With `sampling_mode = 'point'`, the finer grid is resampled about its center
     pixel, which the crop keeps on the image's, here at odd sizes."""
-    config = cxs.AnisotropicImageConfig((63, 57), 1.0, anisotropy_xy=anisotropy_xy)
+    config = cxs.BasicImageConfig((63, 57), 1.0, anisotropy_xy=anisotropy_xy)
     image = integrator.integrate(
         volumes["gaussians"].rotate_to_pose(_POSE), config, outputs_real_space=True
     )
@@ -325,7 +325,7 @@ def test_zero_anisotropy_reproduces_the_isotropic_simulation(
     volume = None if volume is None else volumes[volume]
     simulate = lambda config: _models(config, volume, integrator)[name].simulate()
     isotropic = simulate(cxs.BasicImageConfig(shape, 1.1))
-    anisotropic = simulate(cxs.AnisotropicImageConfig(shape, 1.1))
+    anisotropic = simulate(cxs.BasicImageConfig(shape, 1.1, anisotropy_xy=(0.0, 0.0)))
     np.testing.assert_allclose(
         anisotropic, isotropic, atol=1e-10 * np.abs(isotropic).max()
     )
@@ -336,7 +336,7 @@ def test_ewald_sphere_is_sampled_at_the_distorted_frequencies(volumes, anisotrop
     """The sphere `q - λ|q|²/2 ẑ` and its mirror at `q = Dᵀk`, times `|det D|`, here
     curved before the pose rotates it, at a voltage where the curvature matters."""
     volume = volumes["voxels"]
-    config = cxs.AnisotropicImageConfig(
+    config = cxs.BasicImageConfig(
         (128, 128), 1.0, voltage_in_kilovolts=60.0, anisotropy_xy=anisotropy_xy
     )
     D = config.anisotropy_matrix
@@ -367,7 +367,7 @@ def test_anisotropic_ewald_sphere_at_high_voltage_is_the_fourier_slice(
     """The field's real part is `FourierSliceExtraction`'s projection and its imaginary
     part vanishes, up to second and first order in the wavelength (the imaginary part
     is 1.4e-3 of the peak at 300 kV)."""
-    config = cxs.AnisotropicImageConfig(
+    config = cxs.BasicImageConfig(
         (64, 64), 1.0, voltage_in_kilovolts=1e6, anisotropy_xy=anisotropy_xy
     )
     volume = volumes["voxels"].rotate_to_pose(_POSE)
@@ -395,15 +395,31 @@ class _NoAnisotropyIntegrator(cxs.AbstractVolumeIntegrator, strict=True):
 @pytest.mark.parametrize(
     "name", ["projection", "weak phase", "weak phase theory", "rytov"]
 )
-def test_an_integrator_without_anisotropy_raises_through_the_image_models(name):
+@pytest.mark.parametrize("config_cls", [cxs.BasicImageConfig, cxs.DoseImageConfig])
+def test_an_integrator_without_anisotropy_raises_through_the_image_models(
+    name, config_cls
+):
     shape, integrator = (32, 32), _NoAnisotropyIntegrator()
-    _models(cxs.BasicImageConfig(shape, 1.0), integrator=integrator)[name].simulate()
-    config = cxs.AnisotropicImageConfig(shape, 1.0, anisotropy_xy=_ANISOTROPY_XY)
+    for isotropic in (cxs.BasicImageConfig(shape, 1.0), cxs.DoseImageConfig(shape, 1.0)):
+        _models(isotropic, integrator=integrator)[name].simulate()
+    config = config_cls(shape, 1.0, anisotropy_xy=_ANISOTROPY_XY)
     model = _models(config, integrator=integrator)[name]
     with pytest.raises(
         NotImplementedError, match="`_NoAnisotropyIntegrator` does not support"
     ):
         model.simulate()
+
+
+@pytest.mark.parametrize(
+    "name", ["projection", "weak phase", "weak phase theory", "rytov"]
+)
+def test_dose_config_with_anisotropy_gives_the_basic_config_image(name):
+    shape = (32, 32)
+    basic = cxs.BasicImageConfig(shape, 1.0, anisotropy_xy=_ANISOTROPY_XY)
+    dose = cxs.DoseImageConfig(shape, 1.0, anisotropy_xy=_ANISOTROPY_XY)
+    np.testing.assert_array_equal(
+        _models(dose)[name].simulate(), _models(basic)[name].simulate()
+    )
 
 
 def test_an_integrator_must_declare_whether_it_supports_anisotropy():
@@ -420,7 +436,7 @@ def test_an_integrator_must_declare_whether_it_supports_anisotropy():
 
 
 def test_multislice_raises():
-    config = cxs.AnisotropicImageConfig((8, 8), 1.0, anisotropy_xy=_ANISOTROPY_XY)
+    config = cxs.BasicImageConfig((8, 8), 1.0, anisotropy_xy=_ANISOTROPY_XY)
     model = cxs.IntensityImageModel(
         cxs.RealVoxelGridVolume.from_real_voxel_grid(np.zeros((8, 8, 8))),
         cxs.EulerAnglePose(),
@@ -436,7 +452,7 @@ def test_multislice_raises():
 
 
 def test_rytov_in_vacuum_is_the_plane_wave():
-    config = cxs.AnisotropicImageConfig((32, 32), 1.0, anisotropy_xy=(0.05, -0.03))
+    config = cxs.BasicImageConfig((32, 32), 1.0, anisotropy_xy=(0.05, -0.03))
     model = cxs.IntensityImageModel(
         _gaussian_volume(amplitude=0.0),
         cxs.EulerAnglePose(),
@@ -453,7 +469,7 @@ def _loss(
     volume=None,
     integrator=cxs.GaussianMixtureProjection(sampling_mode="point"),
 ):
-    config = cxs.AnisotropicImageConfig((32, 32), 1.0, anisotropy_xy=anisotropy_xy)
+    config = cxs.BasicImageConfig((32, 32), 1.0, anisotropy_xy=anisotropy_xy)
     image = _models(config, volume, integrator)["weak phase"].simulate()
     weights = jnp.asarray(np.random.default_rng(0).normal(size=(32, 32)))
     return jnp.sum(weights * image)
@@ -538,7 +554,7 @@ def test_resampling_adds_no_ffts_to_a_real_space_projection(
     )
     isotropic = _models(cxs.BasicImageConfig(shape, 1.0), integrator=integrator)[name]
     anisotropic = _models(
-        cxs.AnisotropicImageConfig(shape, 1.0, anisotropy_xy=(0.02, 0.01)),
+        cxs.BasicImageConfig(shape, 1.0, anisotropy_xy=(0.02, 0.01)),
         integrator=integrator,
     )[name]
     assert (

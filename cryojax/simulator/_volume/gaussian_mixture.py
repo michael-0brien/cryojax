@@ -318,9 +318,7 @@ class GaussianMixtureProjection(
             Gaussians are spread on a grid this many times finer, then Fourier
             cropped to the image grid. Under an anisotropic magnification, the
             projection is resampled on the finer grid, before the crop, where cubic
-            interpolation is more accurate (see
-            [`cryojax.simulator.AnisotropicImageConfig`][]). Ignored if
-            `sampling_mode = 'average'`.
+            interpolation is more accurate. Ignored if `sampling_mode = 'average'`.
         - `blur_variance`:
             The variance, in angstroms squared, of a gaussian blur added to every
             gaussian before spreading and divided out after the crop. Ignored if

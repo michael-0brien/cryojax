@@ -3,8 +3,6 @@
 from jaxtyping import Array, Float
 
 from ...ndimage import FourierGaussian, FourierSinc, make_1d_frequency_grid
-from .._image_config import AbstractImageConfig
-from .base_volume import AbstractVolumeIntegrator
 
 
 def make_frequencies_1d(
@@ -45,16 +43,4 @@ def eval_separable_impl(
             kernel_fn(q_x)[None, None, :]
             * kernel_fn(q_y)[None, :, None]
             * kernel_fn(q_z)[:, None, None]
-        )
-
-
-def check_anisotropy_supported(
-    volume_integrator: AbstractVolumeIntegrator, image_config: AbstractImageConfig
-) -> None:
-    if image_config.is_anisotropic and not volume_integrator.supports_anisotropy:
-        raise NotImplementedError(
-            f"`{type(volume_integrator).__name__}` does not support "
-            "`AnisotropicImageConfig`. Use a volume integrator that supports it, "
-            "e.g. `GaussianMixtureProjection` or `FourierSliceExtraction`, or a "
-            "`BasicImageConfig`."
         )
