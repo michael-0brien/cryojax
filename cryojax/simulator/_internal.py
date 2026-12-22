@@ -27,8 +27,8 @@ def check_anisotropy_supported(
 ) -> None:
     if image_config.is_anisotropic and not volume_integrator.supports_anisotropy:
         raise NotImplementedError(
-            f"`{type(volume_integrator).__name__}` does not support "
-            "`AnisotropicImageConfig`. Use a volume integrator that supports it, "
-            "e.g. `GaussianMixtureProjection` or `FourierSliceExtraction`, or a "
-            "`BasicImageConfig`."
+            f"`{type(volume_integrator).__name__}` does not support an anisotropic "
+            "magnification. Use a volume integrator that supports it, e.g. "
+            "`GaussianMixtureProjection` or `FourierSliceExtraction`, or an image "
+            "configuration without anisotropy."
         )

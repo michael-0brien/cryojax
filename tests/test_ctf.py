@@ -397,7 +397,7 @@ def test_ewald_sphere_with_odd_aberrations_raises():
 @pytest.mark.parametrize("offset_z", [None, 300.0])
 def test_ctf_of_an_image_config_is_the_phase_on_its_grid(padding, full, offset_z):
     ctf = _aberrated_ctf(coma=_COMA, trefoil=_TREFOIL)
-    config = cxs.AnisotropicImageConfig(
+    config = cxs.BasicImageConfig(
         (14, 16), 1.1, anisotropy_xy=(0.01, -0.02), padded_shape=(18, 20)
     )
     q = config.get_frequency_grid(padding=padding, full=full)
@@ -437,7 +437,7 @@ def test_anisotropy_angle_is_the_astigmatism_angle(angle, nominal_pixel_size):
     if nominal_pixel_size is None:
         apparent_config, scale = cxs.BasicImageConfig(shape, pixel_size), 1.0
     else:
-        apparent_config = cxs.AnisotropicImageConfig(
+        apparent_config = cxs.BasicImageConfig(
             shape,
             pixel_size,
             anisotropy_xy=anisotropy_xy,
@@ -452,7 +452,7 @@ def test_anisotropy_angle_is_the_astigmatism_angle(angle, nominal_pixel_size):
         spherical_aberration_in_mm=0.0,
     )
     np.testing.assert_allclose(
-        ctf(cxs.AnisotropicImageConfig(shape, pixel_size, anisotropy_xy=anisotropy_xy)),
+        ctf(cxs.BasicImageConfig(shape, pixel_size, anisotropy_xy=anisotropy_xy)),
         apparent_ctf(apparent_config),
         atol=1e-10,
     )
@@ -472,10 +472,8 @@ def _apparent_parameters(defocus, astigmatism_xy, pixel_size, nominal_pixel_size
 def _configs(pixel_size=1.1, nominal=1.06, anisotropy_xy=(0.02, -0.015)):
     kwargs = dict(anisotropy_xy=anisotropy_xy, padded_shape=(18, 20))
     return (
-        cxs.AnisotropicImageConfig((14, 16), pixel_size, **kwargs),
-        cxs.AnisotropicImageConfig(
-            (14, 16), pixel_size, nominal_pixel_size=nominal, **kwargs
-        ),
+        cxs.BasicImageConfig((14, 16), pixel_size, **kwargs),
+        cxs.BasicImageConfig((14, 16), pixel_size, nominal_pixel_size=nominal, **kwargs),
     )
 
 
@@ -523,7 +521,7 @@ def test_apparent_ctf_on_the_nominal_grid_is_the_physical_ctf(path, offset_z):
 
 def test_quadratic_terms_do_not_see_the_pixel_size_or_anisotropy():
     def loss(pixel_size, anisotropy_xy):
-        config = cxs.AnisotropicImageConfig(
+        config = cxs.BasicImageConfig(
             (14, 16), pixel_size, anisotropy_xy=anisotropy_xy, nominal_pixel_size=1.06
         )
         return jnp.sum(cxs.AberratedCTF(1.2, (0.03, -0.01), 0.0)(config) ** 2)
@@ -578,7 +576,7 @@ def test_astigmatic_ctf_of_an_image_config_is_the_phase_on_its_grid(
     padding, full, offset_z
 ):
     ctf = _astigmatic_ctf()
-    config = cxs.AnisotropicImageConfig(
+    config = cxs.BasicImageConfig(
         (14, 16), 1.1, anisotropy_xy=(0.01, -0.02), padded_shape=(18, 20)
     )
     defocus = jnp.asarray(ctf.defocus_in_angstroms)

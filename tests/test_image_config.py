@@ -170,9 +170,7 @@ def _anisotropy_xy(magnitude, angle_in_degrees):
 
 
 def _anisotropic_config(anisotropy_xy, pixel_size=1.3, shape=(12, 10)):
-    return cxs.AnisotropicImageConfig(
-        shape, pixel_size=pixel_size, anisotropy_xy=anisotropy_xy
-    )
+    return cxs.BasicImageConfig(shape, pixel_size=pixel_size, anisotropy_xy=anisotropy_xy)
 
 
 @pytest.mark.parametrize("cls_name", ["BasicImageConfig", "DoseImageConfig"])
@@ -245,7 +243,7 @@ def test_anisotropic_grid_norm_gradients_are_finite(anisotropy_xy):
     """Gradients of `|grid|` stay finite at the origin, including at zero anisotropy."""
 
     def norm_sum(params):
-        config = cxs.AnisotropicImageConfig(
+        config = cxs.BasicImageConfig(
             (12, 10), pixel_size=params[0], anisotropy_xy=params[1:]
         )
         return jnp.sum(jnp.linalg.norm(config.get_frequency_grid(), axis=-1)) + jnp.sum(
@@ -262,15 +260,57 @@ def test_anisotropic_config_rejects_non_2_vectors(anisotropy_xy):
         _anisotropic_config(anisotropy_xy)
 
 
-@pytest.mark.parametrize(
-    "cls_name", ["BasicImageConfig", "DoseImageConfig", "AnisotropicImageConfig"]
-)
-@pytest.mark.parametrize("full", [False, True])
-def test_nominal_grid_is_the_unitless_grid_over_the_nominal_pixel_size(cls_name, full):
-    kwargs = (
-        dict(anisotropy_xy=(0.01, -0.02)) if cls_name == "AnisotropicImageConfig" else {}
+def test_dose_config_with_anisotropy_is_the_basic_config():
+    shape, pixel_size, anisotropy_xy = (12, 10), 1.3, _anisotropy_xy(0.05, 30.0)
+    dose = cxs.DoseImageConfig(shape, pixel_size, anisotropy_xy=anisotropy_xy)
+    basic = _anisotropic_config(anisotropy_xy, pixel_size, shape)
+    assert dose.is_anisotropic
+    np.testing.assert_array_equal(dose.anisotropy_matrix, basic.anisotropy_matrix)
+    for kwargs in [{}, dict(full=True), dict(anisotropy=False)]:
+        np.testing.assert_array_equal(
+            dose.get_frequency_grid(**kwargs), basic.get_frequency_grid(**kwargs)
+        )
+    np.testing.assert_array_equal(dose.get_coordinate_grid(), basic.get_coordinate_grid())
+
+
+@pytest.mark.parametrize("cls_name", ["BasicImageConfig", "DoseImageConfig"])
+@pytest.mark.parametrize("anisotropy_xy", [None, (0.0, 0.0), (0.01, -0.02)])
+def test_anisotropy_flag_is_static(cls_name, anisotropy_xy):
+    """`is_anisotropic` decides branches at trace time; only `None` is
+    isotropic."""
+    config = getattr(cxs, cls_name)((8, 8), 1.0, anisotropy_xy=anisotropy_xy)
+    assert config.is_anisotropic is (anisotropy_xy is not None)
+    matrix = jax.jit(
+        lambda c: c.anisotropy_matrix if c.is_anisotropic else jnp.zeros((2, 2))
+    )(config)
+    expected = config.anisotropy_matrix if config.is_anisotropic else np.zeros((2, 2))
+    np.testing.assert_array_equal(matrix, expected)
+
+
+@pytest.mark.parametrize("anisotropy_xy", [None, (0.05, 0.0), (0.03, -0.04)])
+def test_electrons_per_pixel_is_the_dose_on_the_specimen_area_of_a_pixel(
+    anisotropy_xy,
+):
+    """A pixel of the image `p(D⁻¹x)` covers `pixel_size**2 / |det D|` of the
+    specimen."""
+    config = cxs.DoseImageConfig(
+        (8, 8), 1.3, electron_dose=40.0, anisotropy_xy=anisotropy_xy
     )
-    config = getattr(cxs, cls_name)((12, 16), 1.1, nominal_pixel_size=1.05, **kwargs)
+    e0, e1 = (0.0, 0.0) if anisotropy_xy is None else anisotropy_xy
+    np.testing.assert_allclose(
+        config.electrons_per_pixel, 40.0 * 1.3**2 / (1 - e0**2 - e1**2), rtol=1e-12
+    )
+
+
+@pytest.mark.parametrize("cls_name", ["BasicImageConfig", "DoseImageConfig"])
+@pytest.mark.parametrize("anisotropy_xy", [None, (0.01, -0.02)])
+@pytest.mark.parametrize("full", [False, True])
+def test_nominal_grid_is_the_unitless_grid_over_the_nominal_pixel_size(
+    cls_name, anisotropy_xy, full
+):
+    config = getattr(cxs, cls_name)(
+        (12, 16), 1.1, nominal_pixel_size=1.05, anisotropy_xy=anisotropy_xy
+    )
     unitless = config.get_frequency_grid(physical=False, full=full)
     np.testing.assert_allclose(
         config.get_frequency_grid(full=full, nominal=True), unitless / 1.05, rtol=1e-14
@@ -278,7 +318,7 @@ def test_nominal_grid_is_the_unitless_grid_over_the_nominal_pixel_size(cls_name,
 
 
 def test_unset_nominal_grid_is_the_physical_grid():
-    config = cxs.AnisotropicImageConfig((12, 16), 1.1, anisotropy_xy=(0.01, -0.02))
+    config = cxs.BasicImageConfig((12, 16), 1.1, anisotropy_xy=(0.01, -0.02))
     for anisotropy in (True, False):
         np.testing.assert_array_equal(
             config.get_frequency_grid(nominal=True, anisotropy=anisotropy),

@@ -3,7 +3,7 @@
 import math
 from abc import abstractmethod
 from collections.abc import Sequence
-from typing import ClassVar, Literal, cast
+from typing import Literal, cast
 
 import equinox as eqx
 import jax
@@ -140,7 +140,7 @@ class AbstractImageConfig(eqx.Module, strict=True):
     ]
     precomputed_grids: eqx.AbstractVar[PrecomputedGrids | None]
 
-    is_anisotropic: eqx.AbstractClassVar[bool]
+    is_anisotropic: eqx.AbstractVar[bool]
 
     @property
     @abstractmethod
@@ -432,13 +432,14 @@ class AbstractImageConfig(eqx.Module, strict=True):
 
 
 class BasicImageConfig(AbstractImageConfig, strict=True):
-    """Configuration and utilities for a basic electron microscopy
-    image.
-    """
+    """Configuration and utilities for a basic electron microscopy image, optionally
+    with an anisotropic magnification `D`: the image is `p(D⁻¹x)` and the CTF is
+    evaluated at `Dᵀk`."""
 
     shape: tuple[int, int]
     pixel_size: Float[NDArrayLike, "..."]
     voltage_in_kilovolts: Float[NDArrayLike, "..."]
+    anisotropy_xy: Float[NDArrayLike, "... 2"] | None
 
     nominal_pixel_size: float | None = eqx.field(static=True)
 
@@ -448,14 +449,13 @@ class BasicImageConfig(AbstractImageConfig, strict=True):
     )
     precomputed_grids: PrecomputedGrids | None
 
-    is_anisotropic: ClassVar[bool] = False
-
     def __init__(
         self,
         shape: tuple[int, int],
         pixel_size: FloatLike,
         voltage_in_kilovolts: FloatLike = 300.0,
         *,
+        anisotropy_xy: Float[NDArrayLike, "... 2"] | Sequence[float] | None = None,
         nominal_pixel_size: float | None = None,
         padded_shape: tuple[int, int] | None = None,
         pad_scale: float = 1.0,
@@ -471,6 +471,11 @@ class BasicImageConfig(AbstractImageConfig, strict=True):
             The pixel size of the image in angstroms.
         - `voltage_in_kilovolts`:
             The incident energy of the electron beam.
+        - `anisotropy_xy`:
+            The magnification anisotropy `a * (cos(2 * angle), sin(2 * angle))`, a
+            stretch by `1 + a` along `angle` (measured as for
+            `AstigmaticCTF.astigmatism_angle`) and `1 - a` across it. If `None`, the
+            magnification is isotropic.
         - `nominal_pixel_size`:
             The pixel size at which the CTF's defocus and astigmatism are stated,
             without the anisotropic magnification. If `None`, at `pixel_size`.
@@ -507,6 +512,7 @@ class BasicImageConfig(AbstractImageConfig, strict=True):
         # Set parameters
         self.pixel_size = leaf_asarray(pixel_size, dtype=float)
         self.voltage_in_kilovolts = leaf_asarray(voltage_in_kilovolts, dtype=float)
+        self.anisotropy_xy = _make_anisotropy_xy(anisotropy_xy, type(self))
         self.nominal_pixel_size = (
             None if nominal_pixel_size is None else float(nominal_pixel_size)
         )
@@ -520,19 +526,26 @@ class BasicImageConfig(AbstractImageConfig, strict=True):
         self.precompute_mode = precompute_mode
 
     @property
-    def anisotropy_matrix(self) -> Float[Array, "2 2"]:
-        """The identity: the magnification is isotropic."""
-        return jnp.eye(2)
+    def is_anisotropic(self) -> bool:
+        return self.anisotropy_xy is not None
+
+    @property
+    def anisotropy_matrix(self) -> Float[Array, "... 2 2"]:
+        """`D = I + [[e0, e1], [e1, -e0]]`, for `anisotropy_xy = (e0, e1)`, or the
+        identity if `anisotropy_xy` is `None`."""
+        return _make_anisotropy_matrix(self.anisotropy_xy)
 
 
 class DoseImageConfig(AbstractImageConfig, strict=True):
     """Configuration and utilities for an electron microscopy image,
-    including the electron dose."""
+    including the electron dose, and optionally an anisotropic magnification as in
+    `BasicImageConfig`."""
 
     shape: tuple[int, int]
     pixel_size: Float[NDArrayLike, "..."]
     voltage_in_kilovolts: Float[NDArrayLike, "..."]
     electron_dose: Float[NDArrayLike, "..."]
+    anisotropy_xy: Float[NDArrayLike, "... 2"] | None
 
     nominal_pixel_size: float | None = eqx.field(static=True)
 
@@ -542,8 +555,6 @@ class DoseImageConfig(AbstractImageConfig, strict=True):
     )
     precomputed_grids: PrecomputedGrids | None
 
-    is_anisotropic: ClassVar[bool] = False
-
     def __init__(
         self,
         shape: tuple[int, int],
@@ -551,6 +562,7 @@ class DoseImageConfig(AbstractImageConfig, strict=True):
         voltage_in_kilovolts: FloatLike = 300.0,
         electron_dose: FloatLike = 50.0,
         *,
+        anisotropy_xy: Float[NDArrayLike, "... 2"] | Sequence[float] | None = None,
         nominal_pixel_size: float | None = None,
         padded_shape: tuple[int, int] | None = None,
         pad_scale: float = 1.0,
@@ -569,6 +581,9 @@ class DoseImageConfig(AbstractImageConfig, strict=True):
         - `electron_dose`:
             The integrated dose rate of the electron beam in
             $e^-/A^2$
+        - `anisotropy_xy`:
+            The magnification anisotropy, as for `BasicImageConfig`. If `None`,
+            the magnification is isotropic.
         - `nominal_pixel_size`:
             As for `BasicImageConfig`.
         - `padded_shape`:
@@ -608,6 +623,7 @@ class DoseImageConfig(AbstractImageConfig, strict=True):
             None if nominal_pixel_size is None else float(nominal_pixel_size)
         )
         self.electron_dose = leaf_asarray(electron_dose, dtype=float)
+        self.anisotropy_xy = _make_anisotropy_xy(anisotropy_xy, type(self))
         # Set shape and padded shape
         self.shape = shape
         self.padded_shape = _set_padded_shape(type(self), shape, padded_shape, pad_scale)
@@ -618,117 +634,44 @@ class DoseImageConfig(AbstractImageConfig, strict=True):
         self.precompute_mode = precompute_mode
 
     @property
-    def anisotropy_matrix(self) -> Float[Array, "2 2"]:
-        """The identity: the magnification is isotropic."""
-        return jnp.eye(2)
-
-    @property
-    def electrons_per_pixel(self) -> Float[Array, ""]:
-        """The `electron_dose` in a given pixel area."""
-        return (
-            error_if_not_positive(jnp.asarray(self.electron_dose))
-            * jnp.asarray(self.pixel_size) ** 2
-        )
-
-
-class AnisotropicImageConfig(AbstractImageConfig, strict=True):
-    """Configuration and utilities for an electron microscopy image with an
-    anisotropic magnification.
-
-    The magnification stretches the image by `1 + a` along `angle` and compresses it
-    by `1 - a` perpendicular to it, with `angle` measured as for
-    `AstigmaticCTF.astigmatism_angle`. It is parametrized by the vector
-    `anisotropy_xy = a * (cos(2 * angle), sin(2 * angle))`.
-
-    !!! info "Applying the anisotropic magnification"
-
-        The volume integrator returns the projection with the magnification applied,
-        `p(D⁻¹x)` for the `anisotropy_matrix` `D`, and the CTF is evaluated at
-        frequencies `Dᵀk`. `FourierSliceExtraction` samples its slice at `Dᵀk`, with
-        the accuracy of an isotropic slice. `GaussianMixtureProjection` resamples its
-        projection by cubic interpolation, whose error is aliasing that grows towards
-        Nyquist. `GaussianFourierProjection`, `EwaldSphereExtraction` and
-        `MultisliceScatteringTheory` raise a `NotImplementedError`.
-    """
-
-    shape: tuple[int, int]
-    pixel_size: Float[NDArrayLike, "..."]
-    voltage_in_kilovolts: Float[NDArrayLike, "..."]
-    anisotropy_xy: Float[NDArrayLike, "... 2"]
-
-    nominal_pixel_size: float | None = eqx.field(static=True)
-
-    padded_shape: tuple[int, int]
-    precompute_mode: Literal["none", "rfft", "fft", "all", "compile_time_eval"] = (
-        eqx.field(static=True)
-    )
-    precomputed_grids: PrecomputedGrids | None
-
-    is_anisotropic: ClassVar[bool] = True
-
-    def __init__(
-        self,
-        shape: tuple[int, int],
-        pixel_size: FloatLike,
-        voltage_in_kilovolts: FloatLike = 300.0,
-        anisotropy_xy: Float[NDArrayLike, "... 2"] | Sequence[float] = (0.0, 0.0),
-        *,
-        nominal_pixel_size: float | None = None,
-        padded_shape: tuple[int, int] | None = None,
-        pad_scale: float = 1.0,
-        precompute_mode: Literal[
-            "none", "rfft", "fft", "all", "compile_time_eval"
-        ] = "none",
-    ):
-        """**Arguments:**
-
-        - `shape`:
-            Shape of the imaging plane in pixels.
-        - `pixel_size`:
-            The pixel size of the image in angstroms.
-        - `voltage_in_kilovolts`:
-            The incident energy of the electron beam.
-        - `anisotropy_xy`:
-            The magnification anisotropy, `a * (cos(2 * angle), sin(2 * angle))`.
-        - `nominal_pixel_size`:
-            As for `BasicImageConfig`.
-        - `padded_shape`:
-            The shape of the image after padding. By default, equal
-            to `shape`.
-        - `pad_scale`:
-            A scale factor used to determine the `padded_shape`, as for
-            `BasicImageConfig`.
-        - `precompute_mode`:
-            How to pre-compute coordinate and frequency grids, as for
-            `BasicImageConfig`.
-        """
-        # Set parameters
-        self.pixel_size = leaf_asarray(pixel_size, dtype=float)
-        self.voltage_in_kilovolts = leaf_asarray(voltage_in_kilovolts, dtype=float)
-        self.nominal_pixel_size = (
-            None if nominal_pixel_size is None else float(nominal_pixel_size)
-        )
-        self.anisotropy_xy = leaf_asarray_vector(
-            anisotropy_xy, 2, name="AnisotropicImageConfig(..., anisotropy_xy=...)"
-        )
-        # Set shape and padded shape
-        self.shape = shape
-        self.padded_shape = _set_padded_shape(type(self), shape, padded_shape, pad_scale)
-        # Finally, grid precompute
-        self.precomputed_grids = _make_precomputed_grids(
-            self.shape, self.padded_shape, precompute_mode
-        )
-        self.precompute_mode = precompute_mode
+    def is_anisotropic(self) -> bool:
+        return self.anisotropy_xy is not None
 
     @property
     def anisotropy_matrix(self) -> Float[Array, "... 2 2"]:
-        """`D = I + [[e0, e1], [e1, -e0]]`, for `anisotropy_xy = (e0, e1)`."""
-        anisotropy_xy = jnp.asarray(self.anisotropy_xy)
-        e0, e1 = anisotropy_xy[..., 0], anisotropy_xy[..., 1]
-        anisotropy = jnp.stack(
-            [jnp.stack([e0, e1], axis=-1), jnp.stack([e1, -e0], axis=-1)], axis=-2
+        """As for `BasicImageConfig`."""
+        return _make_anisotropy_matrix(self.anisotropy_xy)
+
+    @property
+    def electrons_per_pixel(self) -> Float[Array, ""]:
+        """The `electron_dose` on the specimen area of a pixel, `pixel_size**2`
+        divided by `|det D|` for the `anisotropy_matrix` `D`."""
+        electrons = (
+            error_if_not_positive(jnp.asarray(self.electron_dose))
+            * jnp.asarray(self.pixel_size) ** 2
         )
-        return jnp.eye(2) + anisotropy
+        if self.anisotropy_xy is None:
+            return electrons
+        return electrons / jnp.abs(jnp.linalg.det(self.anisotropy_matrix))
+
+
+def _make_anisotropy_xy(anisotropy_xy, cls) -> Float[Array, "... 2"] | None:
+    if anisotropy_xy is None:
+        return None
+    return leaf_asarray_vector(
+        anisotropy_xy, 2, name=f"{cls.__name__}(..., anisotropy_xy=...)"
+    )
+
+
+def _make_anisotropy_matrix(anisotropy_xy) -> Float[Array, "... 2 2"]:
+    if anisotropy_xy is None:
+        return jnp.eye(2)
+    anisotropy_xy = jnp.asarray(anisotropy_xy)
+    e0, e1 = anisotropy_xy[..., 0], anisotropy_xy[..., 1]
+    anisotropy = jnp.stack(
+        [jnp.stack([e0, e1], axis=-1), jnp.stack([e1, -e0], axis=-1)], axis=-2
+    )
+    return jnp.eye(2) + anisotropy
 
 
 def _safe_constant_multiply(

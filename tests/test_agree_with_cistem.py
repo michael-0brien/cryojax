@@ -123,7 +123,7 @@ def test_anisotropy_matches_cistem_magnification_distortion(index):
     sigma = float(_ANISOTROPY_REFERENCE["sigma"])
     mask = _ANISOTROPY_REFERENCE["masks"][index]
     a, theta = (major - minor) / 2, np.deg2rad(-2 * angle)
-    config = cxs.AnisotropicImageConfig(
+    config = cxs.BasicImageConfig(
         (box_size, box_size), 1.0, anisotropy_xy=(a * np.cos(theta), a * np.sin(theta))
     )
     coordinates = np.asarray(config.get_coordinate_grid())
