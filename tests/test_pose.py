@@ -131,6 +131,21 @@ def test_batched_offset_leaves():
     np.testing.assert_allclose(pose.offset_in_angstroms, np.stack((x, y, z), axis=-1))
 
 
+@pytest.mark.parametrize(
+    "cls", [cxs.EulerAnglePose, cxs.QuaternionPose, cxs.AxisAnglePose]
+)
+def test_offset_xy_argument(cls):
+    pose = cls(offset_xy_in_angstroms=(1.0, -2.0), offset_z_in_angstroms=3.0)
+    assert eqx.tree_equal(pose, cls(1.0, -2.0, offset_z_in_angstroms=3.0))
+    np.testing.assert_allclose(
+        cls(offset_y_in_angstroms=2.0).offset_xy_in_angstroms, (0, 2)
+    )
+    with pytest.raises(ValueError, match="not both"):
+        cls(1.0, offset_xy_in_angstroms=(1.0, -2.0))
+    with pytest.raises(ValueError, match="trailing dimension"):
+        cls(offset_xy_in_angstroms=(1.0, -2.0, 3.0))
+
+
 def test_axis_angle_euler_agreement():
     angle = 2.0
     angle_in_radians = jnp.deg2rad(angle)
