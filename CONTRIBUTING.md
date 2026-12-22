@@ -57,14 +57,14 @@ If the tests look okay, open a [pull request](https://github.com/michael-0brien/
 
 ### Optional: build documentation
 
-For a given PR it may also be necessary to build the cryoJAX documentation or run jupyter notebook examples. The documentation is easily built using [`mkdocs`](https://www.mkdocs.org/getting-started/#getting-started-with-mkdocs). To make sure the docs build, run the following:
+For a given PR it may also be necessary to build the cryoJAX documentation or run jupyter notebook examples. The documentation is built using [Zensical](https://zensical.org/). To make sure the docs build, run the following:
 
 ```
 python -m pip install -e '.[docs]'
-mkdocs build
+zensical build
 ```
 
-You can also run `mkdocs serve` and follow the instructions in your terminal to inpsect the webpage on your local server.
+You can also run `zensical serve` and follow the instructions in your terminal to inpsect the webpage on your local server.
 
 To run the notebooks in the documentation, it may be necessary to pull large-ish files from [git LFS](https://git-lfs.com/).
 
