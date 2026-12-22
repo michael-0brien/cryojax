@@ -144,7 +144,7 @@ def test_offset_xy_argument(cls):
         cls(1.0, offset_xy_in_angstroms=(3.0, -2.0)).offset_xy_in_angstroms, (1, 0)
     )
     np.testing.assert_allclose(cls().offset_xy_in_angstroms, (0, 0))
-    with pytest.raises(ValueError, match="trailing dimension"):
+    with pytest.raises(ValueError, match="Expected a trailing dimension of length 2"):
         cls(offset_xy_in_angstroms=(1.0, -2.0, 3.0))
 
 

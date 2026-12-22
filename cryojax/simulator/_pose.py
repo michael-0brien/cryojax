@@ -250,6 +250,7 @@ class EulerAnglePose(AbstractPose, strict=True):
         - `offset_z_in_angstroms`: Out-of-plane translation in z direction.
         """
         self.offset_xy_in_angstroms, self.offset_z_in_angstroms = _make_offsets(
+            type(self).__name__,
             offset_x_in_angstroms,
             offset_y_in_angstroms,
             offset_xy_in_angstroms,
@@ -333,6 +334,7 @@ class QuaternionPose(AbstractPose, strict=True):
         - `offset_z_in_angstroms`: Out-of-plane translation in z direction.
         """
         self.offset_xy_in_angstroms, self.offset_z_in_angstroms = _make_offsets(
+            type(self).__name__,
             offset_x_in_angstroms,
             offset_y_in_angstroms,
             offset_xy_in_angstroms,
@@ -409,6 +411,7 @@ class AxisAnglePose(AbstractPose, strict=True):
         - `offset_z_in_angstroms`: Out-of-plane translation in z direction.
         """
         self.offset_xy_in_angstroms, self.offset_z_in_angstroms = _make_offsets(
+            type(self).__name__,
             offset_x_in_angstroms,
             offset_y_in_angstroms,
             offset_xy_in_angstroms,
@@ -450,7 +453,7 @@ def _negate_angle(angle):
     return ((-angle + 180) % 360) - 180
 
 
-def _make_offsets(offset_x, offset_y, offset_xy, offset_z):
+def _make_offsets(name, offset_x, offset_y, offset_xy, offset_z):
     if offset_x is not None or offset_y is not None:
         offset_xy = leaf_stack(
             (
@@ -463,8 +466,9 @@ def _make_offsets(offset_x, offset_y, offset_xy, offset_z):
         offset_xy = leaf_asarray(offset_xy, dtype=float)
         if offset_xy.shape[-1] != 2:
             raise ValueError(
-                "Expected `offset_xy_in_angstroms` to have a trailing dimension of "
-                f"length 2, but found `offset_xy_in_angstroms.shape = {offset_xy.shape}`."
+                f"Found invalid value for `{name}(..., offset_xy_in_angstroms=...)`. "
+                "Expected a trailing dimension of length 2, but got shape "
+                f"`{offset_xy.shape}`."
             )
     if offset_z is not None:
         offset_z = leaf_asarray(offset_z, dtype=float)
