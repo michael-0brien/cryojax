@@ -49,8 +49,6 @@ After making changes, make sure that the tests pass. In the `cryojax` base direc
 python -m pytest tests/
 ```
 
-**If you are using a non-linux OS, the [`pycistem`](https://github.com/jojoelfe/pycistem) testing dependency cannot be installed**. In this case, in order to run the tests against [`cisTEM`](https://github.com/timothygrant80/cisTEM), run the testing [workflow](https://github.com/michael-0brien/cryojax/actions/workflows/ci_build.yml). This can be done manually or will happen automatically when a PR is opened.
-
 ### Submitting changes
 
 If the tests look okay, open a [pull request](https://github.com/michael-0brien/cryojax/pulls) from your fork the `dev` branch. The developers can review your PR and request changes / add further tweaks if necessary.

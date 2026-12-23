@@ -10,18 +10,18 @@ CryoJAX is a library that simulates cryo-electron microscopy (cryo-EM) images in
 
 ## Documentation
 
-See the documentation at [https://michael-0brien.github.io/cryojax/](https://michael-0brien.github.io/cryojax/). It is a work-in-progress, so thank you for your patience!
+See the documentation at [https://michael-0brien.github.io/cryojax/](https://michael-0brien.github.io/cryojax/).
 
 ## Installation
 
-Installing `cryojax` is simple. To start, I recommend creating a new virtual environment. For example, you could do this with [`uv`](https://docs.astral.sh/uv/pip/environments/#creating-a-virtual-environment).
+Create a virtual environment, e.g. with [`uv`](https://docs.astral.sh/uv/pip/environments/#creating-a-virtual-environment):
 
 ```bash
 uv venv --python=3.11 ~/path/to/venv/
 source ~/path/to/venv/bin/activate
 ```
 
-Note that `python>=3.11.5` is required. After creating and activating the new environment, [install JAX](https://github.com/google/jax#installation) with either CPU or GPU support. Then, install `cryojax`. For the latest stable release, install using `pip`.
+Python 3.11.5 or later is required. [Install JAX](https://github.com/google/jax#installation) with CPU or GPU support, then install the latest release of `cryojax`:
 
 ```bash
 uv pip install cryojax
@@ -33,13 +33,13 @@ To install the latest commit in development mode, run
 git clone https://github.com/michael-0brien/cryojax
 cd cryojax
 git checkout dev
-uv pip install -e `.[dev,tests]`
+uv pip install -e '.[dev,tests]'
 uv run pre-commit install
 ```
 
 ## Quick example
 
-Image simulation in cryoJAX revolves around the `image_model` class. The following is a basic example for instantiating an `image_model` and simulating an image:
+`make_image_model` builds an image model, which simulates images:
 
 ```python
 import jax

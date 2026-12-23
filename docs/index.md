@@ -2,18 +2,18 @@
 
 CryoJAX is a library that simulates cryo-electron microscopy (cryo-EM) images in [JAX](https://jax.readthedocs.io/en/latest/). Its purpose is to provide the tools for building downstream data analysis in external workflows and libraries that leverage the statistical inference and machine learning resources of the JAX scientific computing ecosystem. To achieve this, image simulation in cryoJAX is built for reliability and flexibility: it implements a variety of established models and algorithms as well as a framework for implementing new models and algorithms downstream. If your application uses cryo-EM image simulation and it cannot be built downstream, open a [pull request](https://github.com/michael-0brien/cryojax/pulls).
 
-This documentation is currently a work-in-progress. Your patience while we get this project properly documented is much appreciated! Feel free to get in touch on github [issues](https://github.com/michael-0brien/cryojax/issues) if you have any questions, bug reports, or feature requests.
+Questions, bug reports and feature requests go to GitHub [issues](https://github.com/michael-0brien/cryojax/issues).
 
 ## Installation
 
-Installing `cryojax` is simple. To start, I recommend creating a new virtual environment. For example, you could do this with [`uv`](https://docs.astral.sh/uv/pip/environments/#creating-a-virtual-environment).
+Create a virtual environment, e.g. with [`uv`](https://docs.astral.sh/uv/pip/environments/#creating-a-virtual-environment):
 
 ```bash
 uv venv --python=3.11 ~/path/to/venv/
 source ~/path/to/venv/bin/activate
 ```
 
-Note that `python>=3.11.5` is required. After creating and activating the new environment, [install JAX](https://github.com/google/jax#installation) with either CPU or GPU support. Then, install `cryojax`. For the latest stable release, install using `pip`.
+Python 3.11.5 or later is required. [Install JAX](https://github.com/google/jax#installation) with CPU or GPU support, then install the latest release of `cryojax`:
 
 ```bash
 uv pip install cryojax
@@ -59,7 +59,7 @@ image = image_model.simulate(outputs_real_space=True)
 
 ## What next?
 
-Keep reading further for an [overview](https://michael-0brien.github.io/cryojax/overview/) of the library. Then, get started learning about using cryoJAX in practice with the [image simulation](https://michael-0brien.github.io/cryojax/examples/simulate-image/) and [JAX transformation](https://michael-0brien.github.io/cryojax/examples/jax-transformations/) tutorials, as well as the [API documentation](https://michael-0brien.github.io/cryojax/api/simulator/entry-point/)!
+Read the [overview](overview.md), then the [image simulation](examples/simulate-image.ipynb) and [JAX transformation](examples/jax-transformations.ipynb) tutorials and the [API documentation](api/simulator/entry-point.md).
 
 ## Citation
 
