@@ -1,4 +1,4 @@
-# Extra JAX/Equinox
+# JAX and Equinox tools
 
 Utilities missing from JAX and Equinox that cryoJAX relies on.
 

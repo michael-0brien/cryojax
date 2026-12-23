@@ -8,7 +8,7 @@ CryoJAX is a cryo-EM image simulation library for building downstream data analy
 | :-------- | :---------- |
 | [`cryojax.simulator`](./api/simulator/entry-point.md) |  Image simulation models and algorithms |
 | [`cryojax.io`](./api/io.md) |  Basic I/O for cryo-EM file formats |
-| [`cryojax.ndimage`](./api/ndimage.md) | Image and volume manipulation |
+| [`cryojax.ndimage`](./api/ndimage/transformations.md) | Filters, masks and utilities for images and volumes |
 | [`cryojax.jax_util`](./api/jax_util.md) | Functions improving JAX/Equinox user experience |
 | [`cryojax.atom_util`](./api/atom_util.md)  | Operate on atoms and their coordinates |
 | [`cryojax.rotations`](./api/rotations.md) | Backend for coordinate rotations |
@@ -36,6 +36,6 @@ This contains algorithms and models for cryo-EM image simulation, as well as a f
 
 For example, read/write MRC files and PDB/PDBx files.
 
-### [`cryojax.ndimage`](./api/ndimage.md)
+### [`cryojax.ndimage`](./api/ndimage/transformations.md)
 
 This includes cropping / padding, masks / filters, and downsampling. -->

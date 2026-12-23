@@ -103,11 +103,14 @@ nav:
                 - 'api/simulator/config.md'
                 - 'api/simulator/image_model.md'
                 - 'api/simulator/noise_model.md'
+        - Images and volumes:
+            - 'api/ndimage/transformations.md'
+            - 'api/ndimage/utilities.md'
+            - 'api/ndimage/numerical_backends.md'
+        - JAX and Equinox tools: 'api/jax_util.md'
         - Support utilities:
             - 'api/io.md'
-            - 'api/ndimage.md'
             - 'api/atom_util.md'
-            - 'api/constants.md'
             - 'api/rotations.md'
-        - 'api/jax_util.md'
+            - 'api/constants.md'
     - 'faq.md'
