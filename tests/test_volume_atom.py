@@ -1835,6 +1835,44 @@ class TestRenderSamplingModes:
         )
         assert error <= 1e-2
 
+    @pytest.mark.parametrize("n_spread", (None, 21))
+    def test_render_point_even_nyquist_planes_match_analytic(self, n_spread):
+        # `_corner_mask_3d` leaves these planes out of the comparisons with
+        # `GaussianFourierRenderFn`; check them against the spectrum at `-n/2`
+        shape, variance, r = (16, 14, 12), 0.5, 2
+        centers = np.random.default_rng(0).uniform(-3.0, 3.0, size=(5, 3))
+        volume = cxs.GaussianMixtureVolume(centers, amplitudes=1.0, variances=variance)
+        blur_variance = np.log(3 / 1e-6) / (2 * np.pi**2 * r * (r - 1))
+        render_fn = cxs.GaussianMixtureRenderFn(
+            shape,
+            1.0,
+            sampling_mode="point",
+            upsample_factor=r,
+            blur_variance=blur_variance,
+            n_spread=n_spread,
+        )
+        spectrum = np.fft.rfftn(np.asarray(render_fn(volume)))
+        k_z, k_y = np.fft.fftfreq(shape[0]), np.fft.fftfreq(shape[1])
+        k_x = np.fft.rfftfreq(shape[2])
+        q = np.stack(np.meshgrid(k_x, k_y, k_z, indexing="ij"), -1).transpose(2, 1, 0, 3)
+        # Samples at `(i - n // 2)`: a phase of `exp(-2 pi i k (n // 2))` per axis
+        phase = np.exp(-2j * np.pi * (q @ (np.array(shape[::-1]) // 2)))
+        expected = phase * np.sum(
+            np.exp(-2 * np.pi**2 * variance * np.sum(q**2, -1))[..., None]
+            * np.exp(-2j * np.pi * (q @ centers.T)),
+            -1,
+        )
+        # On the `k_x = 0` and `k_x` Nyquist columns `irfftn` keeps hermitian parts
+        planes = (spectrum[shape[0] // 2, :, 1:-1], spectrum[:, shape[1] // 2, 1:-1])
+        expected_planes = (
+            expected[shape[0] // 2, :, 1:-1],
+            expected[:, shape[1] // 2, 1:-1],
+        )
+        for plane, expected_plane in zip(planes, expected_planes):
+            np.testing.assert_allclose(
+                plane, expected_plane, atol=1e-4 * np.abs(expected).max()
+            )
+
     @pytest.mark.parametrize("n_spread", (None, 11))
     def test_render_point_n_batches_agree(self, pdb_info, n_spread):
         volume, _ = _make_gaussian_volumes(pdb_info[0], 0.05)
