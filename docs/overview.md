@@ -14,6 +14,13 @@ CryoJAX is a cryo-EM image simulation library for building downstream data analy
 | [`cryojax.rotations`](./api/rotations.md) | Backend for coordinate rotations |
 | [`cryojax.constants`](./api/constants.md) | Handle physical constants |
 
+## Conventions
+
+- Units are in parameter names (e.g. `defocus_in_um`); otherwise lengths are in ångströms and angles in degrees.
+- Array axes run `(y, x)` for images and `(z, y, x)` for volumes, so `image[i]` is a row of constant y. Coordinate vectors run `(x, y, z)`, so `positions[:, 0]` holds x.
+- Fourier-space arrays are in `rfft` layout, with the zero frequency in the corner.
+- Precision follows JAX: float32 unless `jax_enable_x64` is set.
+
 <!-- ### [`cryojax.simulator`](./api/simulator/entry-point.md)
 
 This contains algorithms and models for cryo-EM image simulation, as well as a framework for implementing new models and algorithms. See the [simulate an image](./examples/simulate-image.ipynb) tutorial to get started.
