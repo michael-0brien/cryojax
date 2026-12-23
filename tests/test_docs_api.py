@@ -30,6 +30,7 @@ class AbstractShape(eqx.Module):
 
     @abc.abstractmethod
     def area(self) -> float:
+        'The area.'
         raise NotImplementedError
 
     def describe(self) -> str:
@@ -168,3 +169,9 @@ def test_init_is_synthesized_from_fields(package):
     circle = package["Circle"]
     assert [p.name for p in circle.members["__init__"].parameters] == ["self", "size"]
     assert circle.extra[KEY]["user"] == ["__init__", "area", "describe"]
+
+
+def test_overrides_inherit_docstrings(package):
+    square = package["Square"]
+    assert square.members["area"].docstring.value == "The area."
+    assert square.members["__init__"].docstring is None

@@ -52,7 +52,9 @@ class CryojaxApiDocs(griffe.Extension):
         if pkg.name != "cryojax":
             return
         for obj in _walk(pkg):
-            if obj.is_function and obj.name == "__init__":
+            if obj.is_class:
+                _inherit_docstrings(obj)
+            elif obj.is_function and obj.name == "__init__":
                 obj.returns = None
             elif obj.is_attribute:
                 obj.labels.discard("module")
@@ -189,6 +191,20 @@ def _developer_entry(cls: griffe.Class, name: str, public: dict[str, str]) -> di
         "answers": f"{root.name}.{name}",
         "answers_identifier": public.get(root.path),
     }
+
+
+def _inherit_docstrings(cls: griffe.Class) -> None:
+    # An override without a docstring shows the nearest base's.
+    for name, member in cls.members.items():
+        if member.is_alias or member.docstring or name == "__init__":
+            continue
+        for base in _chain(cls)[1:]:
+            inherited = base.members.get(name)
+            if inherited is not None and not inherited.is_alias and inherited.docstring:
+                member.docstring = griffe.Docstring(
+                    inherited.docstring.value, parent=member
+                )
+                break
 
 
 def _synthesize_init(cls: griffe.Class) -> None:
