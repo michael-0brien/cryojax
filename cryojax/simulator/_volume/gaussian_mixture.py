@@ -63,9 +63,8 @@ class GaussianMixtureVolume(AbstractAtomVolume, strict=True):
         from cryojax.io import read_atoms_from_pdb
         from cryojax.simulator import GaussianMixtureVolume
 
-        # Load positions of atoms and one-hot encoded atom names
-        atom_positions, atom_types = read_atoms_from_pdb(...)
-        parameters = PengScatteringFactorParameters(atom_types)
+        atom_positions, atomic_numbers = read_atoms_from_pdb(...)
+        parameters = PengScatteringFactorParameters(atomic_numbers)
         potential = GaussianMixtureVolume.from_tabulated_parameters(
             atom_positions, parameters
         )
@@ -192,7 +191,7 @@ class GaussianMixtureVolume(AbstractAtomVolume, strict=True):
             Peng et al. (1996).
         - `extra_b_factors`:
             Additional per-atom B-factors that are added to
-            the values in `scattering_parameters.b`.
+            the values in `parameters.b`.
         """  # noqa: E501
         amplitudes = leaf_asarray(parameters.a, dtype=float)
         b_factors = leaf_asarray(parameters.b, dtype=float)
@@ -216,7 +215,7 @@ class GaussianMixtureVolume(AbstractAtomVolume, strict=True):
 
     @override
     def translate_to_pose(self, pose: AbstractPose) -> Self:
-        """Return a new potential with rotated `positions`."""
+        """Return a new potential with translated `positions`."""
         offset_in_angstroms = jnp.asarray(pose.offset_in_angstroms)
         if pose.offset_z_in_angstroms is None:
             offset_in_angstroms = jnp.concatenate(
@@ -567,7 +566,7 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
     $\\mathbf{q}$ is the scattering vector.
 
     Under usual scattering approximations (i.e. the first-born approximation),
-    the rescaled electrostatic potential energy $U(\\mathbf{r})$ for a given atom type is
+    the rescaled electrostatic potential $U(\\mathbf{r})$ for a given atom type is
     $\\mathcal{F}^{-1}[f^{(e)}(\\boldsymbol{\\xi} / 2)](\\mathbf{r})$, which is computed
     analytically as
 

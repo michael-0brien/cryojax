@@ -121,8 +121,7 @@ class AbstractCTF(eqx.Module, strict=True):
 
 
 class AstigmaticCTF(AbstractCTF, strict=True):
-    """Compute an astigmatic Contrast Transfer Function (CTF) with a
-    spherical aberration correction and amplitude contrast ratio.
+    """A CTF with defocus, astigmatism and spherical aberration.
 
     !!! info
         `cryojax` uses a convention different from CTFFIND for

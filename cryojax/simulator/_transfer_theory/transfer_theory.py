@@ -10,11 +10,7 @@ from .transfer_function import AbstractCTF
 
 
 class AbstractTransferTheory(eqx.Module, strict=True):
-    """A transfer theory for the weak-phase approximation. This class
-    propagates the fourier spectrum of the object from a plane directly below it to
-    the plane of the detector. In other terms, it computes a noiseless cryo-EM
-    image from a 2D projection.
-    """
+    """Applies a CTF to propagate to the detector plane."""
 
     ctf: eqx.AbstractVar[AbstractCTF]
 

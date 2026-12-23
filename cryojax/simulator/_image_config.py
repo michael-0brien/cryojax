@@ -247,7 +247,7 @@ class AbstractImageConfig(eqx.Module, strict=True):
         nominal: bool = False,
     ) -> Float[Array, "y_dim x_dim 2"]:
         """Return a grid of FFT frequencies. See
-        [`cryojax.ndimage.make_frequency_grid`] for more
+        [`cryojax.ndimage.make_frequency_grid`][] for more
         information.
 
         **Arguments:**
@@ -483,16 +483,13 @@ class BasicImageConfig(AbstractImageConfig, strict=True):
             The shape of the image after padding. By default, equal
             to `shape`.
         - `pad_scale`:
-            A scale factor used to determine the `padded_shape`.
-            Used only if `padded_shape` is not directly provided.
-            Unless `pad_scale = 1.0`, it is only an approximation
-            of the resulting `padded_shape`. By default, a good
-            array size for FFT efficiency is chosen.
+            If greater than 1 and `padded_shape` is not given, pad to an
+            FFT-efficient size near `pad_scale * shape`.
         - `precompute_mode`:
             How to pre-compute coordinate and frequency grids stored in
             the `image_config`. Options are
             - 'none':
-                Compute grids at runtime and cache the result.
+                Compute grids when needed.
             - 'rfft':
                 Only precompute frequencies
                 in the Fourier domain for a real-valued function (i.e.
@@ -579,42 +576,14 @@ class DoseImageConfig(AbstractImageConfig, strict=True):
         - `voltage_in_kilovolts`:
             The incident energy of the electron beam.
         - `electron_dose`:
-            The integrated dose rate of the electron beam in
-            $e^-/A^2$
+            The electron dose, in $e^-/Å^2$.
         - `anisotropy_xy`:
             The magnification anisotropy, as for `BasicImageConfig`. If `None`,
             the magnification is isotropic.
         - `nominal_pixel_size`:
             As for `BasicImageConfig`.
-        - `padded_shape`:
-            The shape of the image after padding. By default, equal
-            to `shape`.
-        - `pad_scale`:
-            A scale factor used to determine the `padded_shape`.
-            Used only if `padded_shape` is not directly provided.
-            Unless `pad_scale = 1.0`, it is only an approximation
-            of the resulting `padded_shape`. By default, a good
-            array size for FFT efficiency is chosen.
-        - `precompute_mode`:
-            How to pre-compute coordinate and frequency grids stored in
-            the `image_config`. Options are
-            - 'none':
-                Compute grids at runtime and cache the result.
-            - 'rfft':
-                Only precompute frequencies
-                in the Fourier domain for a real-valued function (i.e.
-                for use with `jax.numpy.fft.rfftn`). This is the best option
-                for most use cases.
-            - 'fft':
-                Precompute frequencies
-                in the Fourier domain for both real and complex-valued functions
-                (i.e. for use with `jax.numpy.fft.rfftn` and `jax.numpy.fft.fftn`).
-                Relevant for use with Ewald sphere extraction.
-            - 'all':
-                Precompute all grids in both real-space and frequency-space.
-            - 'compile_time_eval':
-                Evaluate grids as needed at compile time using
-                `jax.ensure_compile_time_eval`.
+        - `padded_shape`, `pad_scale`, `precompute_mode`:
+            As for `BasicImageConfig`.
         """
         # Set parameters
         self.pixel_size = leaf_asarray(pixel_size, dtype=float)

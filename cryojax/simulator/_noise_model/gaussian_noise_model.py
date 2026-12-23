@@ -70,8 +70,7 @@ class AbstractGaussianNoiseModel(
         - `outputs_real_space`:
             If `True`, return the signal in real space.
         - `mask`:
-            A mask to apply to the final image and/or
-            use for normalization.
+            A mask to apply to the final image.
         - `filter`:
             A filter to apply to the final image.
         """
@@ -101,8 +100,7 @@ class AbstractGaussianNoiseModel(
         - `outputs_real_space`:
             If `True`, return the signal in real space.
         - `mask`:
-            A mask to apply to the final image and/or
-            use for normalization.
+            A mask to apply to the final image.
         - `filter`:
             A filter to apply to the final image.
         """
@@ -184,8 +182,7 @@ class GaussianWhiteNoiseModel(AbstractGaussianNoiseModel, strict=True):
         - `outputs_real_space`:
             If `True`, return the noise in real space.
         - `mask`:
-            A mask to apply to the final image and/or
-            use for normalization.
+            A mask to apply to the final image.
         - `filter`:
             A filter to apply to the final image.
         """
@@ -223,18 +220,14 @@ class GaussianWhiteNoiseModel(AbstractGaussianNoiseModel, strict=True):
 
         !!! info
 
-            When computing the likelihood, the observed image is assumed to have already
-            been preprocessed with `filter` and `mask`. In other words,
-            if `filter` or `mask` are `None`, these
-            will *not* be applied to `observed`. The user must do this
-            manually if desired.
+            `filter` and `mask` are applied only to the simulated image;
+            preprocess `observed` the same way.
 
         **Arguments:**
 
         - `observed` : The observed data in real space.
         - `mask`:
-            A mask to apply to the final image and/or
-            use for normalization.
+            A mask to apply to the final image.
         - `filter`:
             A filter to apply to the final image.
         """
@@ -307,8 +300,7 @@ class GaussianColoredNoiseModel(AbstractGaussianNoiseModel, strict=True):
         - `outputs_real_space`:
             If `True`, return the noise in real space.
         - `mask`:
-            A mask to apply to the final image and/or
-            use for normalization.
+            A mask to apply to the final image.
         - `filter`:
             A filter to apply to the final image.
         """
@@ -349,18 +341,14 @@ class GaussianColoredNoiseModel(AbstractGaussianNoiseModel, strict=True):
 
         !!! info
 
-            When computing the likelihood, the observed image is assumed to have already
-            been preprocessed with `filter` and `mask`. In other words,
-            if `filter` or `mask` are `None`, these
-            will *not* be applied to `observed`. The user must do this
-            manually if desired.
+            `filter` and `mask` are applied only to the simulated image;
+            preprocess `observed` the same way.
 
         **Arguments:**
 
         - `observed` : The observed data in fourier space.
         - `mask`:
-            A mask to apply to the final image and/or
-            use for normalization.
+            A mask to apply to the final image.
         - `filter`:
             A filter to apply to the final image.
         """

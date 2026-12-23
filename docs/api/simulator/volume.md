@@ -31,11 +31,6 @@ There are many different volume representations of biological structures for cry
 ???+ abstract "`cryojax.simulator.AbstractVoxelVolume`"
     ::: cryojax.simulator.AbstractVoxelVolume
 
-!!! info "Fourier-space conventions"
-    The `fourier_voxel_grid` and `frequency_slice` arguments to
-    `FourierVoxelGridVolume.__init__` should be loaded with the zero frequency
-    component in the center of the box.
-
 ::: cryojax.simulator.FourierVoxelGridVolume
 
 

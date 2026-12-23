@@ -524,9 +524,7 @@ class AbstractPhysicalImageModel(AbstractImageModel, strict=True):
 
 
 class ContrastImageModel(AbstractPhysicalImageModel, strict=True):
-    """An image formation model that returns the image contrast from a linear
-    scattering theory.
-    """
+    """An image formation model that returns the image contrast."""
 
     volume: AbstractVolumeParametrization
     pose: AbstractPose

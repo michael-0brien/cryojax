@@ -19,9 +19,11 @@ Further, the `ContrastTransferTheory` is a class that takes in a projection imag
 
 ```python
 projection_image_in_fourier_domain = ...
-ctf = AstigmaticCTF(...)
+ctf = cxs.AstigmaticCTF(...)
 transfer_theory = cxs.ContrastTransferTheory(ctf)
-contrast_in_fourier_domain = transfer_theory.propagate_object(projection_image_in_fourier_domain)
+contrast_in_fourier_domain = transfer_theory.propagate_object(
+    projection_image_in_fourier_domain, image_config
+)
 ```
 
 This documentation describes the elements of transfer theory in `cryojax`. More features are included than described above, such as the ability to include a user-specified envelope function to the `ContrastTransferTheory`. Much of the code and theory have been adapted from the Grigorieff Lab's CTFFIND4 program.

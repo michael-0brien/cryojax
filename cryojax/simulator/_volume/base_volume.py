@@ -57,7 +57,7 @@ class AbstractVolumeParametrization(eqx.Module, strict=True):
 
         $$U(\\mathbf{r}) = \\frac{m_0 e}{2 \\pi \\hbar^2} V(\\mathbf{r}),$$
 
-        where $V$ is the electrostatic potential energy, $\\mathbf{r}$ is a positional
+        where $V$ is the electrostatic potential, $\\mathbf{r}$ is a positional
         coordinate, $m_0$ is the electron rest mass, and $e$ is the electron charge.
 
         For a single atom, this rescaled potential has the advantage that under usual
@@ -158,23 +158,19 @@ class AbstractVoxelVolume(AbstractVolumeRepresentation, strict=True):
 
     !!! info
 
-        If you are using a `volume` in a voxel representation
-        pass, the voxel size *must* be passed as the
-        `pixel_size` argument, e.g.
+        Voxel volumes are not resampled: set the image `pixel_size` to the
+        voxel size.
 
         ```python
         import cryojax.simulator as cxs
         from cryojax.io import read_array_from_mrc
 
-        real_voxel_grid, voxel_size = read_array_from_mrc("example.mrc")
+        real_voxel_grid, voxel_size = read_array_from_mrc(
+            "example.mrc", loads_grid_spacing=True
+        )
         volume = cxs.FourierVoxelGridVolume.from_real_voxel_grid(real_voxel_grid)
-        ...
         config = cxs.BasicImageConfig(shape, pixel_size=voxel_size, ...)
         ```
-
-        If this is not done, the resulting
-        image will be incorrect and *not* rescaled to the specified
-        to the different pixel size.
     """
 
     values: eqx.AbstractVar[Inexact[Array, "..."]]
