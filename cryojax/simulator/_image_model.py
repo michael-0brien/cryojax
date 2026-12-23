@@ -85,16 +85,6 @@ class AbstractImageModel(eqx.Module, strict=True):
                 f"supported, but got {self.translate_mode}."
             )
 
-    @abstractmethod
-    def raw_simulate(
-        self,
-        rng_key: PRNGKeyArray | None = None,
-        *,
-        outputs_real_space: bool = True,
-    ) -> Array:
-        """Render an image without postprocessing."""
-        raise NotImplementedError
-
     def simulate(
         self,
         rng_key: PRNGKeyArray | None = None,
@@ -125,6 +115,16 @@ class AbstractImageModel(eqx.Module, strict=True):
             mask=mask,
             filter=filter,
         )
+
+    @abstractmethod
+    def raw_simulate(
+        self,
+        rng_key: PRNGKeyArray | None = None,
+        *,
+        outputs_real_space: bool = True,
+    ) -> Array:
+        """Render an image without postprocessing."""
+        raise NotImplementedError
 
     def postprocess(
         self,
