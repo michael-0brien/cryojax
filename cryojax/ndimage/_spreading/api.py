@@ -97,6 +97,9 @@ def spread_gaussians_2d(
           worth it specifically when even `{"bwd": True}`'s memory isn't
           low enough, e.g. multi-particle refinement with many particles
           vmapped together.
+        - With `CRYOJAX_SPREAD_METHOD="subprob"` (or `2`, cuFINUFFT's
+          `gpu_method`), the GPU forward pass and its tangents spread in shared
+          memory: in float32, faster than pure JAX on large grids.
         - The right choice is also hardware- and scale-dependent (e.g. on
           Hopper, plain pure-JAX can outperform `{"bwd": True}` at moderate
           `M`, with the crossover shifting by architecture) -- benchmark
@@ -219,6 +222,9 @@ def spread_gaussians_3d(
           worth it specifically when even `{"bwd": True}`'s memory isn't
           low enough, e.g. multi-particle refinement with many particles
           vmapped together.
+        - With `CRYOJAX_SPREAD_METHOD="subprob"` (or `2`, cuFINUFFT's
+          `gpu_method`), the GPU forward pass and its tangents spread in shared
+          memory: in float32, faster than pure JAX on large grids.
         - The right choice is also hardware- and scale-dependent (e.g. on
           Hopper, plain pure-JAX can outperform `{"bwd": True}` at moderate
           `M`, with the crossover shifting by architecture) -- benchmark

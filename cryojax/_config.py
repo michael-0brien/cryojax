@@ -41,6 +41,12 @@ def _get_str_var(varname: str, default: str, choices: tuple[str, ...]) -> str:
     return val
 
 
+def _get_optional_str_var(varname: str, choices: tuple[str, ...]) -> str | None:
+    """Read an environmental variable and interpret it as one of `choices`, or
+    `None` if unset or empty."""
+    return _get_str_var(varname, "", choices) if os.getenv(varname) else None
+
+
 # Not public API
 CRYOJAX_ENABLE_CHECKS: bool = _get_bool_var("CRYOJAX_ENABLE_CHECKS", False)
 # Not public API
@@ -60,3 +66,9 @@ CRYOJAX_GPU_BLOCK_SIZE: int | None = _get_optional_int_var("CRYOJAX_GPU_BLOCK_SI
 CRYOJAX_FINUFFT_BACKEND: str = _get_str_var(
     "CRYOJAX_FINUFFT_BACKEND", "native", ("native", "jax-finufft")
 )
+# Not public API. Also FINUFFT's `gpu_method` numbers; 0 (auto) is as unset
+_GPU_METHODS = {"0": None, "1": "nupts-driven", "2": "subprob"}
+CRYOJAX_SPREAD_METHOD: str | None = _get_optional_str_var(
+    "CRYOJAX_SPREAD_METHOD", ("nupts-driven", "subprob", *_GPU_METHODS)
+)
+CRYOJAX_SPREAD_METHOD = _GPU_METHODS.get(CRYOJAX_SPREAD_METHOD, CRYOJAX_SPREAD_METHOD)

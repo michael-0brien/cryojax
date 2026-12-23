@@ -1,14 +1,28 @@
-"""Triton source written by Python kernel builders, compiled with `triton.jit` and
-called through `jax_triton`.
+"""Triton GPU kernels written from Python and called through `jax_triton`.
 
-A builder runs once per static configuration, at trace time: its Python
-loops unroll, and each arithmetic operation on a `Value` appends one line of Triton.
-`fori_loop` writes a Triton `for` loop whose carries are reassigned names.
+Per-block kernels (`Writer`, `launch`; every gather, and the scatters unless
+`CRYOJAX_SPREAD_METHOD="subprob"`): a builder runs once per static configuration, at
+trace time: its Python loops unroll, and each arithmetic operation on a `Value` appends
+one line of Triton. `fori_loop` writes a Triton `for` loop whose carries are reassigned
+names.
+
+Spreading by subproblems (`spread_by_subproblems`; `CRYOJAX_SPREAD_METHOD="subprob"`),
+in Triton's experimental Gluon, imported only to build one: a port of cuFINUFFT's
+method 2 ("SM", `spread_subprob`) from FINUFFT
+(https://github.com/flatironinstitute/finufft, Apache-2.0, Copyright The Simons
+Foundation, Inc.). Points folded into the grid are sorted by bin and cut into
+subproblems of at most `MAX_SUBPROBLEM_SIZE` (`calc_subprob`); one program spreads a
+subproblem into its bin's padded tile in shared memory, then adds the tile to the grid.
+The sort is `lax.sort_key_val`, not FINUFFT's atomic ranks. See Shih et al.,
+"cuFINUFFT: a load-balanced GPU library for general-purpose nonuniform FFTs",
+PDSEC 2021 (arXiv:2102.08463).
 """
 
+import ctypes
 import itertools
 import linecache
 import math
+from functools import cache
 
 import jax
 import jax.experimental.pallas as pl
@@ -305,15 +319,28 @@ class Writer:
         self.depth -= 1
         return jax.tree.unflatten(treedef, carries)
 
+    @classmethod
+    def expressions(cls):
+        """A writer for `apply` alone: its `lines`, at depth 0, are spliced into a
+        kernel written elsewhere."""
+        w = cls.__new__(cls)
+        w.lines, w.depth, w.count, w.block_size = [], 0, 0, 1
+        return w
+
     def compile(self):
-        """The `triton.jit` function, its source registered so Triton can read it."""
+        """The `triton.jit` function."""
         name = f"{self.name}_{next(_counter)}"
         text = "\n".join([f"def {name}({', '.join(self.params)}):", *self.lines]) + "\n"
-        filename = f"<cryojax-triton-{name}>"
-        linecache.cache[filename] = (len(text), None, text.splitlines(True), filename)
-        namespace = {"tl": tl, "libdevice": libdevice}
-        exec(compile(text, filename, "exec"), namespace)
-        return triton.jit(namespace[name])
+        return _compile(name, text, triton.jit, {"tl": tl, "libdevice": libdevice})
+
+
+def _compile(name, text, jit, namespace):
+    """`jit` of the function `name` defined by `text`, its source registered so Triton
+    can read it."""
+    filename = f"<cryojax-triton-{name}>"
+    linecache.cache[filename] = (len(text), None, text.splitlines(True), filename)
+    exec(compile(text, filename, "exec"), namespace)
+    return jit(namespace[name])
 
 
 def launch(build, operands, out_shapes, accumulate, grid_size, dtype, name, levels=()):
@@ -344,21 +371,8 @@ def launch(build, operands, out_shapes, accumulate, grid_size, dtype, name, leve
         kernel = build(batch)
         grid = (grid_size, math.prod(sizes)) if levels else (grid_size,)
         if accumulate:
-            # The buffer's ref stays inside `run_state`: no effect reaches the enclosing
-            # custom derivative rules, which have no state discharge
-            def add_into(buffer):
-                jt.triton_call(
-                    *operands,
-                    buffer,
-                    kernel=kernel,
-                    out_type=(),
-                    grid=grid,
-                    name=name,
-                    **_OPTIONS,
-                )
-
             (shape,) = shapes
-            return _vary_like(operands, [pl.run_state(add_into)(jnp.zeros(shape, dtype))])
+            return [_add_into_zeros(operands, shape, dtype, kernel, grid, name)]
         out_type = [jax.ShapeDtypeStruct(shape, dtype) for shape in shapes]
         outs = jt.triton_call(
             *operands, kernel=kernel, out_type=out_type, grid=grid, name=name, **_OPTIONS
@@ -385,6 +399,27 @@ def launch(build, operands, out_shapes, accumulate, grid_size, dtype, name, leve
     return fn(*operands)
 
 
+def _add_into_zeros(operands, shape, dtype, kernel, grid, name, **params):
+    """The zeros buffer `shape` after `kernel` adds into it, its last argument. The
+    buffer's ref stays inside `run_state`: no effect reaches the enclosing custom
+    derivative rules, which have no state discharge."""
+
+    def add_into(buffer):
+        jt.triton_call(
+            *operands,
+            buffer,
+            kernel=kernel,
+            out_type=(),
+            grid=grid,
+            name=name,
+            **params,
+            **_OPTIONS,
+        )
+
+    (out,) = _vary_like(operands, [pl.run_state(add_into)(jnp.zeros(shape, dtype))])
+    return out
+
+
 def _vary_like(operands, outs):
     """Under `shard_map`, outputs vary over every mesh axis an operand varies over: the
     kernel call declares none."""
@@ -400,3 +435,290 @@ def _batch_strides(sizes, batched, inner):
         strides.append(stride if is_batched else 0)
         stride *= size if is_batched else 1
     return tuple(strides[::-1])
+
+
+#
+# Spreading by subproblems
+#
+# FINUFFT's default `gpu_maxsubprobsize`
+MAX_SUBPROBLEM_SIZE = 1024
+_SUBPROBLEM_WARPS = 4
+
+
+def spread_by_subproblems(
+    u, operands, fine_shape, width, model, num_grids, num_directions
+):
+    """Spread the `B` point sets `u` `(B, M, d)`, grid units as `(x, y[, z])`, into
+    `(B, D * R, *fine_shape)`: grid `d * R + r` as `model` writes it from `operands`,
+    each leading with `B`. A point's taps start at `ceil(u - width / 2)`. Under
+    `jax.vmap`, the batch joins the point sets."""
+
+    def run(u, *operands):
+        return _spread_by_subproblems(
+            u, operands, fine_shape, width, model, num_grids, num_directions
+        )
+
+    fn = custom_vmap(run)
+
+    @fn.def_vmap
+    def _rule(axis_size, in_batched, u, *operands):
+        def join(x, batched):
+            x = x if batched else jnp.broadcast_to(x, (axis_size, *x.shape))
+            return x.reshape(axis_size * x.shape[1], *x.shape[2:])
+
+        batch = u.shape[1] if in_batched[0] else u.shape[0]
+        u, *operands = (join(x, b) for x, b in zip((u, *operands), in_batched))
+        out = spread_by_subproblems(
+            u, operands, fine_shape, width, model, num_grids, num_directions
+        )
+        return out.reshape(axis_size, batch, *out.shape[1:]), True
+
+    return fn(u, *operands)
+
+
+def _spread_by_subproblems(
+    u, operands, fine_shape, width, model, num_grids, num_directions
+):
+    (batch, num_points, _), dtype = u.shape, u.dtype
+    num_out = num_directions * num_grids
+    if batch * num_points * num_out == 0:
+        return jnp.zeros((batch, num_out, *fine_shape), dtype)
+    bins = _bin_shape(fine_shape, width, np.dtype(dtype).itemsize)
+    num_bins = tuple(-(-n // b) for n, b in zip(fine_shape, bins))
+    sizes = jnp.asarray(fine_shape[::-1], dtype)
+    folded = u - sizes * jnp.floor(u / sizes)
+    folded = jnp.where(folded >= sizes, folded - sizes, folded)
+    binned = jax.vmap(lambda f: _bin_points(f, fine_shape, bins, num_bins))(folded)
+    num_subproblems = binned[-1].shape[1]
+    kernel = _subproblem_kernel(
+        fine_shape, width, bins, num_bins, np.dtype(dtype).name, model
+    )
+    out = _add_into_zeros(
+        [jnp.swapaxes(folded, 1, 2), *(x.astype(dtype) for x in operands), *binned],
+        (batch, num_out, math.prod(fine_shape)),
+        dtype,
+        kernel,
+        (num_subproblems * num_out, batch),
+        model.name,
+        num_warps=_SUBPROBLEM_WARPS,
+        M=num_points,
+        R=num_grids,
+        D=num_directions,
+        S=num_subproblems,
+    )
+    return out.reshape(batch, num_out, *fine_shape)
+
+
+#
+# Binning
+#
+def _bin_shape(fine_shape, width, itemsize):
+    """FINUFFT's method-2 bins: `MAX_SUBPROBLEM_SIZE ** (1 / d)` per axis, shrunk until
+    the padded tile, a power of two in Gluon, fits shared memory."""
+    ndim = len(fine_shape)
+    pad = 2 * ((width + 1) // 2)
+    limit = _shared_memory_limit()
+    edge = int(round(MAX_SUBPROBLEM_SIZE ** (1 / ndim)))
+    while edge > 0:
+        if _pow2((edge + pad) ** ndim) * itemsize <= limit:
+            return (edge,) * ndim
+        edge -= 1
+    raise ValueError(f"No bin's tile for width {width} fits in shared memory.")
+
+
+@cache
+def _shared_memory_limit():
+    """Shared memory per block on every local GPU, as FINUFFT reads it
+    (`cudaDevAttrMaxSharedMemoryPerBlockOptin`)."""
+    cuda = ctypes.CDLL("libcuda.so.1")
+
+    def check(status):
+        if status != 0:
+            raise RuntimeError(f"CUDA driver error {status} reading shared memory size")
+
+    check(cuda.cuInit(0))
+    limits = []
+    for device in jax.local_devices(backend="gpu"):
+        handle, value = ctypes.c_int(), ctypes.c_int()
+        check(cuda.cuDeviceGet(ctypes.byref(handle), device.local_hardware_id))
+        check(cuda.cuDeviceGetAttribute(ctypes.byref(value), 97, handle))
+        limits.append(value.value)
+    return min(limits)
+
+
+def _bin_points(folded, fine_shape, bins, num_bins):
+    """`(perm, sub_bin, sub_start, sub_n)`: the points sorted by bin, and each
+    subproblem's bin, first sorted point and point count (0 past the last)."""
+    num_points = folded.shape[0]
+    total_bins = math.prod(num_bins)
+    index = jnp.zeros(num_points, jnp.int32)
+    stride = 1
+    # bins are numbered x fastest
+    for a, (b, nb) in enumerate(zip(bins[::-1], num_bins[::-1])):
+        i = jnp.clip(jnp.floor(folded[:, a]).astype(jnp.int32) // b, 0, nb - 1)
+        index = index + i * stride
+        stride *= nb
+    sorted_index, perm = jax.lax.sort_key_val(
+        index, jnp.arange(num_points, dtype=jnp.int32)
+    )
+    # Bin bounds by search, not a scatter-add: duplicate-index scatters are slow
+    bounds = jnp.searchsorted(
+        sorted_index, jnp.arange(total_bins + 1, dtype=jnp.int32), method="scan_unrolled"
+    ).astype(jnp.int32)
+    start, counts = bounds[:-1], jnp.diff(bounds)
+    per_bin = (counts + MAX_SUBPROBLEM_SIZE - 1) // MAX_SUBPROBLEM_SIZE
+    inclusive = jnp.cumsum(per_bin)
+    num_subproblems = -(-num_points // MAX_SUBPROBLEM_SIZE) + total_bins
+    s = jnp.arange(num_subproblems, dtype=jnp.int32)
+    sub_bin = jnp.minimum(
+        jnp.searchsorted(inclusive, s, side="right", method="scan_unrolled"),
+        total_bins - 1,
+    ).astype(jnp.int32)
+    k = s - (inclusive[sub_bin] - per_bin[sub_bin])
+    sub_start = start[sub_bin] + k * MAX_SUBPROBLEM_SIZE
+    sub_n = jnp.where(
+        s < inclusive[-1],
+        jnp.minimum(MAX_SUBPROBLEM_SIZE, counts[sub_bin] - k * MAX_SUBPROBLEM_SIZE),
+        0,
+    )
+    return perm, sub_bin, sub_start.astype(jnp.int32), sub_n.astype(jnp.int32)
+
+
+#
+# Kernel
+#
+def _pow2(n):
+    return 1 << max(0, (int(n) - 1).bit_length())
+
+
+@cache
+def _subproblem_kernel(fine_shape, width, bins, num_bins, dtype, model):
+    """The kernel over `(subproblem * D * R, B)`. `model.write(axes, dtype)` gives
+    per-program lines, per-point lines and `terms`: pairs `(row, a)`, each adding the
+    `(points, row)` `row` times the product of the outer axes' `(points,)` taps
+    `k{o}_{t}`, with `dk{a}_{t}` for axis `a`'s (`a` `None`: none). In scope: `b`, `d`,
+    `r`, the constexprs `M`, `R`, `D`, `S`, the dtype `dt`, the x row's `xcol` and `zc`,
+    and per point `j`, `m`, and per axis `u{a}` and its first tap `st{a}`."""
+    ndim = len(fine_shape)
+    half = (width + 1) // 2
+    padded = [b + 2 * half for b in bins]  # grid-axis order
+    tile = math.prod(padded)
+    tile_alloc = _pow2(tile)
+    points = 32 * _SUBPROBLEM_WARPS
+    row = _pow2(width)
+    chunk = min(tile_alloc, 32 * _SUBPROBLEM_WARPS * 8)
+    size = math.prod(fine_shape)
+    axes = "xyz"[:ndim]  # x is the last grid axis
+    n_of = dict(zip(axes, fine_shape[::-1]))
+    bin_of = dict(zip(axes, bins[::-1]))
+    nb_of = dict(zip(axes, num_bins[::-1]))
+    pad_of = dict(zip(axes, padded[::-1]))
+    # tile strides, x fastest
+    tstride = {"x": 1}
+    if ndim > 1:
+        tstride["y"] = pad_of["x"]
+    if ndim > 2:
+        tstride["z"] = pad_of["x"] * pad_of["y"]
+    # Experimental: imported only when a subproblem kernel is built
+    from triton.experimental import gluon
+    from triton.experimental.gluon import language as gl
+    from triton.experimental.gluon.language.extra import libdevice as gl_libdevice
+
+    setup, per_point, terms = model.write(axes, dtype)
+
+    def value(taps):
+        out = []
+        for row_name, axis in terms:
+            factors = [f"{'dk' if o == axis else 'k'}{o}_{t}" for o, t in taps.items()]
+            out.append(
+                f"{row_name} * ({' * '.join(factors)})[:, None]" if taps else row_name
+            )
+        return " + ".join(out)
+
+    params = "".join(f"{p}, " for p in model.params)
+    L = [
+        f"def KERNEL(u, {params}perm, sub_bin, sub_start, sub_n, out, M: gl.constexpr,",
+        "           R: gl.constexpr, D: gl.constexpr, S: gl.constexpr):",
+        f"    L2: gl.constexpr = gl.BlockedLayout([1, {row}], [32, 1],"
+        f" [{_SUBPROBLEM_WARPS}, 1], [1, 0])",
+        "    PL: gl.constexpr = gl.SliceLayout(1, L2)",
+        "    CL: gl.constexpr = gl.SliceLayout(0, L2)",
+        f"    FL: gl.constexpr = gl.BlockedLayout([{max(1, chunk // points)}], [32],"
+        f" [{_SUBPROBLEM_WARPS}], [0])",
+        "    SL: gl.constexpr = gl.SwizzledSharedLayout(1, 1, 1, [0])",
+        "    s = gl.program_id(0) % S",
+        "    q = gl.program_id(0) // S",
+        "    d = q // R",
+        "    r = q % R",
+        "    b = gl.program_id(1).to(gl.int64)",
+        "    n = gl.load(sub_n + b * S + s)",
+        "    if n > 0:",
+        "        dt = u.dtype.element_ty",
+        "        bin_index = gl.load(sub_bin + b * S + s)",
+        "        p0 = gl.load(sub_start + b * S + s)",
+    ]
+    rest = "bin_index"
+    for a in axes:
+        L.append(f"        off_{a} = ({rest} % {nb_of[a]}) * {bin_of[a]}")
+        rest = f"({rest} // {nb_of[a]})"
+    L += [
+        f"        xcol = gl.arange(0, {row}, CL)",
+        f"        xok = (xcol < {width})[None, :]",
+        f"        zc = gl.zeros([{row}], dt, CL)",
+        *(f"        {line}" for line in setup),
+        f"        tile = gl.allocate_shared_memory(dt, [{tile_alloc}], SL)",
+        f"        for q0 in gl.static_range(0, {tile_alloc}, {chunk}):",
+        f"            tile.slice(q0, {chunk}).store(gl.zeros([{chunk}], dt, FL))",
+        "        gl.barrier()",
+        f"        for i0 in range(0, n, {points}):",
+        f"            offs = i0 + gl.arange(0, {points}, PL)",
+        "            m = offs < n",
+        "            j = gl.load(perm + b * M + p0 + offs, mask=m, other=0)",
+    ]
+    for k, a in enumerate(axes):
+        L += [
+            f"            u{a} = gl.load(u + (b * {ndim} + {k}) * M + j, mask=m,"
+            " other=0.0)",
+            f"            st{a} = gl.ceil(u{a} - {width / 2!r})",
+            f"            s{a} = st{a}.to(gl.int32) - off_{a} + {half}",
+        ]
+    L += [f"            {line}" for line in per_point]
+    base = " + ".join(f"s{a} * {tstride[a]}" for a in axes)
+    L += [
+        f"            base = gl.reshape(({base})[:, None] + xcol[None, :],"
+        f" [{points * row}])",
+        f"            mm = gl.reshape(m[:, None] & xok, [{points * row}])",
+    ]
+    outer = axes[1:]
+    for taps in itertools.product(range(width), repeat=len(outer)):
+        shift = sum(t * tstride[a] for a, t in zip(outer, taps))
+        L.append(
+            "            tile.atomic_scatter_add(gl.reshape("
+            f"{value(dict(zip(outer, taps)))}, [{points * row}]),"
+            f" base + {shift}, axis=0, mask=mm)"
+        )
+    L += ["        gl.barrier()", f"        fq = gl.arange(0, {chunk}, FL)"]
+    L.append(f"        for q0 in gl.static_range(0, {tile_alloc}, {chunk}):")
+    L.append("            qq = fq + q0")
+    rest = "qq"
+    for a in axes:
+        L.append(f"            g{a} = {rest} % {pad_of[a]} + off_{a} - {half}")
+        rest = f"({rest} // {pad_of[a]})"
+        L.append(f"            g{a} = g{a} % {n_of[a]}")
+        L.append(f"            g{a} = gl.where(g{a} < 0, g{a} + {n_of[a]}, g{a})")
+    flat = "gx"
+    if ndim > 1:
+        flat = f"gy * {n_of['x']} + gx"
+    if ndim > 2:
+        flat = f"(gz * {n_of['y']} + gy) * {n_of['x']} + gx"
+    L += [
+        "            v = tile.slice(q0, " + str(chunk) + ").load(FL)",
+        f"            ok = (qq < {tile}) & (v != 0)",
+        f"            gl.atomic_add(out + (b * D * R + q) * {size} + {flat}, v,"
+        " mask=ok, sem='relaxed')",
+    ]
+    name = f"{model.name}_{next(_counter)}"
+    text = "\n".join(L).replace("def KERNEL", f"def {name}") + "\n"
+    # `Writer.apply`'s `tl.` and `libdevice.` names, as Gluon's
+    namespace = {"gl": gl, "tl": gl, "libdevice": gl_libdevice}
+    return _compile(name, text, gluon.jit, namespace)

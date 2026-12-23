@@ -1283,6 +1283,18 @@ def test_jax_finufft_branch_agrees(monkeypatch, shape, fft_ordered):
 
 
 @pytest.mark.skipif(jax_finufft is None, reason="jax-finufft not installed")
+@pytest.mark.parametrize(
+    "method, gpu_method", [(None, 0), ("nupts-driven", 1), ("subprob", 2)]
+)
+def test_spread_method_sets_jax_finufft_gpu_method(monkeypatch, method, gpu_method):
+    """cuFINUFFT's methods 1 and 2; unset, jax-finufft's default."""
+    monkeypatch.setattr(nufft_api, "CRYOJAX_SPREAD_METHOD", method)
+    for upsample_factor in ("auto", 2.0):
+        opts = nufft_api._make_jax_finufft_opts(upsample_factor)
+        assert opts.gpu_method == gpu_method and opts.modeord
+
+
+@pytest.mark.skipif(jax_finufft is None, reason="jax-finufft not installed")
 @pytest.mark.parametrize("name", ["dispatch_nufft1", "dispatch_nufft2"])
 def test_jax_finufft_does_not_mutate_options(monkeypatch, name):
     from jax_finufft.options import Opts

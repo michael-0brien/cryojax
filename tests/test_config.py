@@ -15,3 +15,39 @@ def test_enable_pallas_warns_and_still_applies(monkeypatch, value, expected):
     finally:
         monkeypatch.undo()
         importlib.reload(config)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (None, None),
+        ("", None),
+        ("nupts-driven", "nupts-driven"),
+        ("subprob", "subprob"),
+        ("0", None),
+        ("1", "nupts-driven"),
+        ("2", "subprob"),
+    ],
+)
+def test_spread_method(monkeypatch, value, expected):
+    if value is None:
+        monkeypatch.delenv("CRYOJAX_SPREAD_METHOD", raising=False)
+    else:
+        monkeypatch.setenv("CRYOJAX_SPREAD_METHOD", value)
+    try:
+        importlib.reload(config)
+        assert config.CRYOJAX_SPREAD_METHOD == expected
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
+
+
+@pytest.mark.parametrize("value", ["output-driven", "3"])
+def test_spread_method_rejects_unknown(monkeypatch, value):
+    monkeypatch.setenv("CRYOJAX_SPREAD_METHOD", value)
+    try:
+        with pytest.raises(ValueError, match="CRYOJAX_SPREAD_METHOD"):
+            importlib.reload(config)
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)

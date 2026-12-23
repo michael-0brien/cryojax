@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Complex, Float
 
-from ..._config import CRYOJAX_FINUFFT_BACKEND
+from ..._config import CRYOJAX_FINUFFT_BACKEND, CRYOJAX_SPREAD_METHOD
 from ..._internal import match_varying_axes
 from ...jax_util import FloatLike
 from .._internal import resolve_enable_gpu_kernels
@@ -59,9 +59,14 @@ def dispatch_nufft1(
     The modes are those of `jax.numpy.fft.rfftn`: `fftfreq` order on the full axes and
     `0 .. n_x // 2` on the last, so a point on the grid gives the `rfftn` of a unit delta
     at that pixel. The backend is set by the `CRYOJAX_FINUFFT_BACKEND` environment
-    variable: `"native"` (default) or `"jax-finufft"`. Differentiable in reverse mode,
-    including forward-over-reverse (HVPs); on the native backend, `jax.jvp` and
-    `jax.jacfwd` are not supported.
+    variable: `"native"` (default) or `"jax-finufft"`. On a GPU, the spreading method is
+    set by the `CRYOJAX_SPREAD_METHOD` environment variable, cuFINUFFT's `gpu_method` by
+    name or number: `"nupts-driven"` (1) or `"subprob"` (2; by subproblems in shared
+    memory, faster for large float32 problems); unset, empty or 0, the backend's default
+    (`"nupts-driven"` for the native GPU kernels). With jax-finufft, it is `gpu_method`
+    for both transform types.
+    Differentiable in reverse mode, including forward-over-reverse (HVPs); on the native
+    backend, `jax.jvp` and `jax.jacfwd` are not supported.
 
     **Arguments:**
 
@@ -596,9 +601,12 @@ def _is_fft_ordered(opts, finufft_type):
 
 def _make_jax_finufft_opts(upsample_factor):
     assert Opts is not None
-    if upsample_factor == "auto":
-        return Opts(modeord=True)
-    return Opts(modeord=True, upsampfac=upsample_factor, gpu_upsampfac=upsample_factor)
+    kwargs = {}
+    if CRYOJAX_SPREAD_METHOD is not None:
+        kwargs["gpu_method"] = {"nupts-driven": 1, "subprob": 2}[CRYOJAX_SPREAD_METHOD]
+    if upsample_factor != "auto":
+        kwargs.update(upsampfac=upsample_factor, gpu_upsampfac=upsample_factor)
+    return Opts(modeord=True, **kwargs)
 
 
 def _check_jax_finufft():

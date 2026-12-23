@@ -9,6 +9,7 @@ each wrapper's `jax.custom_jvp` tangent is a tangent-only kernel, specialized on
 symbolic zeros and batched over directions.
 """
 
+import dataclasses
 import itertools
 import math
 from functools import cache, partial
@@ -19,8 +20,9 @@ import numpy as np
 from jax.custom_batching import custom_vmap
 from jaxtyping import Array, Float
 
+from ..._config import CRYOJAX_SPREAD_METHOD
 from .._internal import add, batchable, choose_block_size, is_zero, mul
-from .._triton import Writer, launch
+from .._triton import Value, Writer, launch, spread_by_subproblems
 from .kernel import PSWFKernel, derivative_coefficients
 
 
@@ -190,6 +192,12 @@ def _spread(u, c, fine_shape, kernel_key):
     size = math.prod(fine_shape)
     if num_grids == 0 or num_points == 0:
         return jnp.zeros((num_grids, *fine_shape), dtype)
+    if CRYOJAX_SPREAD_METHOD == "subprob":
+        model = _Scatter(kernel_key, None)
+        (out,) = spread_by_subproblems(
+            u[None], [c[None]], fine_shape, kernel_key[0], model, num_grids, 1
+        )
+        return out
     block_size = choose_block_size(kernel_key[0], len(fine_shape))
     build = partial(
         _make_spread_kernel, fine_shape, kernel_key, num_grids, block_size, num_points
@@ -257,6 +265,21 @@ def _spread_tangent(u, c, tangents, nonzero, fine_shape, kernel_key):
     num_directions = (tc if tu is None else tu).shape[0]
     if num_grids == 0 or num_points == 0:
         return jnp.zeros((num_directions, num_grids, *fine_shape), dtype)
+    if CRYOJAX_SPREAD_METHOD == "subprob":
+        # tu as (D, d, M): one axis's components contiguous
+        operands = [c, jnp.swapaxes(tu, 1, 2)] if tu is not None else []
+        operands += [tc] if tc is not None else []
+        model = _Scatter(kernel_key, nonzero)
+        (out,) = spread_by_subproblems(
+            u[None],
+            [x[None] for x in operands],
+            fine_shape,
+            kernel_key[0],
+            model,
+            num_grids,
+            num_directions,
+        )
+        return out.reshape(num_directions, num_grids, *fine_shape)
     block_size = choose_block_size(kernel_key[0], ndim)
     operands = [*u.T]
     if tu is not None:
@@ -720,3 +743,88 @@ def _make_interp_tangent_kernel(
         for axis_rows, gradient in zip(tu_bar_rows, gradients):
             w.store_point("tu_bar", gradient, axis_rows[d], num_points)
     return w.compile()
+
+
+#
+# Spreading by subproblems (`CRYOJAX_SPREAD_METHOD="subprob"`)
+#
+@dataclasses.dataclass(frozen=True)
+class _Scatter:
+    """`spread_by_subproblems`' model of the scatter (`nonzero` `None`, operand `c`
+    `(R, M)`) or its tangent for `nonzero = (tu, tc)` (operands `c` if `tu`, `tu`
+    `(D, d, M)`, `tc` `(D, R, M)`): direction `d`, grid `r` gets
+    `sum_j tc[d, r, j] phi + c[r, j] tu[d, j] . grad phi`, by the product rule along each
+    axis as `_make_spread_tangent_kernel`."""
+
+    kernel_key: tuple[int, int, bytes]
+    nonzero: tuple[bool, bool] | None
+
+    @property
+    def name(self):
+        return (
+            "nufft_spread_subprob"
+            if self.nonzero is None
+            else "nufft_spread_tangent_subprob"
+        )
+
+    @property
+    def params(self):
+        if self.nonzero is None:
+            return ("c",)
+        nonzero_u, nonzero_c = self.nonzero
+        return ("c", "tu") * nonzero_u + ("tc",) * nonzero_c
+
+    def write(self, axes, dtype):
+        width, _, _ = self.kernel_key
+        polys, dpolys = (_tap_polynomials(self.kernel_key, m) for m in (0, 1))
+        nonzero_u, nonzero_c = self.nonzero or (False, False)
+        ndim, outer = len(axes), axes[1:]
+        setup = (
+            _horner_rows("cf", polys, width)
+            + _horner_rows("df", dpolys, width) * nonzero_u
+        )
+        w = Writer.expressions()
+        if self.nonzero is None or nonzero_u:
+            w.emit("cv = gl.load(c + (b * R + r) * M + j, mask=m, other=0.0)")
+        z = {}
+        for k, a in enumerate(axes):
+            z[a] = w.let(f"2 * (st{a} - (u{a} - {width / 2!r})) - 1")
+            if nonzero_u:
+                w.emit(
+                    f"t{a} = gl.load(tu + ((b * D + d) * {ndim} + {k}) * M + j,"
+                    " mask=m, other=0.0)"
+                )
+        zx = Value(w, f"{z['x'].name}[:, None]")
+        kx = _horner([Value(w, f"cf{p}") for p in range(len(polys[0]))], zx)
+        for a in outer:
+            for t in range(width):
+                w.emit(f"k{a}_{t} = {_horner(polys[t], z[a]).name}")
+                if nonzero_u:
+                    w.emit(f"dk{a}_{t} = {_horner(dpolys[t], z[a]).name}")
+        if self.nonzero is None:
+            ckx = Value(w, "cv[:, None]") * kx
+        else:
+            ckx, ck = None, {}
+            if nonzero_u:
+                dkx = _horner([Value(w, f"df{p}") for p in range(len(dpolys[0]))], zx)
+                ckx = Value(w, "(cv * tx)[:, None]") * dkx
+                ck = {a: Value(w, f"(cv * t{a})[:, None]") * kx for a in outer}
+            if nonzero_c:
+                w.emit(
+                    "tcv = gl.load(tc + ((b * D + d) * R + r) * M + j, mask=m, other=0.0)"
+                )
+                ckx = add(ckx, Value(w, "tcv[:, None]") * kx)
+        terms = [(ckx.name, None)]
+        terms += [(ck[a].name, a) for a in outer if nonzero_u]
+        return setup, w.lines, terms
+
+
+def _horner_rows(name, polys, width):
+    """`name{p}` `(1, row)`: each x tap's coefficient of power index `p`."""
+    lines = []
+    for p in range(len(polys[0])):
+        expr = "zc"
+        for tap in reversed(range(width)):
+            expr = f"gl.where(xcol == {tap}, zc + {polys[tap][p]!r}, {expr})"
+        lines.append(f"{name}{p} = ({expr})[None, :]")
+    return lines

@@ -20,6 +20,8 @@ compilation cache actually do its job across the `scalar_variance` /
 `enable_gpu_kernels` parametrizations that share a compiled kernel.
 """
 
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -74,6 +76,20 @@ def points_3d():
     amplitude = jax.random.normal(jax.random.fold_in(key, 3), (m,)) * 2 + 3
     variance = jnp.abs(jax.random.normal(jax.random.fold_in(key, 4), (m,))) * 0.3 + 0.4
     return x, y, z, amplitude, variance, voxel_size, (nz, ny, nx)
+
+
+def _use_spread_method(monkeypatch, method):
+    """Set the scatter's spreading method, retracing compiled functions."""
+    monkeypatch.setattr(gpu_kernels, "CRYOJAX_SPREAD_METHOD", method)
+    jax.clear_caches()
+
+
+@pytest.fixture(params=[None, pytest.param("subprob", marks=requires_gpu)])
+def spread_method(request, monkeypatch):
+    """The scatter tests run with both spreading methods; the gathers are the same."""
+    _use_spread_method(monkeypatch, request.param)
+    yield request.param
+    jax.clear_caches()
 
 
 # ── Module-level jitted wrappers (see module docstring for why) ─────────────
@@ -258,7 +274,9 @@ def test_gpu_kernels_bwd_2d_matches_pure_jax(points_2d, use_erf, scalar_variance
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_gpu_kernels_fwd_2d_matches_pure_jax(points_2d, use_erf, scalar_variance):
+def test_gpu_kernels_fwd_2d_matches_pure_jax(
+    spread_method, points_2d, use_erf, scalar_variance
+):
     x, y, amplitude, variance, pixel_size, shape = points_2d
     if scalar_variance:
         variance = variance[0]
@@ -276,7 +294,9 @@ def test_gpu_kernels_fwd_2d_matches_pure_jax(points_2d, use_erf, scalar_variance
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_gpu_kernels_fwd_3d_matches_pure_jax(points_3d, use_erf, scalar_variance):
+def test_gpu_kernels_fwd_3d_matches_pure_jax(
+    spread_method, points_3d, use_erf, scalar_variance
+):
     x, y, z, amplitude, variance, voxel_size, shape = points_3d
     if scalar_variance:
         variance = variance[0]
@@ -299,7 +319,7 @@ def test_gpu_kernels_fwd_3d_matches_pure_jax(points_3d, use_erf, scalar_variance
 @pytest.mark.parametrize("scalar_variance", [False, True])
 @pytest.mark.parametrize("enable_gpu_kernels_key", ["full", "fwd_only", "bwd_only"])
 def test_gpu_kernels_2d_grads_match_pure_jax(
-    points_2d, use_erf, scalar_variance, enable_gpu_kernels_key
+    spread_method, points_2d, use_erf, scalar_variance, enable_gpu_kernels_key
 ):
     # Regression coverage for two real bugs caught here (both now fixed,
     # see `gpu_kernels.py` and the `kernels-triton-gotchas` project note):
@@ -350,7 +370,7 @@ def test_gpu_kernels_2d_grads_match_pure_jax(
 @pytest.mark.parametrize("scalar_variance", [False, True])
 @pytest.mark.parametrize("enable_gpu_kernels_key", ["full", "fwd_only", "bwd_only"])
 def test_gpu_kernels_3d_grads_match_pure_jax(
-    points_3d, use_erf, scalar_variance, enable_gpu_kernels_key
+    spread_method, points_3d, use_erf, scalar_variance, enable_gpu_kernels_key
 ):
     # See `test_gpu_kernels_2d_grads_match_pure_jax` for context.
     x, y, z, amplitude, variance, voxel_size, shape = points_3d
@@ -425,7 +445,7 @@ def _random_tangents(key, primals):
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_gpu_kernels_fwd_2d_jvp_matches_pure_jax(use_erf, scalar_variance):
+def test_gpu_kernels_fwd_2d_jvp_matches_pure_jax(spread_method, use_erf, scalar_variance):
     from cryojax.ndimage._spreading import gpu_kernels
     from cryojax.ndimage._spreading.spread import spread_2d_impl
 
@@ -453,7 +473,9 @@ def test_gpu_kernels_fwd_2d_jvp_matches_pure_jax(use_erf, scalar_variance):
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_gpu_kernels_2d_hvp_matches_pure_jax(points_2d, use_erf, scalar_variance):
+def test_gpu_kernels_2d_hvp_matches_pure_jax(
+    spread_method, points_2d, use_erf, scalar_variance
+):
     """Forward-over-reverse through the public API: what a Hessian-vector product
     in an optimizer actually asks for."""
     x, y, amplitude, variance, pixel_size, shape = points_2d
@@ -515,7 +537,7 @@ def test_gpu_kernels_bwd_2d_jvp_matches_pure_jax(use_erf, scalar_variance):
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
-def test_gpu_kernels_2d_jvp_specialized_on_symbolic_zeros(use_erf):
+def test_gpu_kernels_2d_jvp_specialized_on_symbolic_zeros(spread_method, use_erf):
     """The two nonzero patterns an optimizer's shared-parameter HVP produces: a scatter
     tangent only in `pixel_size`, and a gather tangent only in the cotangent `g`."""
     from cryojax.ndimage._spreading import gpu_kernels
@@ -557,7 +579,7 @@ def test_gpu_kernels_2d_jvp_specialized_on_symbolic_zeros(use_erf):
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
-def test_gpu_kernels_2d_hvp_float32(points_2d, use_erf):
+def test_gpu_kernels_2d_hvp_float32(spread_method, points_2d, use_erf):
     """Production runs the kernels in float32; the file's history has a dtype-lowering
     bug, so the rules get their own float32 run."""
     x, y, amplitude, variance, pixel_size, shape = points_2d
@@ -598,7 +620,7 @@ def _index_points_3d(key, m, nz, ny, nx):
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_gpu_kernels_fwd_3d_jvp_matches_pure_jax(use_erf, scalar_variance):
+def test_gpu_kernels_fwd_3d_jvp_matches_pure_jax(spread_method, use_erf, scalar_variance):
     from cryojax.ndimage._spreading import gpu_kernels
     from cryojax.ndimage._spreading.spread import spread_3d_impl
 
@@ -658,7 +680,7 @@ def test_gpu_kernels_bwd_3d_jvp_matches_pure_jax(use_erf, scalar_variance):
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
-def test_gpu_kernels_3d_hvp_matches_pure_jax(points_3d, use_erf):
+def test_gpu_kernels_3d_hvp_matches_pure_jax(spread_method, points_3d, use_erf):
     x, y, z, amplitude, variance, voxel_size, shape = points_3d
     n_spread = 5
     target = jax.random.normal(jax.random.PRNGKey(21), shape)
@@ -702,6 +724,17 @@ def _gpu_kernel_calls(fn, *args):
     """Every kernel call in `fn`'s traced program, as
     `(n_outputs, out_shape, n_grid_axes)`."""
     found = []
+    for eqn in _gpu_kernel_eqns(fn, *args):
+        # The scatter's zeros buffer is a ref it adds into
+        outs = [v.aval.inner_aval for v in eqn.invars if hasattr(v.aval, "inner_aval")]
+        outs += [v.aval for v in eqn.outvars]
+        found.append((len(outs), outs[-1].shape, len(eqn.params["grid"])))
+    return found
+
+
+def _gpu_kernel_eqns(fn, *args):
+    """Every kernel call in `fn`'s traced program."""
+    found = []
 
     def walk(v):
         if isinstance(v, _jax_core.ClosedJaxpr):
@@ -718,12 +751,7 @@ def _gpu_kernel_calls(fn, *args):
     def visit(jaxpr):
         for eqn in jaxpr.eqns:
             if eqn.primitive.name == "triton_kernel_call":
-                # The scatter's zeros buffer is a ref it adds into
-                outs = [
-                    v.aval.inner_aval for v in eqn.invars if hasattr(v.aval, "inner_aval")
-                ]
-                outs += [v.aval for v in eqn.outvars]
-                found.append((len(outs), outs[-1].shape, len(eqn.params["grid"])))
+                found.append(eqn)
             for v in eqn.params.values():
                 walk(v)
 
@@ -805,7 +833,7 @@ def _direction_tangents(key, primals, n_directions):
 @pytest.mark.parametrize("scalar_variance", [False, True])
 @pytest.mark.parametrize("n_directions", [1, 2, 3, 11])
 def test_gpu_kernels_spread_jvp_2d_over_directions_matches_pure_jax(
-    use_erf, scalar_variance, n_directions
+    spread_method, use_erf, scalar_variance, n_directions
 ):
     from cryojax.ndimage._spreading import gpu_kernels
     from cryojax.ndimage._spreading.spread import spread_2d_impl
@@ -882,7 +910,9 @@ def test_gpu_kernels_spread_vjp_jvp_2d_over_directions_matches_pure_jax(
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
-def test_gpu_kernels_2d_directions_specialized_on_the_nonzero_pattern(use_erf):
+def test_gpu_kernels_2d_directions_specialized_on_the_nonzero_pattern(
+    spread_method, use_erf
+):
     """Directions that move only the cotangent (an `ac`/`bf`-like border) and only
     `pixel_size` (a `ps`-like border)."""
     from cryojax.ndimage._spreading import gpu_kernels
@@ -975,7 +1005,7 @@ def test_tangent_map_launches_one_multi_direction_kernel_per_kind(
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("n_directions", [1, 3])
-def test_linearized_hvp_2d_matches_pure_jax(use_erf, n_directions):
+def test_linearized_hvp_2d_matches_pure_jax(spread_method, use_erf, n_directions):
     """The optimizer's composition: gradient once, then the tangent map in the needed
     directions, against the pure-JAX backend doing the same."""
     loss_p, p = _hvp_loss_2d(use_erf, enable_gpu_kernels=True)
@@ -1006,7 +1036,7 @@ def test_reverse_mode_never_enters_the_direction_path():
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("n_directions", [2, 3])
-def test_public_vmapped_hvp_2d_matches_pure_jax(use_erf, n_directions):
+def test_public_vmapped_hvp_2d_matches_pure_jax(spread_method, use_erf, n_directions):
     loss_p, p = _hvp_loss_2d(use_erf, enable_gpu_kernels=True)
     loss_r, _ = _hvp_loss_2d(use_erf, enable_gpu_kernels=False)
     dirs = _direction_tangents(jax.random.PRNGKey(35), p, n_directions)
@@ -1022,7 +1052,7 @@ def test_public_vmapped_hvp_2d_matches_pure_jax(use_erf, n_directions):
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("n_directions", [1, 3, 11])
 def test_gpu_kernels_spread_jvp_3d_over_directions_matches_pure_jax(
-    use_erf, n_directions
+    spread_method, use_erf, n_directions
 ):
     from cryojax.ndimage._spreading import gpu_kernels
     from cryojax.ndimage._spreading.spread import spread_3d_impl
@@ -1092,7 +1122,7 @@ def test_gpu_kernels_spread_vjp_jvp_3d_over_directions_matches_pure_jax(
 
 @requires_gpu
 @pytest.mark.parametrize("n_directions", [2, 3])
-def test_public_vmapped_hvp_3d_matches_pure_jax(points_3d, n_directions):
+def test_public_vmapped_hvp_3d_matches_pure_jax(spread_method, points_3d, n_directions):
     x, y, z, amplitude, variance, voxel_size, shape = points_3d
     n_spread = 5
     target = jax.random.normal(jax.random.PRNGKey(42), shape)
@@ -1116,7 +1146,7 @@ def test_public_vmapped_hvp_3d_matches_pure_jax(points_3d, n_directions):
 
 @requires_gpu
 @pytest.mark.parametrize("n_directions", [1, 3])
-def test_linearized_hvp_3d_matches_pure_jax(points_3d, n_directions):
+def test_linearized_hvp_3d_matches_pure_jax(spread_method, points_3d, n_directions):
     x, y, z, amplitude, variance, voxel_size, shape = points_3d
     n_spread = 5
     target = jax.random.normal(jax.random.PRNGKey(45), shape)
@@ -1145,6 +1175,107 @@ def test_linearized_hvp_3d_matches_pure_jax(points_3d, n_directions):
         assert jnp.allclose(q, r, atol=1e-3, rtol=1e-3)
 
 
+# ── Spreading by subproblems (`CRYOJAX_SPREAD_METHOD="subprob"`) ──────────────
+#
+# The tests above run the scatter with both methods against pure JAX; these compare
+# the methods directly, over every nonzero pattern and under `jax.vmap`.
+
+
+def _nupts_driven_and_subprob(monkeypatch, fn, *args):
+    """`fn(*args)` spread nupts-driven, then by subproblems."""
+    out = []
+    for method in (None, "subprob"):
+        _use_spread_method(monkeypatch, method)
+        out.append(np.asarray(fn(*args)))
+    return out
+
+
+def _subproblem_problem(ndim, dtype, num=3000, seed=0):
+    rng = np.random.default_rng(seed)
+    shape = (40, 36) if ndim == 2 else (18, 16, 20)
+    coords = [rng.uniform(-3, n + 3, num) for n in shape[::-1]]
+    primals = (*coords, rng.normal(size=num), rng.uniform(0.5, 2.0, num), 0.9)
+    return shape, tuple(jnp.asarray(p, dtype) for p in primals)
+
+
+def _relative_error(actual, expected):
+    return np.linalg.norm(actual - expected) / np.linalg.norm(expected)
+
+
+# Which primals have a tangent: (coordinates..., amplitude, variance, pixel size)
+_NONZERO_PATTERNS = {
+    "all": lambda ndim: (True,) * (ndim + 3),
+    "one_coordinate": lambda ndim: (False, True) + (False,) * (ndim + 1),
+    "amplitude": lambda ndim: (False,) * ndim + (True, False, False),
+    "variance": lambda ndim: (False,) * ndim + (False, True, False),
+    "pixel_size": lambda ndim: (False,) * ndim + (False, False, True),
+}
+
+
+@requires_gpu
+@pytest.mark.parametrize("pattern", [None, *_NONZERO_PATTERNS])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_subprob_spread_matches_nupts_driven(monkeypatch, ndim, dtype, pattern):
+    """The scatter (`pattern` `None`) and its tangent in three directions."""
+    shape, primals = _subproblem_problem(ndim, dtype)
+    if pattern is None:
+        fn = partial(gpu_kernels._spread, shape, primals[:ndim], *primals[ndim:])
+    else:
+        nonzero = _NONZERO_PATTERNS[pattern](ndim)
+        rng = np.random.default_rng(1)
+        tangents = tuple(
+            jnp.asarray(rng.normal(size=(3, *jnp.shape(p))), dtype)
+            for p, is_nonzero in zip(primals, nonzero)
+            if is_nonzero
+        )
+        fn = partial(gpu_kernels._spread_tangent, shape, primals, tangents, nonzero)
+    expected, actual = _nupts_driven_and_subprob(monkeypatch, fn, 5, True)
+    assert actual.shape == expected.shape and actual.dtype == expected.dtype
+    assert _relative_error(actual, expected) <= (1e-5 if dtype == np.float32 else 1e-12)
+
+
+@requires_gpu
+@pytest.mark.parametrize("jvp", [False, True])
+@pytest.mark.parametrize("shared_widths", [False, True])
+def test_subprob_spread_under_vmap(monkeypatch, shared_widths, jvp):
+    """Three point sets, the variance and pixel size batched or shared."""
+    shape, primals = _subproblem_problem(2, np.float64, num=700)
+    rng = np.random.default_rng(2)
+    batched = (True, True, True, not shared_widths, not shared_widths)
+    in_axes = tuple(0 if b else None for b in batched)
+    primals = tuple(
+        p + rng.normal(scale=0.1, size=(3, *jnp.shape(p))) if b else p
+        for p, b in zip(primals, batched)
+    )
+    spread = partial(
+        gpu_kernels.spread_2d, ny=shape[0], nx=shape[1], n_spread=5, use_erf=True
+    )
+    if jvp:
+        tangents = tuple(jnp.asarray(rng.normal(size=jnp.shape(p))) for p in primals)
+        fn = jax.vmap(lambda p, t: jax.jvp(spread, p, t)[1], in_axes=(in_axes, in_axes))
+        args = (primals, tangents)
+    else:
+        fn = jax.vmap(lambda *p: spread(*p), in_axes=in_axes)
+        args = primals
+    expected, actual = _nupts_driven_and_subprob(monkeypatch, fn, *args)
+    assert _relative_error(actual, expected) <= 1e-12
+
+
+@requires_gpu
+def test_subprob_hvp_runs_no_nupts_driven_scatter(monkeypatch):
+    """With "subprob", an HVP scatters, primal and tangent, only by subproblems."""
+    _use_spread_method(monkeypatch, "subprob")
+    loss, primals = _hvp_loss_2d(True, True)
+
+    def hvp():
+        return jax.jvp(jax.grad(loss), (primals,), (primals,))
+
+    names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(hvp)}
+    assert {"spread_subprob", "spread_tangent_subprob"} <= names
+    assert not names & {"spread", "spread_tangent"}
+
+
 # ── Under `shard_map` ────────────────────────────────────────────────────────
 
 
@@ -1157,7 +1288,9 @@ def test_linearized_hvp_3d_matches_pure_jax(points_3d, n_directions):
         pytest.param(True, marks=requires_gpu),
     ],
 )
-def test_gradients_under_shard_map_match_unsharded(ndim, enable_gpu_kernels):
+def test_gradients_under_shard_map_match_unsharded(
+    spread_method, ndim, enable_gpu_kernels
+):
     """A batch of point sets split over every device, the amplitudes, variance and
     pixel size shared, with `check_vma=True`: the shared inputs' cotangents are summed
     over the devices, as JAX's own transpose of a shared input does."""

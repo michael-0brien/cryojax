@@ -7,6 +7,9 @@ via `segment_sum`), this backend never holds more than `O(block_size *
 n_spread^d)` at once per kernel program, for a total footprint of `O(M)`
 across the whole call.
 
+With `CRYOJAX_SPREAD_METHOD="subprob"` (cuFINUFFT's `gpu_method=2`), the scatter and
+its tangent spread by subproblems in shared memory (`_triton.spread_by_subproblems`).
+
 The primal (`spread_{2,3}d`) scatters, so it needs atomics (only
 available on the Triton backend). Its VJP (`spread_vjp_{2,3}d`) is
 a pure gather (the adjoint of spreading is interpolation, exactly as in
@@ -36,6 +39,7 @@ Implementation notes:
   unrolled: unrolling makes compile time scale with `n_spread**ndim`.
 """
 
+import dataclasses
 import math
 import operator
 from functools import cache, partial, reduce
@@ -44,6 +48,7 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array
 
+from ..._config import CRYOJAX_SPREAD_METHOD
 from .._internal import (
     add,
     batchable,
@@ -54,7 +59,7 @@ from .._internal import (
     neg,
     tangent_operands,
 )
-from .._triton import Writer, launch
+from .._triton import Value, Writer, launch, spread_by_subproblems
 
 
 # ============================================================================
@@ -121,12 +126,8 @@ def _kernel_weight_and_grads(
 # first, the coordinates are passed `(i, j, k)` = `(x, y, z)`
 # ============================================================================
 #
-# TODO(output-driven): FINUFFT's own `gpu_method=0` ("auto") default
-# picks `subprob` (`gpu_method=2`), not `nupts-driven`, for NUFFT type-1
-# (spread) specifically. A bin-sorted, tile-local-accumulation follow-up
-# ("Milestone B" / output-driven) was tried in this project's history and
-# found conclusively worse than nupts-driven on every axis benchmarked --
-# see project memory. Don't revisit without new information.
+# With `CRYOJAX_SPREAD_METHOD="subprob"`, the scatter and its tangent spread by
+# subproblems instead (`_Scatter`, below); the gathers are these.
 
 _COORDINATES = ("i", "j", "k")
 
@@ -481,6 +482,9 @@ def _primal_operands(coords, amplitude, variance, pixel_size):
 
 def _spread(shape, coords, amplitude, variance, pixel_size, n_spread, use_erf):
     operands = _primal_operands(coords, amplitude, variance, pixel_size)
+    if CRYOJAX_SPREAD_METHOD == "subprob":
+        model = _Scatter(n_spread, use_erf, None)
+        return _scatter_by_subproblems(shape, operands, (), model, 1)[0]
     (out,) = _launch(
         _make_spread_kernel,
         shape,
@@ -492,6 +496,94 @@ def _spread(shape, coords, amplitude, variance, pixel_size, n_spread, use_erf):
         "spread",
     )
     return out.reshape(shape)
+
+
+def _scatter_by_subproblems(shape, operands, tangents, model, n_directions):
+    """`(n_directions, *shape)`, the kernels' `operands` and `tangents` spread by
+    `model`."""
+    ndim = len(shape)
+    u = jnp.stack(operands[:ndim], axis=-1)
+    rest = [x[None] for x in (*operands[ndim:], *tangents)]
+    (out,) = spread_by_subproblems(
+        u[None], rest, shape, model.n_spread, model, 1, n_directions
+    )
+    return out.reshape(n_directions, *shape)
+
+
+@dataclasses.dataclass(frozen=True)
+class _Scatter:
+    """`spread_by_subproblems`' model of the scatter (`nonzero` `None`) or its tangent,
+    `nonzero` aligned with the primals: as `_make_spread_kernel` and
+    `_make_spread_tangent_kernel`, from their operands."""
+
+    n_spread: int
+    use_erf: bool
+    nonzero: tuple[bool, ...] | None
+
+    @property
+    def name(self):
+        return "spread_subprob" if self.nonzero is None else "spread_tangent_subprob"
+
+    @property
+    def params(self):
+        if self.nonzero is None:
+            return ("amp", "var", "pix")
+        names = (*_COORDINATES[: len(self.nonzero) - 3], "amp", "var", "pix")
+        return ("amp", "var", "pix", *_tangent_params(names, self.nonzero))
+
+    def write(self, axes, dtype):
+        # A parameter `p`'s value is `{p}v`; `pix` and its tangent are per program
+        w = Writer.expressions()
+        setup = ["pixv = gl.load(pix + b)"]
+        for p in self.params:
+            if p == "t_pix":
+                setup.append("t_pixv = gl.load(t_pix + b * D + d)")
+            elif p != "pix":
+                offset = "b * M + j" if p in ("amp", "var") else "(b * D + d) * M + j"
+                other = 1.0 if p == "var" else 0.0
+                w.emit(f"{p}v = gl.load({p} + {offset}, mask=m, other={other})")
+        nonzero = self.nonzero or (False,) * (len(axes) + 3)
+        *_, nonzero_amp, nonzero_var, nonzero_pix = nonzero
+        product_rule = any(nonzero[: len(axes)]) or nonzero_var or nonzero_pix
+        fn = _kernel_weight_and_grads if product_rule else _kernel_weight
+        fn = partial(fn, use_erf=self.use_erf)
+
+        def per_point(name, x_row):
+            # `{name}v`, or its x row `(points, row)`
+            return Value(w, f"{name}v[:, None]" if x_row else f"{name}v")
+
+        def weight(z, k, x_row):
+            """Axis `k`'s weight at `z` and, with the product rule, its tangent."""
+            args = (z, per_point("var", x_row), Value(w, "pixv"))
+            if not product_rule:
+                return w.apply(fn, args, dtype), None
+            value, *grads = w.apply(fn, args, dtype)
+            coordinate = _COORDINATES[k]
+            tangents = (
+                per_point(f"t_{coordinate}", x_row) if nonzero[k] else None,
+                per_point("t_var", x_row) if nonzero_var else None,
+                Value(w, "t_pixv") if nonzero_pix else None,
+            )
+            return value, _weight_tangent(*grads, *tangents)
+
+        zx = w.let("(stx[:, None] + xcol.to(dt)[None, :]) - ux[:, None]")
+        wx, twx = weight(zx, 0, True)
+        awx = per_point("amp", True) * wx
+        if self.nonzero is None:
+            ckx = awx
+        else:
+            tamp = per_point("t_amp", True) if nonzero_amp else None
+            ckx = add(mul(tamp, wx), mul(per_point("amp", True), twx))
+        terms = [] if ckx is None else [(ckx.name, None)]
+        for k, a in enumerate(axes[1:], start=1):
+            for t in range(self.n_spread):
+                kt, dkt = weight(w.let(f"(st{a} + {t}) - u{a}"), k, False)
+                w.emit(f"k{a}_{t} = {kt.name}")
+                if dkt is not None:
+                    w.emit(f"dk{a}_{t} = {dkt.name}")
+            if dkt is not None:
+                terms.append((awx.name, a))
+        return setup, w.lines, terms
 
 
 def _spread_vjp(shape, res, g, n_spread, use_erf):
@@ -527,6 +619,9 @@ def _spread_tangent(shape, primals, nonzero_tangents, nonzero, n_spread, use_erf
         [n for n, nz in zip(names, nonzero) if nz],
         operands[0].dtype,
     )
+    if CRYOJAX_SPREAD_METHOD == "subprob":
+        model = _Scatter(n_spread, use_erf, nonzero)
+        return _scatter_by_subproblems(shape, operands, tangents, model, n_directions)
     (out,) = _launch(
         _make_spread_tangent_kernel,
         shape,
