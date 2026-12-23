@@ -171,3 +171,12 @@ def test_bad_linear_transpose(sample_pdb_path, image_config):
     )
     with pytest.raises(Exception):
         linear_operator.T
+
+
+@pytest.mark.parametrize("inverse", (False, True))
+def test_make_filter_spec_is_leaf(inverse):
+    pytree = {"a": (1.0, 2.0), "b": (3.0, 4.0)}
+    spec = jxu.make_filter_spec(
+        pytree, lambda t: t["a"], inverse=inverse, is_leaf=lambda x: isinstance(x, tuple)
+    )
+    assert spec == {"a": not inverse, "b": inverse}
