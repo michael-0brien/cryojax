@@ -37,51 +37,13 @@
 
 ???+ abstract "`cryojax.simulator.AbstractPose`"
     ::: cryojax.simulator.AbstractPose
-        options:
-            members:
-                - rotation
-                - from_rotation
-                - to_inverse_rotation
 
 ::: cryojax.simulator.EulerAnglePose
-        options:
-            members:
-                - __init__
-                - rotate_coordinates
-                - translate_fft
-                - compute_translation_operator
-                - offset_in_angstroms
-                - rotation
-                - from_rotation
-                - from_rotation_and_translation
-                - to_inverse_rotation
 
 ---
 
 ::: cryojax.simulator.QuaternionPose
-        options:
-            members:
-                - __init__
-                - rotate_coordinates
-                - translate_fft
-                - compute_translation_operator
-                - offset_in_angstroms
-                - rotation
-                - from_rotation
-                - from_rotation_and_translation
-                - to_inverse_rotation
 
 ---
 
 ::: cryojax.simulator.AxisAnglePose
-        options:
-            members:
-                - __init__
-                - rotate_coordinates
-                - translate_fft
-                - compute_translation_operator
-                - offset_in_angstroms
-                - rotation
-                - from_rotation
-                - from_rotation_and_translation
-                - to_inverse_rotation

@@ -34,56 +34,24 @@ This documentation describes the elements of transfer theory in `cryojax`. More 
 
 ???+ abstract "`cryojax.simulator.AbstractCTF`"
     ::: cryojax.simulator.AbstractCTF
-        options:
-            members:
-                - compute_aberration_phase_shifts
 
 ::: cryojax.simulator.AstigmaticCTF
-        options:
-            members:
-                - __init__
-                - compute_aberration_phase_shifts
-                - __call__
-                - defocus_in_um
-                - astigmatism_xy_in_um
 
 ---
 
 ::: cryojax.simulator.AberratedCTF
-        options:
-            members:
-                - __init__
-                - from_polar_coordinates
-                - compute_aberration_phase_shifts
-                - __call__
 
 ---
 
 ::: cryojax.simulator.ZernikeCTF
-        options:
-            members:
-                - __init__
-                - compute_aberration_phase_shifts
-                - __call__
 
 ## Transfer Theories
 
 ??? abstract "`cryojax.simulator.AbstractTransferTheory`"
     ::: cryojax.simulator.AbstractTransferTheory
-        options:
-            members:
-                - ctf
 
 ::: cryojax.simulator.ContrastTransferTheory
-        options:
-            members:
-                - __init__
-                - propagate_object
 
 ---
 
 ::: cryojax.simulator.WaveTransferTheory
-        options:
-            members:
-                - __init__
-                - propagate_exit_wave

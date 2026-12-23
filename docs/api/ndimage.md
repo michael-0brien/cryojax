@@ -39,147 +39,69 @@ This documentation is a collection of functions used to work with coordinate sys
 
 ??? abstract "`cryojax.ndimage.AbstractImageTransform`"
     ::: cryojax.ndimage.AbstractImageTransform
-        options:
-            members:
-                - __init__
-                - is_real_space
-                - __call__
 
 
 ### Filters
 
 ??? abstract "`cryojax.ndimage.AbstractFilter`"
     ::: cryojax.ndimage.AbstractFilter
-        options:
-            members:
-                - get
 
 
 ::: cryojax.ndimage.LowpassFilter
-        options:
-            members:
-                - __init__
-                - get
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.HighpassFilter
-        options:
-            members:
-                - __init__
-                - get
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.WhiteningFilter
-        options:
-            members:
-                - __init__
-                - get
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.CustomFilter
-        options:
-            members:
-                - __init__
-                - get
-                - __call__
 
 **Other Fourier space operations:**
 
 ::: cryojax.ndimage.PhaseShiftFFT
-        options:
-            members:
-                - __init__
-                - __call__
 
 ::: cryojax.ndimage.RotateFFT
-        options:
-            members:
-                - __init__
-                - __call__
 
 ### Masks
 
 ??? abstract "`cryojax.ndimage.AbstractMask`"
     ::: cryojax.ndimage.AbstractMask
-        options:
-            members:
-                - get
 
 ::: cryojax.ndimage.CircularCosineMask
-        options:
-            members:
-                - __init__
-                - get
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.SphericalCosineMask
-        options:
-            members:
-                - __init__
-                - get
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.SquareCosineMask
-        options:
-            members:
-                - __init__
-                - get
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.Rectangular2DCosineMask
-        options:
-            members:
-                - __init__
-                - get
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.Rectangular3DCosineMask
-        options:
-            members:
-                - __init__
-                - get
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.Cylindrical2DCosineMask
-        options:
-            members:
-                - __init__
-                - get
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.CustomMask
-        options:
-            members:
-                - __init__
-                - get
-                - __call__
 
 
 **Other real-space operations**
 
 ::: cryojax.ndimage.ScaleImage
-        options:
-            members:
-                - __init__
-                - __call__
 
 ## Operators
 
@@ -187,79 +109,41 @@ This documentation is a collection of functions used to work with coordinate sys
 
 ???+ abstract "`cryojax.ndimage.AbstractFourierOperator`"
     ::: cryojax.ndimage.AbstractFourierOperator
-        options:
-            members:
-                - __call__
 
 
 ::: cryojax.ndimage.FourierGaussian
-        options:
-            members:
-                - __init__
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.PeakedFourierGaussian
-        options:
-            members:
-                - __init__
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.FourierConstant
-        options:
-            members:
-                - __init__
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.FourierSinc
-        options:
-            members:
-                - __init__
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.FourierPhaseShifts
-        options:
-            members:
-                - __init__
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.CustomFourierOperator
-        options:
-            members:
-                - __init__
-                - __call__
 
 
 ### Real-space
 
 ???+ abstract "`cryojax.ndimage.AbstractRealOperator`"
     ::: cryojax.ndimage.AbstractRealOperator
-        options:
-            members:
-                - __call__
 
 ::: cryojax.ndimage.RealGaussian
-        options:
-            members:
-                - __init__
-                - __call__
 
 ---
 
 ::: cryojax.ndimage.RealConstant
-        options:
-            members:
-                - __init__
-                - __call__
 
 ---
 
