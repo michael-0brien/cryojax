@@ -1190,10 +1190,14 @@ def _nupts_driven_and_subprob(monkeypatch, fn, *args):
     return out
 
 
-def _subproblem_problem(ndim, dtype, num=3000, seed=0):
+def _subproblem_problem(ndim, dtype, num=3000, seed=0, clustered=False):
+    """Points over the grid, or clustered into a few bins (subproblems split)."""
     rng = np.random.default_rng(seed)
     shape = (40, 36) if ndim == 2 else (18, 16, 20)
-    coords = [rng.uniform(-3, n + 3, num) for n in shape[::-1]]
+    coords = [
+        rng.normal(n / 3, 1.5, num) if clustered else rng.uniform(-3, n + 3, num)
+        for n in shape[::-1]
+    ]
     primals = (*coords, rng.normal(size=num), rng.uniform(0.5, 2.0, num), 0.9)
     return shape, tuple(jnp.asarray(p, dtype) for p in primals)
 
@@ -1213,12 +1217,15 @@ _NONZERO_PATTERNS = {
 
 
 @requires_gpu
+@pytest.mark.parametrize("clustered", [False, True])
 @pytest.mark.parametrize("pattern", [None, *_NONZERO_PATTERNS])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("ndim", [2, 3])
-def test_subprob_spread_matches_nupts_driven(monkeypatch, ndim, dtype, pattern):
+def test_subprob_spread_matches_nupts_driven(
+    monkeypatch, ndim, dtype, pattern, clustered
+):
     """The scatter (`pattern` `None`) and its tangent in three directions."""
-    shape, primals = _subproblem_problem(ndim, dtype)
+    shape, primals = _subproblem_problem(ndim, dtype, clustered=clustered)
     if pattern is None:
         fn = partial(gpu_kernels._spread, shape, primals[:ndim], *primals[ndim:])
     else:
