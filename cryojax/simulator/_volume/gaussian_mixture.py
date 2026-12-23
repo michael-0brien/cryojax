@@ -230,7 +230,9 @@ class GaussianMixtureProjection(
     AbstractVolumeIntegrator[GaussianMixtureVolume],
     strict=True,
 ):
-    """
+    """Integrate a `GaussianMixtureVolume` onto the exit plane by spreading its
+    gaussians onto the pixel grid, as pixel averages or band-limited.
+
     !!! example "Speed up gradients with Pallas"
         ```python
         integrator = cxs.GaussianMixtureProjection(

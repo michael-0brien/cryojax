@@ -17,8 +17,8 @@ from ...jax_util import FloatLike, NDArrayLike
 
 class AbstractRealOperator(eqx.Module, strict=True):
     """Base class for functions of position, in units of inverse area up to a
-    scale factor. Subclasses define their parameters as fields and implement
-    `__call__`.
+    scale factor. Operators compose with `+`, `-` and `*`. Subclasses define their
+    parameters as fields and implement `__call__`.
     """
 
     spatial_dims: eqx.AbstractClassVar[list[int]]
@@ -28,6 +28,7 @@ class AbstractRealOperator(eqx.Module, strict=True):
         self,
         coordinates: Float[Array, "..."],
     ) -> Inexact[Array, "..."]:
+        """Evaluate the operator on a coordinate grid."""
         raise NotImplementedError
 
     def __add__(self, other) -> "AbstractRealOperator":

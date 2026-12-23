@@ -168,7 +168,7 @@ def standardize_fft(
 
 
 def background_subtract_image(image: Float[NDArrayLike, "y_dim x_dim"]):
-    """Ensure an image is on a background with mode equal to zero
+    """Ensure an image is on a background with median equal to zero
     by subtracting the mean value on its outer edge.
 
     Assumes the signal in the image has sufficiently decayed out

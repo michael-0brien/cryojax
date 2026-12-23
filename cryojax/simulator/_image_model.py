@@ -105,7 +105,8 @@ class AbstractImageModel(eqx.Module, strict=True):
         - `mask`:
             Optionally apply a mask to the image.
         - `filter`:
-            Optionally apply a filter to the image.
+            Optionally apply a filter to the image, of shape
+            `image_config.padded_shape` in the layout of `jax.numpy.fft.rfftn`.
         """
         fourier_image = self.raw_simulate(rng_key, outputs_real_space=False)
 
@@ -389,7 +390,9 @@ class LinearImageModel(AbstractImageModel, strict=True):
 
 
 class ProjectionImageModel(AbstractImageModel, strict=True):
-    """An simple image model for computing a projection."""
+    """A simple image model for computing a projection. Does not support
+    integrators that output an Ewald sphere.
+    """
 
     volume: AbstractVolumeParametrization
     pose: AbstractPose

@@ -26,7 +26,8 @@ from ...jax_util import FloatLike, NDArrayLike
 
 class AbstractFourierOperator(eqx.Module, strict=True):
     """Base class for functions of frequency, dimensionless up to a scale factor.
-    Subclasses define their parameters as fields and implement `__call__`.
+    Operators compose with `+`, `-` and `*`. Subclasses define their parameters
+    as fields and implement `__call__`.
     """
 
     spatial_dims: eqx.AbstractClassVar[list[int]]
@@ -36,6 +37,7 @@ class AbstractFourierOperator(eqx.Module, strict=True):
         self,
         frequencies: Float[Array, "..."],
     ) -> Inexact[Array, "..."]:
+        """Evaluate the operator on a frequency grid."""
         raise NotImplementedError
 
     def __add__(self, other) -> "AbstractFourierOperator":

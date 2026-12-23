@@ -154,6 +154,54 @@ This documentation is a collection of functions used to work with coordinate sys
 
 ::: cryojax.ndimage.fourier_crop_downsample
 
+::: cryojax.ndimage.fourier_crop_to_shape
+
+::: cryojax.ndimage.rescale_pixel_size
+
+## Cropping and padding
+
+::: cryojax.ndimage.crop_to_shape
+
+::: cryojax.ndimage.pad_to_shape
+
+::: cryojax.ndimage.resize_with_crop_or_pad
+
+## Normalization
+
+::: cryojax.ndimage.standardize_image
+
+::: cryojax.ndimage.rescale_image
+
+::: cryojax.ndimage.standardize_fft
+
+::: cryojax.ndimage.rescale_fft
+
+::: cryojax.ndimage.background_subtract_image
+
+::: cryojax.ndimage.compute_edge_value
+
+## Fourier statistics
+
+::: cryojax.ndimage.compute_fourier_shell_correlation
+
+::: cryojax.ndimage.compute_fourier_ring_correlation
+
+::: cryojax.ndimage.compute_binned_powerspectrum
+
+::: cryojax.ndimage.compute_binned_radial_average
+
+::: cryojax.ndimage.radial_average_to_grid
+
+## Fourier utilities
+
+::: cryojax.ndimage.convert_fftn_to_rfftn
+
+::: cryojax.ndimage.convert_rfftn_to_fftn
+
+::: cryojax.ndimage.enforce_rfftn_self_conjugates
+
+::: cryojax.ndimage.make_rfftn_multiplicity
+
 ## Interpolation
 
 ::: cryojax.ndimage.map_coordinates

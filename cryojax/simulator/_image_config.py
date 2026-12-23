@@ -524,6 +524,7 @@ class BasicImageConfig(AbstractImageConfig, strict=True):
 
     @property
     def is_anisotropic(self) -> bool:
+        """Whether `anisotropy_xy` is set."""
         return self.anisotropy_xy is not None
 
     @property
@@ -604,6 +605,7 @@ class DoseImageConfig(AbstractImageConfig, strict=True):
 
     @property
     def is_anisotropic(self) -> bool:
+        """Whether `anisotropy_xy` is set."""
         return self.anisotropy_xy is not None
 
     @property

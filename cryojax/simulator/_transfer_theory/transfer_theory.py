@@ -38,8 +38,8 @@ class ContrastTransferTheory(AbstractTransferTheory, strict=True):
 
         - `ctf`: The contrast transfer function model.
         - `envelope`: The envelope function of the optics model.
-        - `amplitude_contrast_ratio`: The amplitude contrast ratio.
-        - `phase_shift`: The additional phase shift.
+        - `amplitude_contrast_ratio`: The amplitude contrast ratio, in `[0, 1)`.
+        - `phase_shift`: An additional constant phase shift, in degrees.
         """
 
         self.ctf = ctf

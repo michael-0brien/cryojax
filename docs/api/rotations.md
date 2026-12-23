@@ -24,3 +24,5 @@ The engine for handling rotations in cryoJAX is the `cryojax.rotations.SO3` clas
 
 
 ## Utilities for converting between angular parametrizations
+
+::: cryojax.rotations.convert_quaternion_to_euler_angles

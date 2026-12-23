@@ -28,8 +28,14 @@ class AbstractNoiseModel(eqx.Module, strict=True):
 
         **Arguments:**
 
-        - `rng_key` :
-            The RNG key used to sample the noise model.
+        - `rng_key`:
+            A random number generator key.
+        - `outputs_real_space`:
+            If `True`, return the image in real space.
+        - `mask`:
+            A mask to apply to the final image.
+        - `filter`:
+            A filter to apply to the final image.
         """
         raise NotImplementedError
 
@@ -41,7 +47,8 @@ class AbstractNoiseModel(eqx.Module, strict=True):
         mask: AbstractMask | None = None,
         filter: AbstractFilter | None = None,
     ) -> Inexact[Array, "y_dim x_dim"]:
-        """Compute the signal of the image formation model."""
+        """Compute the signal of the image formation model. Arguments as for
+        `sample`."""
         raise NotImplementedError
 
 
@@ -60,7 +67,11 @@ class AbstractLikelihoodNoiseModel(AbstractNoiseModel, strict=True):
 
         **Arguments:**
 
-        - `observed` : The observed data.
+        - `observed`: The observed image.
+        - `mask`:
+            A mask applied to the simulated image.
+        - `filter`:
+            A filter applied to the simulated image.
         """
         raise NotImplementedError
 

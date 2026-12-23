@@ -12,6 +12,9 @@
 
 ---
 
+??? abstract "`cryojax.simulator.AbstractPhysicalImageModel`"
+    ::: cryojax.simulator.AbstractPhysicalImageModel
+
 ::: cryojax.simulator.ContrastImageModel
 
 ---

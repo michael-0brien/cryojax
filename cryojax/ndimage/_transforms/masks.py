@@ -21,6 +21,7 @@ class AbstractMask(AbstractImageTransform, strict=True):
 
     @abc.abstractmethod
     def get(self) -> Float[Array, "y_dim x_dim"] | Float[Array, "z_dim y_dim x_dim"]:
+        """The mask array, in real space."""
         raise NotImplementedError
 
     def __call__(
@@ -43,6 +44,10 @@ class CustomMask(AbstractMask, strict=True):
     def __init__(
         self, mask_array: Float[Array, "y_dim x_dim"] | Float[Array, "z_dim y_dim x_dim"]
     ):
+        """**Arguments:**
+
+        - `mask_array`: The mask, in real space.
+        """
         self.array = mask_array
 
     @override

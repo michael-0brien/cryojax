@@ -16,6 +16,17 @@ To make use of the full power of JAX, it is highly recommended to learn about [e
 
 ::: cryojax.jax_util.filter_bscan
 
+### Pytree transforms
+
+??? abstract "`cryojax.jax_util.AbstractPyTreeTransform`"
+    ::: cryojax.jax_util.AbstractPyTreeTransform
+
+::: cryojax.jax_util.CustomTransform
+
+::: cryojax.jax_util.StopGradientTransform
+
+::: cryojax.jax_util.resolve_transforms
+
 ### Debugging and runtime errors
 
 ::: cryojax.jax_util.maybe_error_if

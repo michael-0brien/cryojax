@@ -67,6 +67,8 @@ class AbstractGaussianNoiseModel(
 
         **Arguments:**
 
+        - `rng_key`:
+            A random number generator key.
         - `outputs_real_space`:
             If `True`, return the signal in real space.
         - `mask`:
@@ -179,6 +181,8 @@ class GaussianWhiteNoiseModel(AbstractGaussianNoiseModel, strict=True):
 
         **Arguments:**
 
+        - `rng_key`:
+            A random number generator key.
         - `outputs_real_space`:
             If `True`, return the noise in real space.
         - `mask`:
@@ -297,6 +301,8 @@ class GaussianColoredNoiseModel(AbstractGaussianNoiseModel, strict=True):
 
         **Arguments:**
 
+        - `rng_key`:
+            A random number generator key.
         - `outputs_real_space`:
             If `True`, return the noise in real space.
         - `mask`:

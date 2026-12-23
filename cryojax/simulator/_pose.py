@@ -413,8 +413,8 @@ class AxisAnglePose(AbstractPose, strict=True):
         - `offset_x_in_angstroms`: In-plane translation in x direction.
         - `offset_y_in_angstroms`: In-plane translation in y direction.
         - `euler_vector`:
-            The axis-angle parameterization, represented with the euler
-            vector $\\boldsymbol{\\omega}$.
+            The euler vector $\\boldsymbol{\\omega}$, whose magnitude is the
+            angle in degrees.
         - `offset_xy_in_angstroms`:
             In-plane translation $(t_x, t_y)$, in place of `offset_x_in_angstroms`
             and `offset_y_in_angstroms`; passing both is an error.

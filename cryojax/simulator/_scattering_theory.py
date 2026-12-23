@@ -24,6 +24,7 @@ class AbstractScatteringTheory(eqx.Module, strict=True):
         rng_key: PRNGKeyArray | None = None,
         offset_z_in_angstroms: FloatLike | None = None,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]:
+        """The Fourier spectrum of the image contrast."""
         raise NotImplementedError
 
     @abstractmethod
@@ -34,6 +35,7 @@ class AbstractScatteringTheory(eqx.Module, strict=True):
         rng_key: PRNGKeyArray | None = None,
         offset_z_in_angstroms: FloatLike | None = None,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]:
+        """The Fourier spectrum of the image intensity."""
         raise NotImplementedError
 
 
@@ -49,8 +51,8 @@ class AbstractWaveScatteringTheory(AbstractScatteringTheory, strict=True):
         image_config: AbstractImageConfig,
         rng_key: PRNGKeyArray | None = None,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim}"]:
-        """With `image_config.is_anisotropic`, return the exit wave with the anisotropic
-        magnification applied, `ψ(D⁻¹x)`."""
+        """The exit wave in real space. With `image_config.is_anisotropic`, the
+        anisotropic magnification is applied, `ψ(D⁻¹x)`."""
         raise NotImplementedError
 
     @override
@@ -109,7 +111,7 @@ class AbstractWaveScatteringTheory(AbstractScatteringTheory, strict=True):
 
 
 class WeakPhaseScatteringTheory(AbstractScatteringTheory, strict=True):
-    """Base linear image formation theory."""
+    """The weak-phase approximation: a CTF applied to the projected potential."""
 
     volume_integrator: AbstractVolumeIntegrator
     transfer_theory: ContrastTransferTheory
@@ -133,6 +135,8 @@ class WeakPhaseScatteringTheory(AbstractScatteringTheory, strict=True):
         image_config: AbstractImageConfig,
         rng_key: PRNGKeyArray | None = None,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]:
+        """The interaction constant times the Fourier spectrum of the
+        projected potential."""
         del rng_key
         # Compute the integrated potential
         check_anisotropy_supported(self.volume_integrator, image_config)

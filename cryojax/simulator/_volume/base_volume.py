@@ -150,6 +150,7 @@ class AbstractAtomVolume(AbstractVolumeRepresentation, strict=True):
 
     @abc.abstractmethod
     def translate_to_pose(self, pose: AbstractPose) -> Self:
+        """Return a new volume with the atoms translated by the pose's offsets."""
         raise NotImplementedError
 
 

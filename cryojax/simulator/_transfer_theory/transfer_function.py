@@ -78,7 +78,7 @@ class AbstractCTF(eqx.Module, strict=True):
             The amplitude contrast ratio. This argument is not used if `outputs_exp = True`, as
             the amplitude contrast ratio cannot simply be absorbed into a phase shift.
         - `phase_shift`:
-            Additional constant phase shift applied to the frequency-dependent phase shifts.
+            Additional constant phase shift, in degrees.
         - `outputs_exp`:
             If `False`, return the CTF used in linear image formation theory. If `True`, return
             the CTF (or wave transfer function) as a complex exponential.
