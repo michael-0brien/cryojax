@@ -61,6 +61,8 @@ image = image_model.simulate(outputs_real_space=True)
 
 Read the [overview](overview.md), then the [image simulation](examples/simulate-image.ipynb) and [JAX transformation](examples/jax-transformations.ipynb) tutorials and the [API documentation](api/simulator/entry-point.md).
 
+The tutorials run from `docs/examples/` in a clone of the repository, and also need `matplotlib` (and `optax` for structure refinement).
+
 ## Citation
 
 If you use cryoJAX in your work, we would appreciate it if you cite:
