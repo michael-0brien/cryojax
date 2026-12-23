@@ -148,9 +148,9 @@ images = simulate_fn_vmap(model_vmap, model_novmap)
 
 ## Projects using cryoJAX
 
-CryoJAX is meant to support an ecosystem of libraries for the development of emerging data analysis techniques in cryo-EM. If your package uses cryoJAX, [open a PR](https://github.com/michael-0brien/cryojax/pulls) to get it added to this list!
+CryoJAX provides the tools for building cryo-EM data analysis in external libraries. If your package uses cryoJAX, [open a PR](https://github.com/michael-0brien/cryojax/pulls) to add it here.
 
-- [`cryospax`](https://github.com/michael-0brien/cryospax): A small library to support cryo-EM single particle analysis applications using cryoJAX
+- [`cryospax`](https://github.com/michael-0brien/cryospax): cryo-EM single particle analysis with cryoJAX.
 
 ## Citation
 
