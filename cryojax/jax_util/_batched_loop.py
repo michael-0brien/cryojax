@@ -21,19 +21,18 @@ def filter_bmap(
     *,
     batch_size: int = 1,
 ) -> PyTree[Shaped[Array, "_ ..."], "Y"]:
-    """Like `jax.lax.map(..., batch_size=...)`, but accepts `x`
-    with the same rank as `xs`. `xs` is filtered in the usual
-    `equinox.filter_*` way.
+    """Like `jax.lax.map`, but `f` is called on chunks of `batch_size` rows
+    of `xs` (the last chunk may be smaller) and must handle the leading axis
+    itself. `xs` is filtered in the usual `equinox.filter_*` way.
 
     **Arguments:**
 
     - `f`:
-        As `jax.lax.map` with format `f(x)`, except
-        vmapped over the first axis of the arrays of `x`.
+        Called as `f(x)` on a chunk of `xs`.
     - `xs`:
         As `jax.lax.map`.
     - `batch_size`:
-        Compute a loop of vmaps over `xs` in chunks of `batch_size`.
+        The number of rows in each chunk.
 
     **Returns:**
 
@@ -57,26 +56,24 @@ def filter_bscan(
     *,
     batch_size: int = 1,
 ) -> tuple[Carry, Y]:
-    """Like `jax.lax.map(..., batch_size=...)`, except adding
-    a `batch_size` to `jax.lax.scan`. Additionally, unlike
-    `jax.lax.map`, `f(carry, x)` accepts `x` with the same
-    rank as `xs` (e.g. perhaps it is vmapped over `x`).
-    `xs` and `carry` are filtered in the usual `equinox.filter_*` way.
+    """Like `jax.lax.scan`, but `f` is called on chunks of `batch_size` rows
+    of `xs` (the last chunk may be smaller) and must handle the leading axis
+    itself. `xs` and `carry` are filtered in the usual `equinox.filter_*` way.
 
     **Arguments:**
 
     - `f`:
-        As `jax.lax.scan` with format `f(carry, x)`.
+        Called as `f(carry, x)` on a chunk of `xs`.
     - `init`:
         As `jax.lax.scan`.
     - `xs`:
-        As `jax.lax.scan`.
+        As `jax.lax.scan`, but required.
     - `length`:
-        As `jax.lax.scan`.
+        The number of chunks, as `length` in `jax.lax.scan`.
     - `unroll`:
         As `jax.lax.scan`.
     - `batch_size`:
-        Compute a loop of vmaps over `xs` in chunks of `batch_size`.
+        The number of rows in each chunk.
 
     **Returns:**
 

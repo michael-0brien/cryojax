@@ -154,13 +154,13 @@ This documentation is a collection of functions used to work with coordinate sys
 
 ::: cryojax.ndimage.fourier_crop_downsample
 
-### Interpolation
+## Interpolation
 
 ::: cryojax.ndimage.map_coordinates
 
 ::: cryojax.ndimage.map_frequencies
 
-### Spreading
+## Spreading
 
 ::: cryojax.ndimage.spread_gaussians_2d
 
@@ -168,11 +168,11 @@ This documentation is a collection of functions used to work with coordinate sys
 
 ::: cryojax.ndimage.variance_to_nspread
 
-### Non-uniform FFTs
+## Non-uniform FFTs
 
 ::: cryojax.ndimage.dispatch_nufft1
 
-### Fourier projection-slice extraction
+## Fourier projection-slice extraction
 
 ::: cryojax.ndimage.prepare_sampling_fft
 

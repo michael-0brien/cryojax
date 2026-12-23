@@ -13,9 +13,7 @@ def wavelength_from_kilovolts(voltage_in_kilovolts: FloatLike) -> Float[Array, "
     $$\\lambda = \\frac{h c}{\\sqrt{e V (2 m_0 c^2 + e V)}},$$
 
     with the CODATA constants of `scipy.constants`. This is Equation 2.5 in Section
-    2.1 of *Spence, John CH. High-resolution electron microscopy. OUP Oxford, 2013.*,
-    whose rounded form `12.2639 / sqrt(V + 0.97845e-6 V^2)` (V in volts; also
-    cisTEM's) is shorter by about 3e-5.
+    2.1 of *Spence, John CH. High-resolution electron microscopy. OUP Oxford, 2013.*
 
     **Arguments:**
 
@@ -76,8 +74,7 @@ def interaction_constant_from_kilovolts(
 
         $$U(x, y, z) = \\frac{m_0 e}{2 \\pi \\hbar^2} V(x, y, z).$$
 
-        With this rescaling of the potential, the defined as with the
-        equation
+        With this rescaling, the phase shifts are
 
         $$\\eta(x, y) = \\sigma_e \\int dz \\ U(x, y, z)$$
 
@@ -85,8 +82,8 @@ def interaction_constant_from_kilovolts(
 
         $$\\sigma_e = \\lambda \\gamma,$$
 
-        where $\\lambda$ the relativistic electron wavelength $\\gamma$ is
-        the lorentz factor.
+        where $\\lambda$ is the relativistic electron wavelength and $\\gamma$ is
+        the Lorentz factor.
 
         **References**:
 
@@ -99,8 +96,6 @@ def interaction_constant_from_kilovolts(
         Principles of Electron Optics, Volume 4: Advanced Wave Optics. Academic Press,
         2022.*
 
-    See the documentation on atom-based scattering potentials for more information.
-
     **Arguments:**
 
     - `voltage_in_kilovolts`:
@@ -108,7 +103,7 @@ def interaction_constant_from_kilovolts(
 
     **Returns:**
 
-    The electron interaction constant.
+    The electron interaction constant, in angstroms.
     """
     wavelength = wavelength_from_kilovolts(voltage_in_kilovolts)
     lorentz_factor = lorentz_factor_from_kilovolts(voltage_in_kilovolts)

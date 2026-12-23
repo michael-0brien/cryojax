@@ -47,17 +47,19 @@ def read_array_from_mrc(
     mmap: bool = False,
     permissive: bool = False,
 ) -> Float[np.ndarray, "..."] | tuple[Float[np.ndarray, "..."], float]:
-    """Read an MRC data into a a numpy array.
+    """Read MRC data into a numpy array.
 
     **Arguments:**
 
-    - `filename` : Path to data.
-    - `mmap`: Whether or not to open the data as a `numpy.memmap` array.
-    - `loads_grid_spacing`: If `True`, load the pixel or voxel size of the array.
+    - `filename`: Path to the MRC file.
+    - `loads_grid_spacing`: If `True`, also return the pixel or voxel size.
+    - `mmap`: If `True`, open the data as a `numpy.memmap` array.
+    - `permissive`: As in `mrcfile.open`.
 
     **Returns:**
 
-    - 'array' : The array stored in the Mrcfile.
+    The array, as `float64` unless `mmap = True`, or `(array, grid_spacing)`
+    if `loads_grid_spacing = True`.
     """
     # Validate filename as MRC path
     _ = _validate_filename_and_return_suffix(filename)
@@ -117,12 +119,12 @@ def write_image_to_mrc(
     overwrite: bool = False,
     compression: str | None = None,
 ):
-    """Write an image stack to an MRC file.
+    """Write a 2D image to a `.mrc` file.
 
     **Arguments:**
 
-    - `image`: The image stack, where the leading dimension indexes the image.
-    - `pixel_size`: The pixel size of the images in `image_stack`.
+    - `image`: The image.
+    - `pixel_size`: The pixel size of `image`.
     - `filename`: The output filename.
     - `overwrite`: If `True`, overwrite an existing file.
     - `compression`: See `mrcfile.new` for documentation.

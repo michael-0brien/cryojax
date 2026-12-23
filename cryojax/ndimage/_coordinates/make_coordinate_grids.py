@@ -70,8 +70,7 @@ def make_frequency_grid(
     outputs_rfftfreqs: bool = True,
     fftshifted: bool = False,
 ) -> Float[Array, "*shape ndim"]:
-    """Create a fourier-space cartesian coordinate system on a grid.
-    The zero-frequency component is in the corner.
+    """Create a Fourier-space cartesian coordinate grid.
 
     **Arguments:**
 
@@ -81,9 +80,11 @@ def make_frequency_grid(
         The grid spacing (i.e. pixel/voxel size),
         in units of length.
     - `outputs_rfftfreqs`:
-        Return a frequency grid for use with `jax.numpy.fft.rfftn`.
-        `shape[-1]` is the axis on which the negative
-        frequencies are omitted.
+        If `True`, the grid for `jax.numpy.fft.rfftn`: the last axis
+        holds only non-negative frequencies.
+    - `fftshifted`:
+        If `True`, the zero frequency is centred on the axes that hold
+        negative frequencies. Otherwise it is first, as in `jax.numpy.fft.fftfreq`.
 
     **Returns:**
 
@@ -105,12 +106,8 @@ def make_radial_frequency_grid(
     outputs_rfftfreqs: bool = True,
     fftshifted: bool = False,
 ) -> Float[Array, " *shape"]:
-    """Create a fourier-space radial coordinate system on a grid.
-    The zero-frequency component is in the corner.
-
-    This wraps the function `make_frequency_grid` to compute
-    the frequency magnitude, which is a common use case for
-    things like computing fourier shell correlations and power spectrums.
+    """Create a grid of frequency magnitudes, the norm of
+    [`cryojax.ndimage.make_frequency_grid`][].
 
     **Arguments:**
 
@@ -120,9 +117,11 @@ def make_radial_frequency_grid(
         The grid spacing (i.e. pixel/voxel size),
         in units of length.
     - `outputs_rfftfreqs`:
-        Return a frequency grid for use with `jax.numpy.fft.rfftn`.
-        `shape[-1]` is the axis on which the negative
-        frequencies are omitted.
+        If `True`, the grid for `jax.numpy.fft.rfftn`: the last axis
+        holds only non-negative frequencies.
+    - `fftshifted`:
+        If `True`, the zero frequency is centred on the axes that hold
+        negative frequencies. Otherwise it is first, as in `jax.numpy.fft.fftfreq`.
 
     **Returns:**
 
@@ -159,15 +158,16 @@ def make_frequency_slice(
     - `grid_spacing`:
         The grid spacing (i.e. voxel size), in units of length.
     - `outputs_rfftfreqs`:
-        Return a frequency grid for use with `jax.numpy.fft.rfftn`.
-        `shape[-1]` is the axis on which the negative
-        frequencies are omitted.
+        If `True`, the grid for `jax.numpy.fft.rfftn`: the last axis
+        holds only non-negative frequencies.
+    - `fftshifted`:
+        If `True`, the zero frequency is centred on the axes that hold
+        negative frequencies. Otherwise it is first, as in `jax.numpy.fft.fftfreq`.
 
     **Returns:**
 
-    The central, $q_z = 0$ slice of a 3D frequency grid $(q_x, q_y, q_z)$, where
-    zero-frequency component is in the *center* of the grid.
-    """  # noqa: E501
+    The central, $q_z = 0$ slice of a 3D frequency grid $(q_x, q_y, q_z)$.
+    """
     frequency_slice = make_frequency_grid(
         shape, grid_spacing, outputs_rfftfreqs=outputs_rfftfreqs, fftshifted=fftshifted
     )
@@ -187,9 +187,8 @@ def make_1d_coordinate_grid(
     size: int,
     grid_spacing: float | Float[np.ndarray, ""] | Float[Array, ""] = 1.0,
     fftshifted: bool = False,
-) -> Float[Array, "*shape ndim"]:
-    """
-    Create a 1D real-space cartesian coordinate array.
+) -> Float[Array, " {size}"]:
+    """Create a 1D real-space cartesian coordinate array.
 
     **Arguments:**
 
@@ -214,21 +213,22 @@ def make_1d_frequency_grid(
     grid_spacing: float | Float[np.ndarray, ""] | Float[Array, ""] = 1.0,
     outputs_rfftfreqs: bool = True,
     fftshifted: bool = False,
-) -> Float[Array, "*shape ndim"]:
-    """Create a 1D fourier-space cartesian coordinate array.
-    If `outputs_rfftfreqs = False`, the zero-frequency component is in the beginning.
+) -> Float[Array, " _"]:
+    """Create a 1D Fourier-space cartesian coordinate array.
 
-    Arguments
-    ---------
+    **Arguments:**
+
     - `size`:
         Size of the coordinate array.
     - `grid_spacing`:
         The grid spacing (i.e. pixel/voxel size),
         in units of length.
     - `outputs_rfftfreqs`:
-        Return a frequency grid for use with `jax.numpy.fft.rfftn`.
-        `shape[-1]` is the axis on which the negative
-        frequencies are omitted.
+        If `True`, the grid for `jax.numpy.fft.rfftn`: the last axis
+        holds only non-negative frequencies.
+    - `fftshifted`:
+        If `True`, the zero frequency is centred on the axes that hold
+        negative frequencies. Otherwise it is first, as in `jax.numpy.fft.fftfreq`.
 
     **Returns:**
 

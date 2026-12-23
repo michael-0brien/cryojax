@@ -32,13 +32,8 @@ def _resolve_transforms(pytree, resolve_self: bool):
 
 
 def resolve_transforms(pytree: T) -> T:
-    """Transforms a pytree whose parameters have entries
-    that are `AbstractParameterTransform`s back to its
-    original parameter space.
-
-    If `AbstractParameterTransform`s are nested, the innermost
-    nodes are unwrapped first. This function is based on the implementation
-    in the package `paramax`.
+    """Replace each `AbstractPyTreeTransform` in `pytree` by its value,
+    innermost first. Based on `paramax`.
     """
 
     return _resolve_transforms(pytree, resolve_self=True)

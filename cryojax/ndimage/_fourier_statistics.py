@@ -184,10 +184,8 @@ def compute_fourier_shell_correlation(
         `frequency_bins` and `frequency_threshold` to inverse angstroms, and
         does not otherwise affect the binning.
     - `threshold`:
-        The threshold at which to draw the distinction between input maps.
-        By default, `threshold = 0.5` for two 'known' volumes according to
-        the half-bit criterion. If using half-maps derived from ab initio
-        refinements, set `threshold = 0.143` by convention.
+        The FSC value that defines the resolution. By default, `0.5`. Use
+        `0.143` for independently refined half maps.
     - `minimum_frequency`:
         Minimum frequency bin, in voxel units. By default, `0.0`.
     - `maximum_frequency`:

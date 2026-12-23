@@ -31,8 +31,7 @@ def rescale_image(
         Rescale to this standard deviation.
     - `where`:
         As `where` in `jax.numpy.std` and
-        `jax.numpy.mean`. This argument is ignored if
-        `input_is_real_space = False`.
+        `jax.numpy.mean`.
 
 
     **Returns:**
@@ -65,8 +64,7 @@ def standardize_image(
         The image in real-space.
     - `where`:
         As `where` in `jax.numpy.std` and
-        `jax.numpy.mean`. This argument is ignored if
-        `input_is_real_space = False`.
+        `jax.numpy.mean`.
 
 
     **Returns:**

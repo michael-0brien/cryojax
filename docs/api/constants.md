@@ -29,7 +29,7 @@ Modeling the electron scattering amplitudes of individual atoms is an important 
         - 20: Calcium
         - 25: Manganese
         - 26: Iron
-        - 27: Colbalt
+        - 27: Cobalt
         - 29: Copper
         - 30: Zinc
 
