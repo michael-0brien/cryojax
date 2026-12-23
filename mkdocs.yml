@@ -43,7 +43,10 @@ markdown_extensions:
         toc_depth: 4
 
 plugins:
-    - mkdocs-jupyter
+    - mkdocs-jupyter:
+        # Render markdown cells with the site's extensions (admonitions,
+        # cross-references) rather than nbconvert's own Markdown.
+        markdown_cell_processor: mkdocs
     - mkdocstrings:
         custom_templates: docs/_griffe/templates
         handlers:
