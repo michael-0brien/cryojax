@@ -187,28 +187,7 @@ def test_aberrated_ctf_without_odd_terms_reduces_to_astigmatic_ctf(outputs_exp):
     np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-10)
 
 
-@pytest.mark.parametrize(
-    "make_ctf",
-    [
-        lambda dz: cxs.AstigmaticCTF(defocus_in_angstroms=12000.0 + dz),
-        lambda dz: cxs.AberratedCTF(defocus_in_um=1.2 + dz / 1e4),
-    ],
-)
-@pytest.mark.parametrize("outputs_exp", [False, True])
-def test_offset_z_is_in_angstroms_for_every_ctf(make_ctf, outputs_exp):
-    """`offset_z_in_angstroms` is in Angstroms, including for `AberratedCTF`, whose
-    defocus is in microns."""
-    config = cxs.BasicImageConfig((16, 12), 1.7)
-    kwargs = dict(amplitude_contrast_ratio=0.07, outputs_exp=outputs_exp)
-    np.testing.assert_allclose(
-        make_ctf(0.0)(config, offset_z_in_angstroms=500.0, **kwargs),
-        make_ctf(500.0)(config, **kwargs),
-        rtol=1e-10,
-        atol=1e-10,
-    )
-
-
-def test_image_model_adds_the_pose_offset_z_to_the_defocus():
+def test_projection_does_not_see_the_pose_offset_z():
     config = cxs.BasicImageConfig((32, 32), 1.0)
     volume = cxs.GaussianMixtureVolume(
         np.array([[2.0, -1.0, 0.0]]), amplitudes=1.0, variances=2.0
@@ -223,9 +202,7 @@ def test_image_model_adds_the_pose_offset_z_to_the_defocus():
             cxs.GaussianMixtureProjection(),
         ).simulate()
 
-    np.testing.assert_allclose(
-        simulate(1.0, 500.0), simulate(1.05, 0.0), rtol=1e-10, atol=1e-12
-    )
+    np.testing.assert_array_equal(simulate(1.0, 500.0), simulate(1.0, None))
 
 
 def test_odd_aberrations_make_the_ctf_complex_and_hermitian():
@@ -450,9 +427,7 @@ def _complex_field(shape):
     return jnp.fft.ifftn(spectrum)
 
 
-def _linear_term_of_the_propagated_wave(
-    field, config, ctf, amplitude_contrast_ratio, offset_z_in_angstroms=None
-):
+def _linear_term_of_the_propagated_wave(field, config, ctf, amplitude_contrast_ratio):
     """The contrast spectrum of the exit wave `exp(i w field)`, to first order in the
     field."""
     ac = amplitude_contrast_ratio
@@ -460,28 +435,21 @@ def _linear_term_of_the_propagated_wave(
 
     def intensity(scale):
         wave = jnp.fft.fftn(jnp.exp(1.0j * scale * w * field))
-        wave = cxs.WaveTransferTheory(ctf).propagate_exit_wave(
-            wave, config, offset_z_in_angstroms=offset_z_in_angstroms
-        )
+        wave = cxs.WaveTransferTheory(ctf).propagate_exit_wave(wave, config)
         return jnp.abs(jnp.fft.ifftn(wave)) ** 2
 
     _, linear_term = jax.jvp(intensity, (0.0,), (1.0,))
     return jnp.fft.rfftn(linear_term / 2)
 
 
-def _ewald_contrast_error(shape, ctf, amplitude_contrast_ratio, offset_z_in_angstroms):
+def _ewald_contrast_error(shape, ctf, amplitude_contrast_ratio):
     config = cxs.BasicImageConfig(shape, pixel_size=1.0, voltage_in_kilovolts=300.0)
     field = _complex_field(shape)
     ewald = cxs.ContrastTransferTheory(
         ctf, amplitude_contrast_ratio=amplitude_contrast_ratio
-    ).propagate_object(
-        _field_parts(field),
-        config,
-        is_ewald_sphere=True,
-        offset_z_in_angstroms=offset_z_in_angstroms,
-    )
+    ).propagate_object(_field_parts(field), config, is_ewald_sphere=True)
     expected = _linear_term_of_the_propagated_wave(
-        field, config, ctf, amplitude_contrast_ratio, offset_z_in_angstroms
+        field, config, ctf, amplitude_contrast_ratio
     )
     return _relative_error(ewald, expected, _off_nyquist(shape))
 
@@ -489,23 +457,17 @@ def _ewald_contrast_error(shape, ctf, amplitude_contrast_ratio, offset_z_in_angs
 @_EWALD_SHAPES
 @_EWALD_CTFS
 @pytest.mark.parametrize("amplitude_contrast_ratio", [0.0, 0.1])
-@pytest.mark.parametrize("offset_z_in_angstroms", [None, 600.0])
 def test_ewald_contrast_is_the_linear_term_of_the_propagated_wave(
-    shape, ctf, amplitude_contrast_ratio, offset_z_in_angstroms
+    shape, ctf, amplitude_contrast_ratio
 ):
-    error = _ewald_contrast_error(
-        shape, ctf, amplitude_contrast_ratio, offset_z_in_angstroms
-    )
+    error = _ewald_contrast_error(shape, ctf, amplitude_contrast_ratio)
     assert error <= 1e-12
 
 
-@pytest.mark.parametrize("offset_z_in_angstroms", [None, 600.0])
-def test_ewald_contrast_is_the_linear_term_of_the_propagated_wave_in_float32(
-    offset_z_in_angstroms,
-):
+def test_ewald_contrast_is_the_linear_term_of_the_propagated_wave_in_float32():
     with jax.enable_x64(False):
         ctf = _aberrated_ctf(coma=_COMA, trefoil=_TREFOIL)
-        error = _ewald_contrast_error((32, 31), ctf, 0.1, offset_z_in_angstroms)
+        error = _ewald_contrast_error((32, 31), ctf, 0.1)
     assert error <= 5e-5
 
 
@@ -526,8 +488,7 @@ def test_ewald_real_field_equals_projection(shape, ctf):
 
 
 @pytest.mark.parametrize("padding, full", [(False, False), (True, False), (True, True)])
-@pytest.mark.parametrize("offset_z", [None, 300.0])
-def test_ctf_of_an_image_config_is_the_phase_on_its_grid(padding, full, offset_z):
+def test_ctf_of_an_image_config_is_the_phase_on_its_grid(padding, full):
     ctf = _aberrated_ctf(coma=_COMA, trefoil=_TREFOIL)
     config = cxs.BasicImageConfig(
         (14, 16), 1.1, anisotropy_xy=(0.01, -0.02), padded_shape=(18, 20)
@@ -535,8 +496,6 @@ def test_ctf_of_an_image_config_is_the_phase_on_its_grid(padding, full, offset_z
     q = config.get_frequency_grid(padding=padding, full=full)
     wavelength = config.wavelength_in_angstroms
     defocus = ctf.defocus_in_um * 1e4
-    if offset_z is not None:
-        defocus = defocus + offset_z
     even = compute_even_aberration_phase_shifts(
         q,
         wavelength,
@@ -547,7 +506,7 @@ def test_ctf_of_an_image_config_is_the_phase_on_its_grid(padding, full, offset_z
     odd = compute_odd_aberration_phase_shifts(
         q, wavelength, ctf.coma_xy_in_um * 1e4, ctf.trefoil_xy_in_um * 1e4
     )
-    kwargs = dict(padding=padding, full=full, offset_z_in_angstroms=offset_z)
+    kwargs = dict(padding=padding, full=full)
     np.testing.assert_array_equal(
         ctf.compute_aberration_phase_shifts(config, parity="even", **kwargs), even
     )
@@ -609,7 +568,7 @@ def _configs(pixel_size=1.1, nominal=1.06, anisotropy_xy=(0.02, -0.015)):
     )
 
 
-def _propagate(path, ctf, config, offset_z):
+def _propagate(path, ctf, config):
     key_re, key_im = jax.random.split(jax.random.key(3))
     full_shape = config.padded_shape
     full = jax.random.normal(key_re, full_shape) + 1.0j * jax.random.normal(
@@ -617,24 +576,18 @@ def _propagate(path, ctf, config, offset_z):
     )
     if path == "projection":
         spectrum = full[:, : full_shape[1] // 2 + 1]
-        return cxs.ContrastTransferTheory(ctf).propagate_object(
-            spectrum, config, offset_z_in_angstroms=offset_z
-        )
+        return cxs.ContrastTransferTheory(ctf).propagate_object(spectrum, config)
     if path == "ewald":
         return cxs.ContrastTransferTheory(ctf).propagate_object(
             _field_parts(jnp.fft.ifftn(full)),
             config,
             is_ewald_sphere=True,
-            offset_z_in_angstroms=offset_z,
         )
-    return cxs.WaveTransferTheory(ctf).propagate_exit_wave(
-        full, config, offset_z_in_angstroms=offset_z
-    )
+    return cxs.WaveTransferTheory(ctf).propagate_exit_wave(full, config)
 
 
 @pytest.mark.parametrize("path", ["projection", "ewald", "wave"])
-@pytest.mark.parametrize("offset_z", [None, 300.0])
-def test_apparent_ctf_on_the_nominal_grid_is_the_physical_ctf(path, offset_z):
+def test_apparent_ctf_on_the_nominal_grid_is_the_physical_ctf(path):
     physical, nominal = _configs()
     odd = dict(coma_xy_in_um=_COMA, trefoil_xy_in_um=_TREFOIL) if path != "ewald" else {}
     truth = cxs.AberratedCTF(1.2, _polar_to_xy(0.04, 35.0, 2), 2.7, **odd)
@@ -647,8 +600,8 @@ def test_apparent_ctf_on_the_nominal_grid_is_the_physical_ctf(path, offset_z):
     )
     apparent = cxs.AberratedCTF(defocus, astigmatism, 2.7, **odd)
     np.testing.assert_allclose(
-        _propagate(path, apparent, nominal, offset_z),
-        _propagate(path, truth, physical, offset_z),
+        _propagate(path, apparent, nominal),
+        _propagate(path, truth, physical),
         rtol=1e-9,
         atol=1e-12,
     )
@@ -682,9 +635,7 @@ def test_nominal_ctf_derivatives_are_finite():
         )
         ctf = cxs.AberratedCTF(defocus, astigmatism, cs, coma, trefoil)
         cfg = cxs.BasicImageConfig(shape, pixel_size=pixel_size, nominal_pixel_size=1.5)
-        contrast = cxs.ContrastTransferTheory(ctf).propagate_object(
-            spectrum, cfg, offset_z_in_angstroms=100.0
-        )
+        contrast = cxs.ContrastTransferTheory(ctf).propagate_object(spectrum, cfg)
         return jnp.sum(jnp.fft.irfftn(contrast, s=shape) ** 2)
 
     params = jnp.array([1.0, 0.0, 0.0, 2.7, 0.0, 0.0, 0.0, 0.0, 1.5])
@@ -706,17 +657,12 @@ def test_nominal_ctf_batches_over_the_pixel_size():
 
 
 @pytest.mark.parametrize("padding, full", [(False, False), (True, False), (True, True)])
-@pytest.mark.parametrize("offset_z", [None, 300.0])
-def test_astigmatic_ctf_of_an_image_config_is_the_phase_on_its_grid(
-    padding, full, offset_z
-):
+def test_astigmatic_ctf_of_an_image_config_is_the_phase_on_its_grid(padding, full):
     ctf = _astigmatic_ctf()
     config = cxs.BasicImageConfig(
         (14, 16), 1.1, anisotropy_xy=(0.01, -0.02), padded_shape=(18, 20)
     )
     defocus = jnp.asarray(ctf.defocus_in_angstroms)
-    if offset_z is not None:
-        defocus = defocus + jnp.asarray(offset_z, dtype=float)
     theta = 2 * jnp.deg2rad(jnp.asarray(ctf.astigmatism_angle))
     astigmatism = jnp.stack(
         [
@@ -732,16 +678,13 @@ def test_astigmatic_ctf_of_an_image_config_is_the_phase_on_its_grid(
         jnp.asarray(ctf.spherical_aberration_in_mm) * 1e7,
     )
     np.testing.assert_array_equal(
-        ctf.compute_aberration_phase_shifts(
-            config, padding=padding, full=full, offset_z_in_angstroms=offset_z
-        ),
+        ctf.compute_aberration_phase_shifts(config, padding=padding, full=full),
         even,
     )
 
 
 @pytest.mark.parametrize("path", ["projection", "ewald", "wave"])
-@pytest.mark.parametrize("offset_z", [None, 300.0])
-def test_apparent_astigmatic_ctf_on_the_nominal_grid_is_the_physical_ctf(path, offset_z):
+def test_apparent_astigmatic_ctf_on_the_nominal_grid_is_the_physical_ctf(path):
     physical, nominal = _configs()
     truth = _astigmatic_ctf()
     defocus, (a0, a1) = _apparent_parameters(
@@ -755,8 +698,8 @@ def test_apparent_astigmatic_ctf_on_the_nominal_grid_is_the_physical_ctf(path, o
         defocus, np.hypot(a0, a1), np.rad2deg(np.arctan2(a1, a0)) / 2, 2.7
     )
     np.testing.assert_allclose(
-        _propagate(path, apparent, nominal, offset_z),
-        _propagate(path, truth, physical, offset_z),
+        _propagate(path, apparent, nominal),
+        _propagate(path, truth, physical),
         rtol=1e-9,
         atol=1e-12,
     )
@@ -852,11 +795,11 @@ def _zernike_configs():
 @pytest.mark.parametrize("outputs_exp", [False, True])
 def test_aberrated_ctf_as_odd_zernike_coefficients(config, coma, trefoil, outputs_exp):
     """`AberratedCTF`'s coma and trefoil as odd Zernike coefficients give its CTF,
-    also on padded and full grids, with a height and a nominal pixel size."""
+    also on padded and full grids and with a nominal pixel size."""
     aberrated = _aberrated_ctf(coma, trefoil)
     odd = _odd_zernike(coma, trefoil, float(config.wavelength_in_angstroms))
     zernike = _zernike_ctf(odd=odd if np.any(odd) else None)
-    for kwargs in [{}, dict(padding=True, full=True, offset_z_in_angstroms=300.0)]:
+    for kwargs in [{}, dict(padding=True, full=True)]:
         np.testing.assert_allclose(
             zernike(config, outputs_exp=outputs_exp, **kwargs),
             aberrated(config, outputs_exp=outputs_exp, **kwargs),
