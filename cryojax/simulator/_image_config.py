@@ -182,7 +182,7 @@ class AbstractImageConfig(eqx.Module, strict=True):
 
     @property
     def lorentz_factor(self) -> Float[Array, ""]:
-        """The lorenz factor at the given `voltage_in_kilovolts`."""
+        """The Lorentz factor at the given `voltage_in_kilovolts`."""
         return lorentz_factor_from_kilovolts(
             error_if_not_positive(jnp.asarray(self.voltage_in_kilovolts))
         )

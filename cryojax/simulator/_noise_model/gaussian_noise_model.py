@@ -253,11 +253,10 @@ class GaussianWhiteNoiseModel(AbstractGaussianNoiseModel, strict=True):
 
 
 class GaussianColoredNoiseModel(AbstractGaussianNoiseModel, strict=True):
-    r"""A gaussian noise model, where pixels are correlated, but each
-    frequency is independent (colored noise).
+    r"""A gaussian noise model with independent frequencies (colored noise).
 
-    This computes the likelihood in Fourier space,
-    so that the variance to be an arbitrary noise power spectrum.
+    The likelihood is computed in Fourier space, with variance given by a
+    noise power spectrum.
     """
 
     image_model: AbstractImageModel

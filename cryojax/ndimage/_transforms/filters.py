@@ -145,14 +145,10 @@ class HighpassFilter(AbstractFilter, strict=True):
 
 
 class WhiteningFilter(AbstractFilter, strict=True):
-    """Compute a whitening filter from an image. This is taken
-    to be the inverse square root of the 2D radially averaged
-    power spectrum.
+    """A whitening filter: the inverse square root of an image's radially
+    averaged power spectrum.
 
-    The filter is normalized to preserve the mean and variance of
-    the image it is applied to: the zero-frequency (mean) mode is
-    left unchanged and the remaining modes are rescaled so that a
-    white-noise input maps to the identity filter.
+    The zero frequency is left unchanged, and white noise maps to the identity.
     """
 
     array: Inexact[Array, "y_dim x_dim"]

@@ -215,7 +215,7 @@ class EulerAnglePose(AbstractPose, strict=True):
     r"""An `AbstractPose` represented by Euler angles.
     Angles are given in degrees, and the sequence of rotations is a
     zyz *extrinsic* rotation, with `phi_angle` as the first euler angle,
-    `theta_angle` as the second, and `psi_angle` is the third.
+    `theta_angle` the second and `psi_angle` the third.
 
     !!! info "Converting to RELION and FREALIGN convention"
 

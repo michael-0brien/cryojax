@@ -47,12 +47,11 @@ VoxelArray = (
 
 
 class AbstractVolumeParametrization(eqx.Module, strict=True):
-    """Abstract interface for a parametrization of a volume. Specifically,
-    the cryo-EM image formation process typically starts with a *scattering potential*.
-    "Volumes" and "scattering potentials" in cryoJAX are synonymous.
+    """Abstract interface for a parametrization of a volume, i.e. a scattering
+    potential.
 
     !!! info
-        In, `cryojax`, potentials should be built in units of *inverse length squared*,
+        In `cryojax`, potentials should be built in units of *inverse length squared*,
         $[L]^{-2}$. This rescaled potential is defined to be
 
         $$U(\\mathbf{r}) = \\frac{m_0 e}{2 \\pi \\hbar^2} V(\\mathbf{r}),$$
@@ -99,12 +98,9 @@ class AbstractVolumeParametrization(eqx.Module, strict=True):
         """Core interface for computing the
         [`cryojax.simulator.AbstractVolumeRepresentation`][] for imaging.
 
-        Users looking to create custom volumes often won't implement this function
-        directly, but rather will implement the
-        a [`cryojax.simulator.AbstractVolumeRepresentation`][] subclass.
-        Implementing a [`cryojax.simulator.AbstractVolumeParametrization`][]
-        is useful when there is a distinction between how exactly to parametrize
-        the volume for analysis and how to represent it for imaging.
+        Implement a parametrization when a volume is analysed in different
+        parameters than it is imaged in; otherwise implement a
+        [`cryojax.simulator.AbstractVolumeRepresentation`][].
 
         **Arguments:**
 

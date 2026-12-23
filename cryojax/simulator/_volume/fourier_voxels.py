@@ -62,10 +62,8 @@ class FourierVoxelGridVolume(AbstractVoxelVolume, strict=True):
     """A volume representation for a 3D voxel grid in fourier-space.
 
     !!! note
-        Prefer the class-method constructor `from_real_voxel_grid` over direct
-        instantiation. This prepares values for interpolation; only use `__init__`
-        assumes if more control is desired.
-    """  # noqa: E501
+        Prefer `from_real_voxel_grid`, which prepares `values` for interpolation.
+    """
 
     values: Complex[Array, "dim dim dim//2+1"]
     frequency_slice: Float[Array, "1 dim dim//2+1 3"]

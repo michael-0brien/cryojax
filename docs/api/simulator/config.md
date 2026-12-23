@@ -1,6 +1,6 @@
 # Configuring an image
 
-The `AbstractImageConfig` is an object at the core of simulating images in `cryojax`. It stores a configuration for the simulated image and the electron microscope, such as the shape of the desired image and the wavelength of the incident electron beam.
+An image configuration stores the image shape, pixel size, voltage and, optionally, an anisotropic magnification.
 
 ??? abstract "`cryojax.simulator.AbstractImageConfig`"
     ::: cryojax.simulator.AbstractImageConfig

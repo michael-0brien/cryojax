@@ -258,7 +258,7 @@ class AbstractImageModel(eqx.Module, strict=True):
 
 
 class LinearImageModel(AbstractImageModel, strict=True):
-    """An simple image model in linear image formation theory."""
+    """A simple image model in linear image formation theory."""
 
     volume: AbstractVolumeParametrization
     pose: AbstractPose

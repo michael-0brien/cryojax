@@ -4,7 +4,7 @@ Contributions to this repository are welcome. It would be great for cryoJAX to b
 
 ## Making a feature request
 
-To submit a feature request, open an a thread on the [issues](https://github.com/michael-0brien/cryojax/issues) page. There we can discuss if something is appropriate for the cryoJAX core library, or if it belongs in a separate library or workflow.
+To submit a feature request, open a thread on the [issues](https://github.com/michael-0brien/cryojax/issues) page. There we can discuss if something is appropriate for the cryoJAX core library, or if it belongs in a separate library or workflow.
 
 After discussing the contribution and please implement a draft of it in your local fork of cryoJAX. Then, open a [pull request](https://github.com/michael-0brien/cryojax/pulls). If this is too cumbersome, you could provide the code from a script where you've implemented the feature in the [issues](https://github.com/michael-0brien/cryojax/issues) discussion thread. The cryoJAX developers can help figure out how to place it in the package. Please open pull requests to the repository's `dev` branch.
 
@@ -24,7 +24,7 @@ Make bug reports on the [issues](https://github.com/michael-0brien/cryojax/issue
 
 ## How to contribute
 
-Let's say you are submitted a bug fix or a feature request to cryoJAX. To contribute, first fork the library on github. Then clone and install the library with dependencies for development and testing:
+Say you are submitting a bug fix or a feature to cryoJAX. To contribute, first fork the library on github. Then clone and install the library with dependencies for development and testing:
 
 ```
 git clone https://github.com/your-username-here/cryojax.git
@@ -62,7 +62,7 @@ python -m pip install -e '.[docs]'
 zensical build
 ```
 
-You can also run `zensical serve` and follow the instructions in your terminal to inpsect the webpage on your local server.
+You can also run `zensical serve` and follow the instructions in your terminal to inspect the webpage on your local server.
 
 To run the notebooks in the documentation, it may be necessary to pull large-ish files from [git LFS](https://git-lfs.com/).
 

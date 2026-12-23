@@ -1,10 +1,8 @@
 # Image and volume manipulation
 
-`cryojax.ndimage` implements routines for image and volume arrays, such coordinate creation, downsampling, filters, and masks. This is a key submodule for supporting `cryojax.simulator`.
+Routines for image and volume arrays: coordinate grids, filters, masks, downsampling, interpolation and spreading.
 
 ## Coordinate systems
-
-This documentation is a collection of functions used to work with coordinate systems in `cryojax`'s conventions. The most important functions are `make_coordinate_grid` and `make_frequency_grid`.
 
 ### Creating coordinate systems
 

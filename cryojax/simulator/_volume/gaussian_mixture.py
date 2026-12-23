@@ -280,11 +280,8 @@ class GaussianMixtureProjection(
         - `sampling_mode`:
             If `'average'`, the average of the projected volume over each pixel,
             computed exactly with error functions. If `'point'`, the band-limited
-            image, whose spectrum is the projected volume's at every frequency of
-            the grid, up to content past the Nyquist of the grid gaussians are
-            spread on, which folds in unless `upsample_factor` is at least 2 and
-            the narrowest gaussian plus `blur_variance` is wide enough (see
-            `with_calibration`).
+            image; aliasing is controlled by `upsample_factor` and `blur_variance`
+            (see `with_calibration`).
         - `n_batches`:
             The number of batches over groups of positions
             used to evaluate the projection. By default, `n_batches = 1`,
@@ -296,25 +293,12 @@ class GaussianMixtureProjection(
             integrals evaluated over the whole grid. If an `int`, instead
             directly spread each gaussian onto only the `n_spread` nearest
             grid points (per dimension), trading accuracy for speed.
-            If a `tuple` of `int`s (one value per gaussian component, i.e. of
-            length `GaussianMixtureVolume.amplitudes.shape[-1]`), spread each
-            gaussian component with its own width instead of one shared
-            width -- useful when a volume's gaussian components have widths
-            spanning an order of magnitude or more (e.g. X-ray/electron
-            scattering factors written as a sum of 5 gaussians), where a
-            single `n_spread` would either truncate the widest components or
-            waste computation spreading the narrowest ones too widely. See
-            [`cryojax.simulator.suggest_n_spread`][] to choose these values
-            from `volume_representation.variances`. With `sampling_mode = 'point'`,
+            A `tuple` gives one width per gaussian component; see
+            [`cryojax.simulator.suggest_n_spread`][]. With `sampling_mode = 'point'`,
             these are points of the grid `upsample_factor` times finer.
         - `enable_pallas`:
-            Use the Pallas/Triton GPU backend instead of pure-JAX for the
-            `n_spread` spreading backend (ignored if `n_spread` is `None`).
-            [Pallas](https://docs.jax.dev/en/latest/pallas/index.html) is
-            JAX's framework for writing custom GPU/TPU kernels. This is most
-            advantageous for the *backward* pass -- `{"bwd": True}`. See
-            [`cryojax.ndimage.spread_gaussians_2d`][]'s `enable_pallas` for
-            the full picture. `None` (default) defers to `CRYOJAX_ENABLE_PALLAS`.
+            As in [`cryojax.ndimage.spread_gaussians_2d`][]; ignored if
+            `n_spread` is `None`.
         - `upsample_factor`:
             Gaussians are spread on a grid this many times finer, then Fourier
             cropped to the image grid. Under an anisotropic magnification, the
@@ -634,24 +618,11 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             integrals evaluated over the whole grid. If an `int`, instead
             directly spread each gaussian onto only the `n_spread` nearest
             grid points (per dimension), trading accuracy for speed.
-            If a `tuple` of `int`s (one value per gaussian component, i.e. of
-            length `GaussianMixtureVolume.amplitudes.shape[-1]`), spread each
-            gaussian component with its own width instead of one shared
-            width -- useful when a volume's gaussian components have widths
-            spanning an order of magnitude or more (e.g. X-ray/electron
-            scattering factors written as a sum of 5 gaussians), where a
-            single `n_spread` would either truncate the widest components or
-            waste computation spreading the narrowest ones too widely. See
-            [`cryojax.simulator.suggest_n_spread`][] to choose these values
-            from `volume_representation.variances`.
+            A `tuple` gives one width per gaussian component; see
+            [`cryojax.simulator.suggest_n_spread`][].
         - `enable_pallas`:
-            Use the Pallas/Triton GPU backend instead of pure-JAX for the
-            `n_spread` spreading backend (ignored if `n_spread` is `None`).
-            [Pallas](https://docs.jax.dev/en/latest/pallas/index.html) is
-            JAX's framework for writing custom GPU/TPU kernels. This is most
-            advantageous for the *backward* pass -- `{"bwd": True}`. See
-            [`cryojax.ndimage.spread_gaussians_3d`][]'s `enable_pallas` for
-            the full picture. `None` (default) defers to `CRYOJAX_ENABLE_PALLAS`.
+            As in [`cryojax.ndimage.spread_gaussians_3d`][]; ignored if
+            `n_spread` is `None`.
         """  # noqa: E501
         self.shape = shape
         self.voxel_size = leaf_asarray(voxel_size, dtype=float)

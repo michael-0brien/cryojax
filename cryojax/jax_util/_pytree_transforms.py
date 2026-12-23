@@ -40,20 +40,11 @@ def resolve_transforms(pytree: T) -> T:
 
 
 class AbstractPyTreeTransform(Module, Generic[T], strict=True):
-    """Base class for a pytree transformation.
+    """Base class for a pytree transformation, for [custom per-parameter
+    behaviour](https://docs.kidger.site/equinox/tricks/#custom-per-parameter-behaviour),
+    such as a reparametrization or a constraint.
 
-    This interface can be used to get custom
-    per-parameter behavior in pytrees, as described in the [equinox docs](
-    https://docs.kidger.site/equinox/tricks/#custom-per-parameter-behaviour).
-
-    For example, this used to do inference in better geometries or to
-    enforce parameter constraints, however it can also be used generally for
-    assisting with JAX transformations.
-
-    This is a very simple class. When the class is initialized,
-    class fields are stored a transformed parameter space. When
-    `transform.value` is called, the fields are taken back to
-    the original parameter space.
+    Fields are stored in a transformed space; `value` maps them back.
     """
 
     @property

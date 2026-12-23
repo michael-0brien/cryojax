@@ -16,7 +16,7 @@
 
 ::: cryojax.simulator.EwaldSphereExtraction
 
-## Integration methods for atom-based based structures
+## Integration methods for atom-based structures
 
 ::: cryojax.simulator.GaussianMixtureProjection
 

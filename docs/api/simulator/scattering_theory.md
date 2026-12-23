@@ -3,11 +3,11 @@
 ??? abstract "`cryojax.simulator.AbstractScatteringTheory`"
     ::: cryojax.simulator.AbstractScatteringTheory
 
-# Weak-phase approximation
+## Weak-phase approximation
 
 ::: cryojax.simulator.WeakPhaseScatteringTheory
 
-# Explicit wavefunction methods
+## Explicit wavefunction methods
 
 ??? abstract "`cryojax.simulator.AbstractWaveScatteringTheory`"
     ::: cryojax.simulator.AbstractWaveScatteringTheory
