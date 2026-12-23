@@ -22,7 +22,6 @@ exclude_docs: |
     _griffe/
     superpowers/
     examples/.ipynb_checkpoints/
-    examples/old/
     examples/data/
 
 extra_javascript:

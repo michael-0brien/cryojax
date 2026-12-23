@@ -64,13 +64,6 @@ zensical build
 
 You can also run `zensical serve` and follow the instructions in your terminal to inspect the webpage on your local server.
 
-To run the notebooks in the documentation, it may be necessary to pull large-ish files from [git LFS](https://git-lfs.com/).
-
-```
-sudo apt-get install git-lfs  # If using macOS, `brew install git-lfs`
-git lfs install; git lfs pull
-```
-
 ## Design principles
 
 `cryojax` is built on [equinox](https://docs.kidger.site/equinox/). In short, `equinox` provides an interface to writing parameterized functions in `jax`. The core object of these parameterized functions is called a [Module](https://docs.kidger.site/equinox/api/module/module/) (yes, this takes inspiration from pytorch). `equinox` ships with features to interact with these `Module`s, and more generally with [pytrees](https://jax.readthedocs.io/en/latest/pytrees.html).

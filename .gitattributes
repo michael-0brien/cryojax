@@ -1,7 +1,1 @@
 *.ipynb linguist-vendored
-docs/examples/data/groel_5w0s_scattering_potential.mrc filter=lfs diff=lfs merge=lfs -text
-docs/examples/data/groel_chainA.pdb filter=lfs diff=lfs merge=lfs -text
-docs/examples/data/groel_chainA_holo.pdb filter=lfs diff=lfs merge=lfs -text
-docs/examples/data/ribosome_4ug0_micrograph.mrc filter=lfs diff=lfs merge=lfs -text
-docs/examples/data/ribosome_4ug0_micrograph.mrcs filter=lfs diff=lfs merge=lfs -text
-docs/examples/data/ribosome_4ug0_scattering_potential_from_cistem.mrc filter=lfs diff=lfs merge=lfs -text
