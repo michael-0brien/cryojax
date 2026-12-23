@@ -698,6 +698,89 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         self.upsample_factor = upsample_factor
         self.blur_variance = float(blur_variance)
 
+    @classmethod
+    def with_calibration(
+        cls,
+        volume: GaussianMixtureVolume,
+        shape: tuple[int, int, int],
+        voxel_size: FloatLike,
+        *,
+        aliasing_tolerance: float = 1e-2,
+        cutoff_sigma: float = 4.0,
+        sampling_mode: Literal["average", "point"] = "average",
+        upsample_factor: int = 2,
+        n_batches: int = 1,
+        enable_pallas: bool | Mapping[str, bool] | None = None,
+    ) -> Self:
+        """A `GaussianMixtureRenderFn` with `n_spread` and, for
+        `sampling_mode = 'point'`, `blur_variance` chosen for `volume` at
+        `voxel_size`. Call outside JIT.
+
+        **Arguments:**
+
+        - `volume`: Its variances, B-factor included, set `n_spread` and the blur.
+        - `aliasing_tolerance`: For `'point'`, the largest error the finer grid's
+            folded content may add in the grid's band, relative to the signal.
+            Three folds meet at the band's corners, so it is below 3.
+        - `cutoff_sigma`: `n_spread` covers each gaussian, blur included, to this
+            many standard deviations (as in [`cryojax.simulator.suggest_n_spread`][]).
+        - `upsample_factor`: Defaults to 2, the least `'point'` allows here.
+
+        The other arguments are those of `GaussianMixtureRenderFn`.
+        """
+        if not 0 < aliasing_tolerance < 3:
+            raise ValueError(
+                "`aliasing_tolerance` in `GaussianMixtureRenderFn.with_calibration` "
+                "must be between 0 and 3. Got `aliasing_tolerance = "
+                f"{aliasing_tolerance}`."
+            )
+        # Raises the constructor's errors before any arithmetic on the factor
+        cls(
+            shape,
+            voxel_size,
+            sampling_mode=sampling_mode,
+            n_batches=n_batches,
+            upsample_factor=upsample_factor,
+        )
+        if sampling_mode == "point" and upsample_factor < 2:
+            raise ValueError(
+                "`GaussianMixtureRenderFn.with_calibration` with "
+                "`sampling_mode = 'point'` requires `upsample_factor` of at least 2. "
+                f"Got `upsample_factor = {upsample_factor}`."
+            )
+        # Function-local, since `_api_utils` imports this module
+        from .._api_utils import suggest_n_spread
+
+        voxel_size = float(voxel_size)
+        blur_variance = 0.0
+        spread_voxel_size = voxel_size
+        if sampling_mode == "point":
+            r = upsample_factor
+            spread_voxel_size = voxel_size / r
+            # The variance the finer grid needs, topped up from the narrowest gaussian
+            required = (
+                voxel_size**2
+                * np.log(3 / aliasing_tolerance)
+                / (2 * np.pi**2 * r * (r - 1))
+            )
+            blur_variance = max(0.0, required - float(np.min(volume.variances)))
+        blurred_volume = eqx.tree_at(
+            lambda v: v.variances, volume, volume.variances + blur_variance
+        )
+        n_spread = suggest_n_spread(
+            blurred_volume, spread_voxel_size, cutoff_sigma=cutoff_sigma
+        )
+        return cls(
+            shape,
+            voxel_size,
+            sampling_mode=sampling_mode,
+            n_batches=n_batches,
+            n_spread=n_spread,
+            enable_pallas=enable_pallas,
+            upsample_factor=upsample_factor,
+            blur_variance=blur_variance,
+        )
+
     @override
     def __call__(
         self,
