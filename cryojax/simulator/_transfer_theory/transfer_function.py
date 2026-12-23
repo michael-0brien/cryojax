@@ -153,7 +153,7 @@ class AstigmaticCTF(AbstractCTF, strict=True):
     ):
         """**Arguments:**
 
-        - `defocus_in_angstroms`: The mean defocus in Angstroms.
+        - `defocus_in_angstroms`: The mean defocus in Angstroms; positive is underfocus.
         - `astigmatism_in_angstroms`: The amount of astigmatism in Angstroms.
         - `astigmatism_angle`: The angle of largest defocus in degrees, from the
             x axis, as in CTFFIND and RELION.
@@ -274,7 +274,7 @@ class AberratedCTF(AbstractCTF, strict=True):
     ):
         """**Arguments:**
 
-        - `defocus_in_um`: The mean defocus in microns.
+        - `defocus_in_um`: The mean defocus in microns; positive is underfocus.
         - `astigmatism_xy_in_um`:
             The astigmatism in microns, as a vector with fold `m = 2`.
         - `spherical_aberration_in_mm`: The spherical aberration coefficient in mm.
@@ -324,7 +324,7 @@ class AberratedCTF(AbstractCTF, strict=True):
 
         **Arguments:**
 
-        - `defocus_in_um`: The mean defocus in microns.
+        - `defocus_in_um`: The mean defocus in microns; positive is underfocus.
         - `astigmatism_in_um`: The amount of astigmatism in microns.
         - `astigmatism_angle`: The astigmatism angle.
         - `spherical_aberration_in_mm`: The spherical aberration coefficient in mm.
@@ -458,7 +458,7 @@ class ZernikeCTF(AbstractCTF, strict=True):
     ):
         """**Arguments:**
 
-        - `defocus_in_um`: The mean defocus in microns.
+        - `defocus_in_um`: The mean defocus in microns; positive is underfocus.
         - `astigmatism_xy_in_um`:
             The astigmatism in microns, as a vector with fold `m = 2`.
         - `spherical_aberration_in_mm`: The spherical aberration coefficient in mm.
