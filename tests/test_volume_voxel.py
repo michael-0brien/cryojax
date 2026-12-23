@@ -578,6 +578,36 @@ def test_ewald_sphere_matches_analytic_ground_truth(two_atom_cubic_volume):
     assert err < 0.02 * peak
 
 
+def test_ewald_sphere_z_sign_images_the_volume_mirrored_along_z():
+    config = cxs.BasicImageConfig((32, 32), pixel_size=1.0, voltage_in_kilovolts=60.0)
+    volume = cxs.GaussianMixtureVolume(
+        _TWO_ATOM_POSITIONS,
+        amplitudes=_TWO_ATOM_AMPLITUDES,
+        variances=_TWO_ATOM_VARIANCES,
+    )
+    mirrored = cxs.GaussianMixtureVolume(
+        _TWO_ATOM_POSITIONS * np.array([1.0, 1.0, -1.0]),
+        amplitudes=_TWO_ATOM_AMPLITUDES,
+        variances=_TWO_ATOM_VARIANCES,
+    )
+    render_fn = cxs.GaussianMixtureRenderFn((32, 32, 32), voxel_size=1.0)
+
+    def integrate(volume, z_sign):
+        voxels = cxs.FourierVoxelGridVolume.from_real_voxel_grid(
+            render_fn(volume), interp="cubic"
+        )
+        return cxs.EwaldSphereExtraction(z_sign=z_sign).integrate(voxels, config)
+
+    np.testing.assert_allclose(
+        integrate(volume, -1), integrate(mirrored, 1), rtol=1e-8, atol=1e-10
+    )
+
+
+def test_ewald_sphere_z_sign_is_one_or_minus_one():
+    with pytest.raises(ValueError, match="z_sign"):
+        cxs.EwaldSphereExtraction(z_sign=0)
+
+
 # ── RFFT storage shape assertions ─────────────────────────────────────────────
 #
 # `FourierVoxelGridVolume` stores the 3D voxel grid as a half-space RFFT grid
