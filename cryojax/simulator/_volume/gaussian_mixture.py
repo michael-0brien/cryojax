@@ -603,18 +603,24 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
 
     shape: tuple[int, int, int]
     voxel_size: Float[NDArrayLike, "..."]
+    sampling_mode: Literal["average", "point"]
     n_batches: int
     n_spread: int | tuple[int, ...] | None
     enable_pallas: bool | Mapping[str, bool] | None
+    upsample_factor: int
+    blur_variance: float
 
     def __init__(
         self,
         shape: tuple[int, int, int],
         voxel_size: FloatLike,
         *,
+        sampling_mode: Literal["average", "point"] = "average",
         n_batches: int = 1,
         n_spread: int | tuple[int, ...] | None = None,
         enable_pallas: bool | Mapping[str, bool] | None = None,
+        upsample_factor: int = 1,
+        blur_variance: float = 0.0,
     ):
         """**Arguments:**
 
@@ -622,6 +628,13 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             The shape of the resulting voxel grid.
         - `voxel_size`:
             The voxel size of the resulting voxel grid.
+        - `sampling_mode`:
+            If `'average'`, the average of the volume over each voxel, computed
+            exactly with error functions. If `'point'`, the band-limited voxel
+            grid, whose spectrum is the volume's at every frequency of the grid,
+            up to content past the Nyquist of the grid gaussians are spread on,
+            which folds in unless `upsample_factor` is at least 2 and the
+            narrowest gaussian plus `blur_variance` is wide enough.
         - `n_batches`:
             The number of batches over groups of positions used to render
             the voxel grid. By default, `n_batches = 1`, which renders the
@@ -642,7 +655,8 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             single `n_spread` would either truncate the widest components or
             waste computation spreading the narrowest ones too widely. See
             [`cryojax.simulator.suggest_n_spread`][] to choose these values
-            from `volume_representation.variances`.
+            from `volume_representation.variances`. With `sampling_mode = 'point'`,
+            these are points of the grid `upsample_factor` times finer.
         - `enable_pallas`:
             Use the Pallas/Triton GPU backend instead of pure-JAX for the
             `n_spread` spreading backend (ignored if `n_spread` is `None`).
@@ -651,12 +665,38 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             advantageous for the *backward* pass -- `{"bwd": True}`. See
             [`cryojax.ndimage.spread_gaussians_3d`][]'s `enable_pallas` for
             the full picture. `None` (default) defers to `CRYOJAX_ENABLE_PALLAS`.
+        - `upsample_factor`:
+            Gaussians are spread on a grid this many times finer, then Fourier
+            cropped to `shape`. Ignored if `sampling_mode = 'average'`.
+        - `blur_variance`:
+            The variance, in angstroms squared, of a gaussian blur added to every
+            gaussian before spreading and divided out after the crop. Ignored if
+            `sampling_mode = 'average'`.
         """  # noqa: E501
+        if sampling_mode not in ["average", "point"]:
+            raise ValueError(
+                "`sampling_mode` in `GaussianMixtureRenderFn` must be either "
+                "'average' for the voxel average or 'point' for the band-limited "
+                f"voxel grid. Got `sampling_mode = {sampling_mode}`."
+            )
+        if not (isinstance(upsample_factor, int) and upsample_factor >= 1):
+            raise ValueError(
+                "`upsample_factor` in `GaussianMixtureRenderFn` must be an "
+                f"integer of at least 1. Got `upsample_factor = {upsample_factor}`."
+            )
+        if blur_variance < 0:
+            raise ValueError(
+                "`blur_variance` in `GaussianMixtureRenderFn` must be "
+                f"non-negative. Got `blur_variance = {blur_variance}`."
+            )
         self.shape = shape
         self.voxel_size = leaf_asarray(voxel_size, dtype=float)
+        self.sampling_mode = sampling_mode
         self.n_batches = n_batches
         self.n_spread = n_spread
         self.enable_pallas = enable_pallas
+        self.upsample_factor = upsample_factor
+        self.blur_variance = float(blur_variance)
 
     @override
     def __call__(
@@ -691,28 +731,53 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         context = (
             f"Error during rendering using `{type(self).__name__}(..., n_batches=...)`"
         )
+        use_erf = self.sampling_mode == "average"
+        # The band-limited grid is spread, blurred, on a finer grid and cropped
+        shape_u, voxel_size_u = self.shape, voxel_size
+        if not use_erf:
+            r = self.upsample_factor
+            shape_u = (r * self.shape[0], r * self.shape[1], r * self.shape[2])
+            voxel_size_u = voxel_size / r
+            variances = variances + self.blur_variance
         if self.n_spread is None:
             real_voxel_grid = _gaussians_to_real_voxels_dense(
-                self.shape,
-                voxel_size,
+                shape_u,
+                voxel_size_u,
                 positions,
                 amplitudes,
                 variances,
+                use_erf,
                 self.n_batches,
                 context,
             )
         else:
             real_voxel_grid = _gaussians_to_real_voxels_spread(
-                self.shape,
-                voxel_size,
+                shape_u,
+                voxel_size_u,
                 positions,
                 amplitudes,
                 variances,
+                use_erf,
                 self.n_spread,
                 self.n_batches,
                 context,
                 self.enable_pallas,
             )
+        if not use_erf:
+            spectrum = fourier_crop_to_shape(
+                real_voxel_grid,
+                self.shape,
+                outputs_real_space=False,
+                preserve_mean=True,
+            )
+            if self.blur_variance > 0:
+                blur_fn = FourierGaussian(b_factor=8 * jnp.pi**2 * self.blur_variance)
+                frequencies_1d = make_frequencies_1d(
+                    self.shape, voxel_size, modeord=1, outputs_rfft=True
+                )
+                spectrum /= eval_separable_impl(blur_fn, frequencies_1d)
+            # Fourier outputs are the spectrum of this real grid, as for the average
+            real_voxel_grid = jnp.fft.irfftn(spectrum, s=self.shape)
         if outputs_real_space:
             return real_voxel_grid
         else:
@@ -900,6 +965,7 @@ def _gaussians_to_real_voxels_dense(
     positions: Float[Array, "M 3"],
     amplitudes: Float[Array, "M K"],
     variances: Float[Array, "M K"],
+    use_erf: bool,
     n_batches: int,
     context: str,
 ) -> Float[Array, "{shape[0]} {shape[1]} {shape[2]}"]:
@@ -911,7 +977,14 @@ def _gaussians_to_real_voxels_dense(
     def kernel_fn(xs):
         _positions, _amplitudes, _variances = xs
         return _gaussians_to_real_voxels_dense_kernel(
-            grid_x, grid_y, grid_z, voxel_size, _positions, _amplitudes, _variances
+            grid_x,
+            grid_y,
+            grid_z,
+            voxel_size,
+            _positions,
+            _amplitudes,
+            _variances,
+            use_erf,
         )
 
     return _sum_over_atom_batches(
@@ -927,15 +1000,16 @@ def _gaussians_to_real_voxels_dense_kernel(
     positions: Float[Array, "M 3"],
     amplitudes: Float[Array, "M K"],
     variances: Float[Array, "M K"],
+    use_erf: bool,
 ) -> Float[Array, "dim_z dim_y dim_x"]:
     values_x = amplitudes[None, :, :] * _dense_axis_values(
-        grid_x, positions[:, 0], variances, voxel_size, use_erf=True
+        grid_x, positions[:, 0], variances, voxel_size, use_erf=use_erf
     )
     values_y = _dense_axis_values(
-        grid_y, positions[:, 1], variances, voxel_size, use_erf=True
+        grid_y, positions[:, 1], variances, voxel_size, use_erf=use_erf
     )
     values_z = _dense_axis_values(
-        grid_z, positions[:, 2], variances, voxel_size, use_erf=True
+        grid_z, positions[:, 2], variances, voxel_size, use_erf=use_erf
     )
     # Compute one z-plane at a time to avoid materializing the full 3D
     # correlation tensor at once.
@@ -954,6 +1028,7 @@ def _gaussians_to_real_voxels_spread(
     positions: Float[Array, "M 3"],
     amplitudes: Float[Array, "M K"],
     variances: Float[Array, "M K"],
+    use_erf: bool,
     n_spread: int | tuple[int, ...],
     n_batches: int,
     context: str,
@@ -977,7 +1052,7 @@ def _gaussians_to_real_voxels_spread(
                 shape,
                 voxel_size=voxel_size,
                 n_spread=_n_spread,
-                use_erf=True,
+                use_erf=use_erf,
                 enable_pallas=enable_pallas,
             )
 
