@@ -433,7 +433,9 @@ class ZernikeCTF(AbstractCTF, strict=True):
     $Z(0, 0), Z(-2, 2), Z(0, 2), Z(2, 2), Z(-4, 4)$, the odd ones
     $Z(-1, 1), Z(1, 1), Z(-3, 3), Z(-1, 3)$. With these signs, RELION's coefficients
     give minus RELION's CTF, as its other parameters do. The Zernike polynomials are
-    evaluated at the physical frequencies, also with a nominal pixel size.
+    evaluated at the physical frequencies, also with a nominal pixel size. The
+    coefficients are in radians, as RELION's, unlike `phase_shift` and the other angles
+    in `cryojax`, which are in degrees.
 
     !!! info
         RELION fits its even coefficients on top of the CTF of its defocus,
