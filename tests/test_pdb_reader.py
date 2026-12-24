@@ -1,4 +1,5 @@
 import os
+import re
 
 import jax
 import mdtraj
@@ -117,6 +118,13 @@ def test_read_pdb_at_structure(pdb_multiple_structures_path):
     assert atom_positions.shape[0] == atomic_numbers.shape[0]
     assert atom_positions.shape[1] == 3
     assert atom_positions.shape[0] == 138
+
+
+def test_missing_model_index_lists_models(pdb_multiple_structures_path):
+    models = mmdf.read(pdb_multiple_structures_path)["model"].unique().tolist()
+    message = re.escape(f"available for indexing are {models}")
+    with pytest.raises(ValueError, match=message):
+        read_atoms_from_pdb(pdb_multiple_structures_path, model_index=max(models) + 1)
 
 
 def test_read_cif(sample_cif_path):
