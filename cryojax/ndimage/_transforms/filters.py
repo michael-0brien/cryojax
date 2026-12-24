@@ -27,6 +27,7 @@ class AbstractFilter(AbstractImageTransform, strict=True):
 
     @abc.abstractmethod
     def get(self) -> Float[Array, "y_dim x_dim"] | Float[Array, "z_dim y_dim x_dim"]:
+        """The filter array, in the layout of `jax.numpy.fft.rfftn`."""
         raise NotImplementedError
 
     @override
@@ -57,6 +58,10 @@ class CustomFilter(AbstractFilter, strict=True):
             | Inexact[NDArrayLike, "z_dim y_dim x_dim"]
         ),
     ):
+        """**Arguments:**
+
+        - `filter`: The filter, in the layout of `jax.numpy.fft.rfftn`.
+        """
         self.array = jnp.asarray(filter)
 
     @override

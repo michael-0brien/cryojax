@@ -185,9 +185,9 @@ def compute_fourier_shell_correlation(
         does not otherwise affect the binning.
     - `threshold`:
         The threshold at which to draw the distinction between input maps.
-        By default, `threshold = 0.5` for two 'known' volumes according to
-        the half-bit criterion. If using half-maps derived from ab initio
-        refinements, set `threshold = 0.143` by convention.
+        By default, `threshold = 0.5` for two 'known' volumes. If using
+        half-maps derived from independent (gold-standard) refinements,
+        set `threshold = 0.143` by convention.
     - `minimum_frequency`:
         Minimum frequency bin, in voxel units. By default, `0.0`.
     - `maximum_frequency`:

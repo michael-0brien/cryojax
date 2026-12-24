@@ -182,7 +182,7 @@ class AbstractImageConfig(eqx.Module, strict=True):
 
     @property
     def lorentz_factor(self) -> Float[Array, ""]:
-        """The lorenz factor at the given `voltage_in_kilovolts`."""
+        """The Lorentz factor at the given `voltage_in_kilovolts`."""
         return lorentz_factor_from_kilovolts(
             error_if_not_positive(jnp.asarray(self.voltage_in_kilovolts))
         )
@@ -247,7 +247,7 @@ class AbstractImageConfig(eqx.Module, strict=True):
         nominal: bool = False,
     ) -> Float[Array, "y_dim x_dim 2"]:
         """Return a grid of FFT frequencies. See
-        [`cryojax.ndimage.make_frequency_grid`] for more
+        [`cryojax.ndimage.make_frequency_grid`][] for more
         information.
 
         **Arguments:**
@@ -486,13 +486,13 @@ class BasicImageConfig(AbstractImageConfig, strict=True):
             A scale factor used to determine the `padded_shape`.
             Used only if `padded_shape` is not directly provided.
             Unless `pad_scale = 1.0`, it is only an approximation
-            of the resulting `padded_shape`. By default, a good
+            of the resulting `padded_shape`, as a good
             array size for FFT efficiency is chosen.
         - `precompute_mode`:
             How to pre-compute coordinate and frequency grids stored in
             the `image_config`. Options are
             - 'none':
-                Compute grids at runtime and cache the result.
+                Compute grids at runtime.
             - 'rfft':
                 Only precompute frequencies
                 in the Fourier domain for a real-valued function (i.e.
@@ -527,6 +527,7 @@ class BasicImageConfig(AbstractImageConfig, strict=True):
 
     @property
     def is_anisotropic(self) -> bool:
+        """Whether `anisotropy_xy` is set."""
         return self.anisotropy_xy is not None
 
     @property
@@ -580,7 +581,7 @@ class DoseImageConfig(AbstractImageConfig, strict=True):
             The incident energy of the electron beam.
         - `electron_dose`:
             The integrated dose rate of the electron beam in
-            $e^-/A^2$
+            $e^-/Å^2$
         - `anisotropy_xy`:
             The magnification anisotropy, as for `BasicImageConfig`. If `None`,
             the magnification is isotropic.
@@ -593,13 +594,13 @@ class DoseImageConfig(AbstractImageConfig, strict=True):
             A scale factor used to determine the `padded_shape`.
             Used only if `padded_shape` is not directly provided.
             Unless `pad_scale = 1.0`, it is only an approximation
-            of the resulting `padded_shape`. By default, a good
+            of the resulting `padded_shape`, as a good
             array size for FFT efficiency is chosen.
         - `precompute_mode`:
             How to pre-compute coordinate and frequency grids stored in
             the `image_config`. Options are
             - 'none':
-                Compute grids at runtime and cache the result.
+                Compute grids at runtime.
             - 'rfft':
                 Only precompute frequencies
                 in the Fourier domain for a real-valued function (i.e.
@@ -635,6 +636,7 @@ class DoseImageConfig(AbstractImageConfig, strict=True):
 
     @property
     def is_anisotropic(self) -> bool:
+        """Whether `anisotropy_xy` is set."""
         return self.anisotropy_xy is not None
 
     @property

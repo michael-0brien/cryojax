@@ -18,7 +18,9 @@ from .internal import (
 
 
 class AbstractCTF(eqx.Module, strict=True):
-    """An abstract base class for a CTF in cryo-EM."""
+    """An abstract base class for a CTF in cryo-EM. An implementation may raise
+    `NotImplementedError` for a `padding` or `full` it does not support.
+    """
 
     @abstractmethod
     def compute_aberration_phase_shifts(
@@ -27,7 +29,6 @@ class AbstractCTF(eqx.Module, strict=True):
         *,
         padding: bool = False,
         full: bool = False,
-        offset_z_in_angstroms: FloatLike | None = None,
         parity: Literal["all", "even", "odd"] = "all",
     ) -> Float[Array, "y_dim x_dim"] | None:
         """Compute the frequency-dependent phase shifts due to wave aberration,
@@ -38,13 +39,13 @@ class AbstractCTF(eqx.Module, strict=True):
         - `image_config`:
             The image configuration, which gives the frequencies and the wavelength.
         - `padding`:
-            If `True`, evaluate at the frequencies of `image_config.padded_shape`.
+            Forwarded to `image_config.get_frequency_grid`: if `True`, evaluate at
+            the frequencies of `image_config.padded_shape`. The transfer theories
+            pass `True`.
         - `full`:
-            If `True`, evaluate on the full plane of frequencies (for
-            `jax.numpy.fft.fftn`). Otherwise, on the half plane.
-        - `offset_z_in_angstroms`:
-            An optional offset in Angstroms of the specimen along z, added to the
-            defocus at runtime, e.g. the `offset_z_in_angstroms` of an `AbstractPose`.
+            Forwarded to `image_config.get_frequency_grid`: if `True`, evaluate on
+            the full plane of frequencies (for `jax.numpy.fft.fftn`); otherwise on
+            the half plane. Only `WaveTransferTheory` passes `True`.
         - `parity`:
             Whether to return `'all'` of the phase shifts, or their `'even'` or
             `'odd'` part in the frequency. The odd part is `None` if the CTF has no
@@ -61,7 +62,6 @@ class AbstractCTF(eqx.Module, strict=True):
         amplitude_contrast_ratio: FloatLike = 0.1,
         phase_shift: FloatLike = 0.0,
         outputs_exp: bool = False,
-        offset_z_in_angstroms: FloatLike | None = None,
     ) -> Float[Array, "y_dim x_dim"] | Complex[Array, "y_dim x_dim"]:
         """Compute the CTF as a JAX array.
 
@@ -71,26 +71,24 @@ class AbstractCTF(eqx.Module, strict=True):
             The image configuration, which gives the frequencies and the wavelength.
         - `padding`:
             If `True`, evaluate at the frequencies of `image_config.padded_shape`.
+            Forwarded to `compute_aberration_phase_shifts`.
         - `full`:
             If `True`, evaluate on the full plane of frequencies (for
-            `jax.numpy.fft.fftn`). Otherwise, on the half plane.
+            `jax.numpy.fft.fftn`). Otherwise, on the half plane. Forwarded to
+            `compute_aberration_phase_shifts`.
         - `amplitude_contrast_ratio`:
             The amplitude contrast ratio. This argument is not used if `outputs_exp = True`, as
             the amplitude contrast ratio cannot simply be absorbed into a phase shift.
         - `phase_shift`:
-            Additional constant phase shift applied to the frequency-dependent phase shifts.
+            Additional constant phase shift applied to the frequency-dependent phase
+            shifts, in degrees.
         - `outputs_exp`:
             If `False`, return the CTF used in linear image formation theory. If `True`, return
             the CTF (or wave transfer function) as a complex exponential.
-        - `offset_z_in_angstroms`:
-            An optional offset in Angstroms of the specimen along z, added to the
-            defocus at runtime, e.g. the `offset_z_in_angstroms` of an `AbstractPose`.
 
         With odd aberrations and `outputs_exp = False`, the CTF is complex.
         """  # noqa: E501
-        grid_kwargs = dict(
-            padding=padding, full=full, offset_z_in_angstroms=offset_z_in_angstroms
-        )
+        grid_kwargs = dict(padding=padding, full=full)
         # Constant phase shift, convert degrees to radians
         phase_shift = jnp.deg2rad(phase_shift)
         if not outputs_exp:
@@ -121,8 +119,8 @@ class AbstractCTF(eqx.Module, strict=True):
 
 
 class AstigmaticCTF(AbstractCTF, strict=True):
-    """Compute an astigmatic Contrast Transfer Function (CTF) with a
-    spherical aberration correction and amplitude contrast ratio.
+    """Compute an astigmatic Contrast Transfer Function (CTF) with
+    spherical aberration and amplitude contrast ratio.
 
     !!! info
         `cryojax` uses a convention different from CTFFIND for
@@ -154,7 +152,7 @@ class AstigmaticCTF(AbstractCTF, strict=True):
     ):
         """**Arguments:**
 
-        - `defocus_in_angstroms`: The mean defocus in Angstroms.
+        - `defocus_in_angstroms`: The mean defocus in Angstroms; positive is underfocus.
         - `astigmatism_in_angstroms`: The amount of astigmatism in Angstroms.
         - `astigmatism_angle`: The angle of largest defocus in degrees, from the
             x axis, as in CTFFIND and RELION.
@@ -188,7 +186,6 @@ class AstigmaticCTF(AbstractCTF, strict=True):
         *,
         padding: bool = False,
         full: bool = False,
-        offset_z_in_angstroms: FloatLike | None = None,
         parity: Literal["all", "even", "odd"] = "all",
     ) -> Float[Array, "y_dim x_dim"] | None:
         """Compute the frequency-dependent phase shifts due to wave aberration.
@@ -205,9 +202,6 @@ class AstigmaticCTF(AbstractCTF, strict=True):
         - `full`:
             If `True`, evaluate on the full plane of frequencies (for
             `jax.numpy.fft.fftn`). Otherwise, on the half plane.
-        - `offset_z_in_angstroms`:
-            An optional offset in Angstroms of the specimen along z, added to the
-            defocus at runtime, e.g. the `offset_z_in_angstroms` of an `AbstractPose`.
         - `parity`:
             The phase shifts are even, so `'odd'` returns `None`.
         """
@@ -226,7 +220,6 @@ class AstigmaticCTF(AbstractCTF, strict=True):
             defocus_in_angstroms,
             _polar_to_xy(self.astigmatism_in_angstroms, self.astigmatism_angle, 2),
             spherical_aberration_in_angstroms,
-            offset_z_in_angstroms=offset_z_in_angstroms,
             nominal_frequency_grid_in_angstroms=_get_nominal_grid(
                 image_config, padding, full
             ),
@@ -275,7 +268,7 @@ class AberratedCTF(AbstractCTF, strict=True):
     ):
         """**Arguments:**
 
-        - `defocus_in_um`: The mean defocus in microns.
+        - `defocus_in_um`: The mean defocus in microns; positive is underfocus.
         - `astigmatism_xy_in_um`:
             The astigmatism in microns, as a vector with fold `m = 2`.
         - `spherical_aberration_in_mm`: The spherical aberration coefficient in mm.
@@ -325,7 +318,7 @@ class AberratedCTF(AbstractCTF, strict=True):
 
         **Arguments:**
 
-        - `defocus_in_um`: The mean defocus in microns.
+        - `defocus_in_um`: The mean defocus in microns; positive is underfocus.
         - `astigmatism_in_um`: The amount of astigmatism in microns.
         - `astigmatism_angle`: The astigmatism angle.
         - `spherical_aberration_in_mm`: The spherical aberration coefficient in mm.
@@ -355,7 +348,6 @@ class AberratedCTF(AbstractCTF, strict=True):
         *,
         padding: bool = False,
         full: bool = False,
-        offset_z_in_angstroms: FloatLike | None = None,
         parity: Literal["all", "even", "odd"] = "all",
     ) -> Float[Array, "y_dim x_dim"] | None:
         """Compute the frequency-dependent phase shifts due to wave aberration.
@@ -369,9 +361,6 @@ class AberratedCTF(AbstractCTF, strict=True):
         - `full`:
             If `True`, evaluate on the full plane of frequencies (for
             `jax.numpy.fft.fftn`). Otherwise, on the half plane.
-        - `offset_z_in_angstroms`:
-            An optional offset in Angstroms of the specimen along z, added to the
-            defocus at runtime, e.g. the `offset_z_in_angstroms` of an `AbstractPose`.
         - `parity`:
             `'even'` for the defocus, astigmatism, and spherical aberration, `'odd'`
             for the coma and trefoil, or `'all'`. The odd part is `None` if there is
@@ -394,7 +383,6 @@ class AberratedCTF(AbstractCTF, strict=True):
                 defocus_in_angstroms,
                 jnp.asarray(self.astigmatism_xy_in_um) * 1e4,
                 spherical_aberration_in_angstroms,
-                offset_z_in_angstroms=offset_z_in_angstroms,
                 nominal_frequency_grid_in_angstroms=_get_nominal_grid(
                     image_config, padding, full
                 ),
@@ -433,7 +421,9 @@ class ZernikeCTF(AbstractCTF, strict=True):
     $Z(0, 0), Z(-2, 2), Z(0, 2), Z(2, 2), Z(-4, 4)$, the odd ones
     $Z(-1, 1), Z(1, 1), Z(-3, 3), Z(-1, 3)$. With these signs, RELION's coefficients
     give minus RELION's CTF, as its other parameters do. The Zernike polynomials are
-    evaluated at the physical frequencies, also with a nominal pixel size.
+    evaluated at the physical frequencies, also with a nominal pixel size. The
+    coefficients are in radians, as RELION's, unlike `phase_shift` and the other angles
+    in `cryojax`, which are in degrees.
 
     !!! info
         RELION fits its even coefficients on top of the CTF of its defocus,
@@ -459,7 +449,7 @@ class ZernikeCTF(AbstractCTF, strict=True):
     ):
         """**Arguments:**
 
-        - `defocus_in_um`: The mean defocus in microns.
+        - `defocus_in_um`: The mean defocus in microns; positive is underfocus.
         - `astigmatism_xy_in_um`:
             The astigmatism in microns, as a vector with fold `m = 2`.
         - `spherical_aberration_in_mm`: The spherical aberration coefficient in mm.
@@ -490,7 +480,6 @@ class ZernikeCTF(AbstractCTF, strict=True):
         *,
         padding: bool = False,
         full: bool = False,
-        offset_z_in_angstroms: FloatLike | None = None,
         parity: Literal["all", "even", "odd"] = "all",
     ) -> Float[Array, "y_dim x_dim"] | None:
         """Compute the frequency-dependent phase shifts due to wave aberration.
@@ -504,9 +493,6 @@ class ZernikeCTF(AbstractCTF, strict=True):
         - `full`:
             If `True`, evaluate on the full plane of frequencies (for
             `jax.numpy.fft.fftn`). Otherwise, on the half plane.
-        - `offset_z_in_angstroms`:
-            An optional offset in Angstroms of the specimen along z, added to the
-            defocus at runtime, e.g. the `offset_z_in_angstroms` of an `AbstractPose`.
         - `parity`:
             `'even'` for the defocus, astigmatism, spherical aberration, and even
             Zernike terms, `'odd'` for the odd Zernike terms, or `'all'`. The odd part
@@ -524,7 +510,6 @@ class ZernikeCTF(AbstractCTF, strict=True):
                 jnp.asarray(self.defocus_in_um) * 1e4,
                 jnp.asarray(self.astigmatism_xy_in_um) * 1e4,
                 error_if_negative(jnp.asarray(self.spherical_aberration_in_mm)) * 1e7,
-                offset_z_in_angstroms=offset_z_in_angstroms,
                 nominal_frequency_grid_in_angstroms=_get_nominal_grid(
                     image_config, padding, full
                 ),

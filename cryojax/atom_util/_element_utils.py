@@ -14,7 +14,7 @@ def split_atoms_by_element(
     atom_axis: int = 0,
 ) -> tuple[PyTree[tuple[np.ndarray, ...], "T"], Int[np.ndarray, " _"]]:
     """Given atomic numbers, split a pytree of numpy arrays
-    representing atom properties into a tuple where each element
+    representing atom properties into a tuple whose first element
     is the pytree of tuples where each element is the array for
     a given atomic number.
 
@@ -31,7 +31,8 @@ def split_atoms_by_element(
     **Returns:**
 
     A pytree with tree structure matching `atom_pytree`,
-    where arrays have been replaced with tuples of arrays.
+    where arrays have been replaced with tuples of arrays,
+    and the sorted unique atomic numbers.
     """
     unique_atomic_numbers = np.unique(atomic_numbers)
     split_pytree = jax.tree.map(

@@ -2003,6 +2003,319 @@ class TestGMMWithCalibration:
         assert _max_shell_relative_error(projection, exact, image_config) <= 1e-2
 
 
+# ── GaussianMixtureRenderFn: sampling modes ───────────────────────────────────
+
+
+def _max_shell_relative_error_3d(a, b, shape, voxel_size):
+    """`_max_shell_relative_error` for rfftn spectra of voxel grids."""
+    n_z, n_y, n_x = shape
+    k_z = np.fft.fftfreq(n_z, voxel_size)[:, None, None]
+    k_y = np.fft.fftfreq(n_y, voxel_size)[None, :, None]
+    k_x = np.fft.rfftfreq(n_x, voxel_size)[None, None, :]
+    radius = 2 * voxel_size * np.sqrt(k_z**2 + k_y**2 + k_x**2)
+    n_shells = min(shape) // 2
+    shells = np.minimum(np.floor(radius * n_shells), n_shells)
+    a, b = np.asarray(a), np.asarray(b)
+    return max(
+        np.linalg.norm((a - b)[shells == s]) / np.linalg.norm(b[shells == s])
+        for s in np.unique(shells)
+    )
+
+
+class TestRenderSamplingModes:
+    def test_render_defaults(self):
+        render_fn = cxs.GaussianMixtureRenderFn((8, 8, 8), 1.0)
+        assert render_fn.sampling_mode == "average"
+        assert render_fn.upsample_factor == 1
+        assert render_fn.blur_variance == 0.0
+
+    def test_render_invalid_args(self):
+        with pytest.raises(ValueError, match="sampling_mode"):
+            cxs.GaussianMixtureRenderFn((8, 8, 8), 1.0, sampling_mode="box")  # type: ignore
+        for factor in (0, 1.5):
+            with pytest.raises(ValueError, match="upsample_factor"):
+                cxs.GaussianMixtureRenderFn((8, 8, 8), 1.0, upsample_factor=factor)  # type: ignore
+        with pytest.raises(ValueError, match="blur_variance"):
+            cxs.GaussianMixtureRenderFn((8, 8, 8), 1.0, blur_variance=-0.1)
+
+    @pytest.mark.parametrize("n_spread", (None, 11))
+    def test_render_average_ignores_point_only_args(self, pdb_info, n_spread):
+        volume, _ = _make_gaussian_volumes(pdb_info[0], 0.5)
+        shape = (32, 32, 32)
+        default = cxs.GaussianMixtureRenderFn(shape, 1.0, n_spread=n_spread)
+        ignored = cxs.GaussianMixtureRenderFn(
+            shape, 1.0, n_spread=n_spread, upsample_factor=3, blur_variance=0.5
+        )
+        np.testing.assert_array_equal(ignored(volume), default(volume))
+
+    @pytest.mark.parametrize("n_spread", (None, 11))
+    def test_render_point_by_default_samples(self, n_spread):
+        center, variance, shape = np.array([0.3, -1.7, 0.6]), 0.5, (16, 16, 16)
+        volume = cxs.GaussianMixtureVolume(
+            center[None], amplitudes=1.0, variances=variance
+        )
+        render_fn = cxs.GaussianMixtureRenderFn(
+            shape, 1.0, sampling_mode="point", n_spread=n_spread
+        )
+        r_squared = np.sum(
+            (np.asarray(make_coordinate_grid(shape, 1.0)) - center) ** 2, -1
+        )
+        expected = np.exp(-r_squared / (2 * variance)) / (2 * np.pi * variance) ** 1.5
+        np.testing.assert_allclose(render_fn(volume), expected, atol=1e-10)
+
+    @pytest.mark.parametrize("variance", (0.05, 0.5))
+    @pytest.mark.parametrize("shape", ((32, 32, 32), (31, 31, 31), (32, 31, 30)))
+    @pytest.mark.parametrize("upsample_factor", (2, 3))
+    def test_render_point_matches_exact(self, pdb_info, upsample_factor, shape, variance):
+        gaussian_volume, atom_volume = _make_gaussian_volumes(pdb_info[0], variance)
+        render_fn = cxs.GaussianMixtureRenderFn(
+            shape,
+            1.0,
+            sampling_mode="point",
+            upsample_factor=upsample_factor,
+            blur_variance=_blur_variance(1.0, upsample_factor),
+        )
+        exact = cxs.GaussianFourierRenderFn(shape, 1.0, eps=1e-10)(atom_volume)
+        error = _max_shell_relative_error_3d(
+            jnp.fft.rfftn(render_fn(gaussian_volume)), jnp.fft.rfftn(exact), shape, 1.0
+        )
+        assert error <= 1e-2
+
+    @pytest.mark.parametrize("n_spread", (None, 21))
+    def test_render_point_even_nyquist_planes_match_analytic(self, n_spread):
+        # Check the even Nyquist planes against the spectrum at `-n/2`
+        shape, variance, r = (16, 14, 12), 0.5, 2
+        centers = np.random.default_rng(0).uniform(-3.0, 3.0, size=(5, 3))
+        volume = cxs.GaussianMixtureVolume(centers, amplitudes=1.0, variances=variance)
+        blur_variance = np.log(3 / 1e-6) / (2 * np.pi**2 * r * (r - 1))
+        render_fn = cxs.GaussianMixtureRenderFn(
+            shape,
+            1.0,
+            sampling_mode="point",
+            upsample_factor=r,
+            blur_variance=blur_variance,
+            n_spread=n_spread,
+        )
+        spectrum = np.fft.rfftn(np.asarray(render_fn(volume)))
+        k_z, k_y = np.fft.fftfreq(shape[0]), np.fft.fftfreq(shape[1])
+        k_x = np.fft.rfftfreq(shape[2])
+        q = np.stack(np.meshgrid(k_x, k_y, k_z, indexing="ij"), -1).transpose(2, 1, 0, 3)
+        # Samples at `(i - n // 2)`: a phase of `exp(-2 pi i k (n // 2))` per axis
+        phase = np.exp(-2j * np.pi * (q @ (np.array(shape[::-1]) // 2)))
+        expected = phase * np.sum(
+            np.exp(-2 * np.pi**2 * variance * np.sum(q**2, -1))[..., None]
+            * np.exp(-2j * np.pi * (q @ centers.T)),
+            -1,
+        )
+        # On the `k_x = 0` and `k_x` Nyquist columns `irfftn` keeps hermitian parts
+        planes = (spectrum[shape[0] // 2, :, 1:-1], spectrum[:, shape[1] // 2, 1:-1])
+        expected_planes = (
+            expected[shape[0] // 2, :, 1:-1],
+            expected[:, shape[1] // 2, 1:-1],
+        )
+        for plane, expected_plane in zip(planes, expected_planes):
+            np.testing.assert_allclose(
+                plane, expected_plane, atol=1e-4 * np.abs(expected).max()
+            )
+
+    @pytest.mark.parametrize("n_spread", (None, 11))
+    def test_render_point_n_batches_agree(self, pdb_info, n_spread):
+        volume, _ = _make_gaussian_volumes(pdb_info[0], 0.05)
+        kwargs = dict(
+            sampling_mode="point",
+            upsample_factor=2,
+            blur_variance=_blur_variance(1.0, 2),
+            n_spread=n_spread,
+        )
+        reference = cxs.GaussianMixtureRenderFn((31, 32, 30), 1.0, **kwargs)(volume)
+        batched = cxs.GaussianMixtureRenderFn((31, 32, 30), 1.0, n_batches=2, **kwargs)(
+            volume
+        )
+        np.testing.assert_allclose(
+            batched, reference, atol=1e-12 * np.abs(reference).max()
+        )
+
+    @pytest.mark.parametrize("outputs_rfft", (True, False))
+    @pytest.mark.parametrize("fftshifted", (True, False))
+    def test_render_point_fourier_outputs(self, pdb_info, outputs_rfft, fftshifted):
+        volume, _ = _make_gaussian_volumes(pdb_info[0], 0.05)
+        render_fn = cxs.GaussianMixtureRenderFn(
+            (31, 32, 30),
+            1.0,
+            sampling_mode="point",
+            upsample_factor=2,
+            blur_variance=_blur_variance(1.0, 2),
+        )
+        real = render_fn(volume)
+        fourier = render_fn(
+            volume,
+            outputs_real_space=False,
+            outputs_rfft=outputs_rfft,
+            fftshifted=fftshifted,
+        )
+        if outputs_rfft:
+            expected = jnp.fft.rfftn(real)
+            expected = jnp.fft.fftshift(expected, axes=(0, 1)) if fftshifted else expected
+        else:
+            expected = jnp.fft.fftn(real)
+            expected = jnp.fft.fftshift(expected) if fftshifted else expected
+        np.testing.assert_allclose(fourier, expected, atol=1e-10 * np.abs(expected).max())
+
+    def test_render_point_traced_voxel_size(self, pdb_info):
+        volume, _ = _make_gaussian_volumes(pdb_info[0], 0.05)
+
+        def render(voxel_size):
+            return cxs.GaussianMixtureRenderFn(
+                (31, 32, 30),
+                voxel_size,
+                sampling_mode="point",
+                upsample_factor=2,
+                blur_variance=_blur_variance(1.0, 2),
+            )(volume)
+
+        np.testing.assert_allclose(
+            jax.jit(render)(jnp.asarray(1.1)), render(1.1), rtol=1e-10, atol=1e-12
+        )
+
+    def test_render_point_gradients_agree_between_backends(self, pdb_info):
+        kwargs = dict(
+            sampling_mode="point", upsample_factor=2, blur_variance=_blur_variance(1.0, 2)
+        )
+
+        def make_grad_fn(render_fn):
+            def loss(positions):
+                volume = cxs.GaussianMixtureVolume(positions, 1.0, 0.05)
+                return jnp.sum(render_fn(volume) ** 2)
+
+            return jax.grad(loss)
+
+        positions = jnp.asarray(pdb_info[0])
+        shape = (31, 32, 30)
+        dense = make_grad_fn(cxs.GaussianMixtureRenderFn(shape, 1.0, **kwargs))(positions)
+        spread = make_grad_fn(
+            cxs.GaussianMixtureRenderFn(shape, 1.0, n_spread=15, **kwargs)
+        )(positions)
+        np.testing.assert_allclose(
+            spread, dense, rtol=1e-6, atol=1e-6 * np.abs(dense).max()
+        )
+
+    def test_render_point_float32(self, pdb_info):
+        shape = (31, 32, 30)
+        gaussian_volume, atom_volume = _make_gaussian_volumes(pdb_info[0], 0.05)
+        render_fn = cxs.GaussianMixtureRenderFn(
+            shape,
+            1.0,
+            sampling_mode="point",
+            upsample_factor=2,
+            blur_variance=_blur_variance(1.0, 2),
+        )
+        exact = cxs.GaussianFourierRenderFn(shape, 1.0, eps=1e-10)(atom_volume)
+        with jax.enable_x64(False):
+            rendered = render_fn(gaussian_volume)
+        assert rendered.dtype == jnp.float32
+        error = _max_shell_relative_error_3d(
+            jnp.fft.rfftn(rendered), jnp.fft.rfftn(exact), shape, 1.0
+        )
+        assert error <= 1e-2
+
+
+class TestRenderWithCalibration:
+    shape = (32, 32, 32)
+
+    def test_render_with_calibration_blur_formula(self, pdb_info):
+        volume, _ = _make_two_component_volumes(pdb_info[0])
+        render_fn = cxs.GaussianMixtureRenderFn.with_calibration(
+            volume, self.shape, 1.0, sampling_mode="point", upsample_factor=2
+        )
+        # Three folds meet at the band's corners in 3D
+        required = np.log(300) / (4 * np.pi**2)
+        assert render_fn.blur_variance == pytest.approx(required - 0.05)
+
+    def test_render_with_calibration_no_blur_for_wide_atoms(self, pdb_info):
+        volume, _ = _make_two_component_volumes(pdb_info[0], variances=(0.2, 0.5))
+        render_fn = cxs.GaussianMixtureRenderFn.with_calibration(
+            volume, self.shape, 1.0, sampling_mode="point", upsample_factor=2
+        )
+        assert render_fn.blur_variance == 0.0
+
+    def test_render_with_calibration_sizes_n_spread_on_blurred_fine_grid(self, pdb_info):
+        volume, _ = _make_two_component_volumes(pdb_info[0])
+        render_fn = cxs.GaussianMixtureRenderFn.with_calibration(
+            volume, self.shape, 1.0, sampling_mode="point", upsample_factor=2
+        )
+        blurred = eqx.tree_at(
+            lambda v: v.variances, volume, volume.variances + render_fn.blur_variance
+        )
+        assert isinstance(render_fn.n_spread, tuple)
+        assert render_fn.n_spread == cxs.suggest_n_spread(blurred, 0.5, cutoff_sigma=4.0)
+
+    def test_render_with_calibration_average(self, pdb_info):
+        volume, _ = _make_two_component_volumes(pdb_info[0])
+        render_fn = cxs.GaussianMixtureRenderFn.with_calibration(volume, self.shape, 1.0)
+        assert render_fn.blur_variance == 0.0
+        assert render_fn.n_spread == cxs.suggest_n_spread(volume, 1.0)
+
+    def test_render_with_calibration_defaults_to_upsample_factor_2(self, pdb_info):
+        volume, _ = _make_two_component_volumes(pdb_info[0])
+        for sampling_mode in ("average", "point"):
+            render_fn = cxs.GaussianMixtureRenderFn.with_calibration(
+                volume, self.shape, 1.0, sampling_mode=sampling_mode
+            )
+            assert render_fn.upsample_factor == 2
+
+    def test_render_with_calibration_refuses_factor_1(self, pdb_info):
+        volume, _ = _make_two_component_volumes(pdb_info[0])
+        with pytest.raises(
+            ValueError, match="with_calibration.*point.*upsample_factor.*1"
+        ):
+            cxs.GaussianMixtureRenderFn.with_calibration(
+                volume, self.shape, 1.0, sampling_mode="point", upsample_factor=1
+            )
+
+    @pytest.mark.parametrize("aliasing_tolerance", (0.0, -1e-2, 3.0, 5.0))
+    def test_render_with_calibration_invalid_aliasing_tolerance(
+        self, pdb_info, aliasing_tolerance
+    ):
+        volume, _ = _make_two_component_volumes(pdb_info[0])
+        with pytest.raises(ValueError, match="aliasing_tolerance"):
+            cxs.GaussianMixtureRenderFn.with_calibration(
+                volume,
+                self.shape,
+                1.0,
+                aliasing_tolerance=aliasing_tolerance,
+                sampling_mode="point",
+            )
+
+    def test_render_with_calibration_accepts_tolerance_below_3(self, pdb_info):
+        volume, _ = _make_two_component_volumes(pdb_info[0])
+        render_fn = cxs.GaussianMixtureRenderFn.with_calibration(
+            volume, self.shape, 1.0, aliasing_tolerance=2.5, sampling_mode="point"
+        )
+        assert render_fn.blur_variance >= 0.0
+
+    @pytest.mark.parametrize("float32", (False, True))
+    @pytest.mark.parametrize("shape", ((32, 32, 30), (31, 31, 31)))
+    @pytest.mark.parametrize("upsample_factor", (2, 3))
+    def test_calibrated_render_point_within_tolerance(
+        self, pdb_info, upsample_factor, shape, float32
+    ):
+        gaussian_volume, atom_volume = _make_two_component_volumes(pdb_info[0])
+        render_fn = cxs.GaussianMixtureRenderFn.with_calibration(
+            gaussian_volume,
+            shape,
+            1.0,
+            sampling_mode="point",
+            upsample_factor=upsample_factor,
+        )
+        exact = cxs.GaussianFourierRenderFn(shape, 1.0, eps=1e-10)(atom_volume)
+        with jax.enable_x64(not float32):
+            rendered = render_fn(gaussian_volume)
+        error = _max_shell_relative_error_3d(
+            jnp.fft.rfftn(rendered), jnp.fft.rfftn(exact), shape, 1.0
+        )
+        assert error <= 1e-2
+
+
 # ── GaussianFourier: sampling modes ───────────────────────────────────────────
 
 
@@ -2278,3 +2591,33 @@ def test_zero_occupancy_projects_like_a_removed_atom(pdb_info):
         integrator.integrate(removed, image_config, outputs_real_space=True),
         atol=1e-10,
     )
+
+
+def test_load_fourier_volume_b_factors(sample_pdb_path: str):
+    import mmdf
+    from cryojax.io import mmdf_to_atoms
+
+    positions, atomic_numbers = mmdf_to_atoms(
+        mmdf.read(sample_pdb_path), loads_properties=False
+    )
+    positions_by_id, atom_ids = split_atoms_by_element(atomic_numbers, positions)
+    parameters = PengScatteringFactorParameters(atom_ids)
+
+    def load(**kwargs):
+        return cxs.load_tabulated_volume(
+            sample_pdb_path, output_type=cxs.GaussianFourierVolume, **kwargs
+        )
+
+    # `include_b_factors=False` (the default) ignores PDB B-factors
+    expected = cxs.GaussianFourierVolume.from_tabulated_parameters(
+        positions_by_id, parameters
+    )
+    assert eqx.tree_equal(load(), expected, rtol=1e-6, atol=1e-6)
+    # `b_factor_fn` gets each element's own atomic number
+    expected = cxs.GaussianFourierVolume.from_tabulated_parameters(
+        positions_by_id,
+        parameters,
+        b_factor_by_element=tuple(float(z) for z in atom_ids),
+    )
+    volume = load(include_b_factors=True, b_factor_fn=lambda b, z: 1.0 * z)
+    assert eqx.tree_equal(volume, expected, rtol=1e-6, atol=1e-6)

@@ -1,4 +1,5 @@
 import os
+import re
 
 import jax
 import mdtraj
@@ -164,8 +165,10 @@ def test_read_pdb_at_structure(pdb_multiple_structures_path):
 
 
 def test_missing_model_index_lists_models(pdb_multiple_structures_path):
-    with pytest.raises(ValueError, match=r"are \[1, 2, 3, 4, 5, 6, 7, 8, 9, 10\]"):
-        read_atoms_from_pdb(pdb_multiple_structures_path, model_index=11)
+    models = mmdf.read(pdb_multiple_structures_path)["model"].unique().tolist()
+    message = re.escape(f"available for indexing are {models}")
+    with pytest.raises(ValueError, match=message):
+        read_atoms_from_pdb(pdb_multiple_structures_path, model_index=max(models) + 1)
 
 
 def test_read_cif(sample_cif_path):

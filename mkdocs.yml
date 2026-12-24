@@ -12,15 +12,20 @@ site_description: The documentation for cryoJAX.
 site_author: Michael O'Brien
 site_url: https://michael-0brien.github.io/cryojax/
 
-repo_url: https://github.com/michael-0brien/cryojax
+repo_url: &repo_url https://github.com/michael-0brien/cryojax
 repo_name: michael-0brien/cryojax
 edit_uri: ""
 
 strict: true
 
+exclude_docs: |
+    _griffe/
+    superpowers/
+    examples/.ipynb_checkpoints/
+    examples/data/
+
 extra_javascript:
-  - javascripts/mathjax.js
-  - https://polyfill.io/v3/polyfill.min.js?features=es6
+  - _static/mathjax.js
   - https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js
 
 extra_css:
@@ -37,26 +42,26 @@ markdown_extensions:
         toc_depth: 4
 
 plugins:
-    # - autorefs  # Cross-links to headings
-    - include_exclude_files:
-        exclude:
-            - "examples/.ipynb_checkpoints/"
-            - "examples/old"
-            - "examples/data"
-    - ipynb
-    - hippogriffe:
-        extra_public_objects:
-            - numpy.ndarray
-            - equinox.Module
-            - mdtraj.Topology
-            - pandas.DataFrame
-            - lineax.FunctionLinearOperator
+    - mkdocs-jupyter:
+        # Render markdown cells with the site's extensions (admonitions,
+        # cross-references) rather than nbconvert's own Markdown.
+        markdown_cell_processor: mkdocs
     - mkdocstrings:
+        custom_templates: docs/_griffe/templates
         handlers:
           python:
+            paths: [.]
             options:
+                extensions:
+                    - docs/_griffe/cryojax_api_docs.py:
+                        docs_dir: docs
+                        repo_url: *repo_url
+                        extra_public_objects:
+                            - numpy.ndarray
+                            - equinox.Module
+                            - mdtraj.Topology
+                            - pandas.DataFrame
                 annotations_path: brief
-                force_inspection: true
                 heading_level: 4
                 inherited_members: true
                 members_order: source
@@ -97,11 +102,14 @@ nav:
                 - 'api/simulator/config.md'
                 - 'api/simulator/image_model.md'
                 - 'api/simulator/noise_model.md'
+        - Images and volumes:
+            - 'api/ndimage/transformations.md'
+            - 'api/ndimage/utilities.md'
+            - 'api/ndimage/numerical_backends.md'
+        - JAX and Equinox tools: 'api/jax_util.md'
         - Support utilities:
             - 'api/io.md'
-            - 'api/ndimage.md'
             - 'api/atom_util.md'
-            - 'api/constants.md'
             - 'api/rotations.md'
-        - 'api/jax_util.md'
+            - 'api/constants.md'
     - 'faq.md'

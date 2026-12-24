@@ -21,12 +21,13 @@ class AbstractRealOperator(eqx.Module, strict=True):
 
     By convention, operators should be defined to
     have units of inverse area (up to a scale factor).
+    Operators compose with `+`, `-` and `*`.
 
     To create a subclass,
 
-        1) Include the necessary parameters in
-           the class definition.
-        2) Overrwrite the `__call__` method.
+    1. Include the necessary parameters in
+       the class definition.
+    2. Overwrite the `__call__` method.
     """
 
     spatial_dims: eqx.AbstractClassVar[list[int]]
@@ -36,6 +37,7 @@ class AbstractRealOperator(eqx.Module, strict=True):
         self,
         coordinates: Float[Array, "..."],
     ) -> Inexact[Array, "..."]:
+        """Evaluate the operator on a coordinate grid."""
         raise NotImplementedError
 
     def __add__(self, other) -> "AbstractRealOperator":
@@ -120,9 +122,10 @@ class _ProductRealOperator(AbstractRealOperator, strict=True):
 class RealGaussian(AbstractRealOperator, strict=True):
     """This operator is a normalized gaussian in real space
 
-    $$g(r) = \\frac{\\kappa}{2\\pi \\beta} \\exp(- (r - r_0)^2 / (2 \\sigma))$$
+    $$g(\\mathbf{r}) = \\frac{\\kappa}{(2\\pi \\sigma^2)^{d/2}}
+    \\exp(- |\\mathbf{r} - \\mathbf{r}_0|^2 / 2 \\sigma^2),$$
 
-    where $r^2 = x^2 + y^2$.
+    in $d = 1, 2$ or $3$ dimensions.
     """
 
     amplitude: Float[NDArrayLike, "..."]
@@ -143,7 +146,7 @@ class RealGaussian(AbstractRealOperator, strict=True):
             The amplitude of the operator, equal to $\\kappa$
             in the above equation.
         - `variance`:
-            The variance of the gaussian, equal to $\\sigma$
+            The variance of the gaussian, equal to $\\sigma^2$
             in the above equation.
         - `offset`:
             An offset to the origin, equal to $r_0$

@@ -3,7 +3,6 @@ from typing import Any as _Any
 from . import (
     atom_util as atom_util,
     constants as constants,
-    experimental as experimental,
     io as io,
     jax_util as jax_util,
     ndimage as ndimage,

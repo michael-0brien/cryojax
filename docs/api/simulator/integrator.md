@@ -4,46 +4,25 @@
 
 ???+ abstract "`cryojax.simulator.AbstractVolumeIntegrator`"
     ::: cryojax.simulator.AbstractVolumeIntegrator
-        options:
-            members:
-                - integrate
 
 
 ::: cryojax.simulator.AutoVolumeProjection
-        options:
-            members:
-                - __init__
-                - integrate
 
 ## Integration methods for voxel-based structures
 
 ::: cryojax.simulator.FourierSliceExtraction
-        options:
-            members:
-                - __init__
-                - integrate
 
 ---
 
 ::: cryojax.simulator.EwaldSphereExtraction
-        options:
-            members:
-                - __init__
-                - integrate
 
-## Integration methods for atom-based based structures
+## Integration methods for atom-based structures
 
 ::: cryojax.simulator.GaussianMixtureProjection
-        options:
-            members:
-                - __init__
-                - integrate
-                - with_calibration
 
 ---
 
 ::: cryojax.simulator.GaussianFourierProjection
-        options:
-            members:
-                - __init__
-                - integrate
+    options:
+        extra:
+            developer: [sampling_mode]
