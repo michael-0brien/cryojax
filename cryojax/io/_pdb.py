@@ -136,21 +136,22 @@ def read_atoms_from_pdb(
 
     A tuple whose first element is a `numpy` array of coordinates containing
     atomic positions, and whose second element is an array of atomic
-    numbers. To be clear,
+    numbers. If `loads_properties = True`, a third element is a dictionary
+    of the `masses`, `b_factors` and `charges`. To be clear,
 
     ```python
-    atom_positons, atomic_numbers = read_atoms_from_pdb(...)
+    atom_positions, atomic_numbers = read_atoms_from_pdb(...)
     ```
 
     !!! info
 
-        If your PDB has multiple models, arrays such as the
-        atom positions are loaded with a
+        If your PDB has multiple models and `stack_models = True`, arrays
+        such as the atom positions are loaded with a
         leading dimension for each model. To load a single
         model at index 0,
 
         ```python
-        atom_positons, atomic_numbers = read_atoms_from_pdb(..., model_index=0)
+        atom_positions, atomic_numbers = read_atoms_from_pdb(..., model_index=0)
         ```
     """
     # Load `mmdf` dataframe forward the `mmdf_to_atoms` method
@@ -243,7 +244,6 @@ def mmdf_to_atoms(
 
     For documentation of other arguments and return value,
     see the function `read_atoms_from_pdb`.
-    ```
     """
     # Load atom info from `mmdf` dataframe
     atom_info = _load_atom_info(df, model_index=model_index, stack_models=stack_models)
@@ -287,9 +287,8 @@ def mmdf_to_topology(
     standardizes_names: bool = True,
     model_index: int | None = None,
 ) -> mdtraj.Topology:
-    """Generate an `mdtraj.Topology` using an array of atom
-    positions and a `pandas.DataFrame` loaded from the package
-    [`mmdf`](https://github.com/teamtomo/mmdf).
+    """Generate an `mdtraj.Topology` using a `pandas.DataFrame` loaded from
+    the package [`mmdf`](https://github.com/teamtomo/mmdf).
 
     **Arguments:**
 
@@ -368,15 +367,14 @@ def read_topology_from_pdb(
 
     **Arguments:**
 
-    - `df`:
-        The dataframe loaded from or formatted as in
-        [`mmdf`](https://github.com/teamtomo/mmdf).
+    - `filename`:
+        The name of the PDB/PDBx file to open.
+    - `model_index`:
+        The model index from which to build the topology. If `None`, use all
+        models to build a single topology.
     - `standardizes_names`:
         If `True`, non-standard atom names and residue names are
         standardized.
-    - `model_index`:
-        The model index from which to build the topology. Possible
-        indices are captured in `df["model"]`.
 
     **Returns:**
 

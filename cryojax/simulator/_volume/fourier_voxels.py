@@ -64,7 +64,7 @@ class FourierVoxelGridVolume(AbstractVoxelVolume, strict=True):
     !!! note
         Prefer the class-method constructor `from_real_voxel_grid` over direct
         instantiation. This prepares values for interpolation; only use `__init__`
-        assumes if more control is desired.
+        if more control is desired.
     """  # noqa: E501
 
     values: Complex[Array, "dim dim dim//2+1"]

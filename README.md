@@ -6,7 +6,7 @@
 
 ## Summary
 
-CryoJAX is a library that simulates cryo-electron microscopy (cryo-EM) images in [JAX](https://jax.readthedocs.io/en/latest/). Its purpose is to provide the tools for building downstream data analysis in external workflows and libraries that leverage the statistical inference and machine learning resources of the JAX scientific computing ecosystem. To achieve this, image simulation in cryoJAX is built for reliability and flexibility; it implements a variety of established models and algorithms as well as a framework for implementing new models and algorithms downstream. If your application uses cryo-EM image simulation and it cannot be built downstream, open a [pull request](https://github.com/michael-0brien/cryojax/pulls).
+CryoJAX is a library that simulates cryo-electron microscopy (cryo-EM) images in [JAX](https://jax.readthedocs.io/en/latest/). Like a NumPy/SciPy for cryo-EM, it provides the tools for building data analysis in external workflows and libraries, using the statistical inference and machine learning resources of the JAX ecosystem. Its image simulation is built for reliability and flexibility: it implements a variety of established models and algorithms, and a framework for implementing new ones downstream. If your application needs image simulation that cannot be built downstream, open a [pull request](https://github.com/michael-0brien/cryojax/pulls).
 
 ## Documentation
 
@@ -21,7 +21,7 @@ uv venv --python=3.11 ~/path/to/venv/
 source ~/path/to/venv/bin/activate
 ```
 
-Note that `python>=3.10` is required. After creating and activating the new environment, [install JAX](https://github.com/google/jax#installation) with either CPU or GPU support. Then, install `cryojax`. For the latest stable release, install using `pip`.
+Python 3.11.5 or later is required. [Install JAX](https://github.com/google/jax#installation) with CPU or GPU support, then install the latest release of `cryojax`:
 
 ```bash
 uv pip install cryojax
@@ -33,13 +33,13 @@ To install the latest commit in development mode, run
 git clone https://github.com/michael-0brien/cryojax
 cd cryojax
 git checkout dev
-uv pip install -e `.[dev,tests]`
+uv pip install -e '.[dev,tests]'
 uv run pre-commit install
 ```
 
 ## Quick example
 
-Image simulation in cryoJAX revolves around the `image_model` class. The following is a basic example for instantiating an `image_model` and simulating an image:
+Image simulation in cryoJAX revolves around the image model, built by `make_image_model`. The following is a basic example for instantiating an `image_model` and simulating an image:
 
 ```python
 import jax
@@ -148,9 +148,9 @@ images = simulate_fn_vmap(model_vmap, model_novmap)
 
 ## Projects using cryoJAX
 
-CryoJAX is meant to support an ecosystem of libraries for the development of emerging data analysis techniques in cryo-EM. If your package uses cryoJAX, [open a PR](https://github.com/michael-0brien/cryojax/pulls) to get it added to this list!
+CryoJAX provides the tools for building cryo-EM data analysis in external libraries. If your package uses cryoJAX, [open a PR](https://github.com/michael-0brien/cryojax/pulls) to add it here.
 
-- [`cryospax`](https://github.com/michael-0brien/cryospax): A small library to support cryo-EM single particle analysis applications using cryoJAX
+- [`cryospax`](https://github.com/michael-0brien/cryospax): cryo-EM single particle analysis with cryoJAX.
 
 ## Citation
 

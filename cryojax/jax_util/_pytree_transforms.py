@@ -33,10 +33,10 @@ def _resolve_transforms(pytree, resolve_self: bool):
 
 def resolve_transforms(pytree: T) -> T:
     """Transforms a pytree whose parameters have entries
-    that are `AbstractParameterTransform`s back to its
+    that are `AbstractPyTreeTransform`s back to its
     original parameter space.
 
-    If `AbstractParameterTransform`s are nested, the innermost
+    If `AbstractPyTreeTransform`s are nested, the innermost
     nodes are unwrapped first. This function is based on the implementation
     in the package `paramax`.
     """
@@ -51,12 +51,12 @@ class AbstractPyTreeTransform(Module, Generic[T], strict=True):
     per-parameter behavior in pytrees, as described in the [equinox docs](
     https://docs.kidger.site/equinox/tricks/#custom-per-parameter-behaviour).
 
-    For example, this used to do inference in better geometries or to
+    For example, this is used to do inference in better geometries or to
     enforce parameter constraints, however it can also be used generally for
     assisting with JAX transformations.
 
     This is a very simple class. When the class is initialized,
-    class fields are stored a transformed parameter space. When
+    class fields are stored in a transformed parameter space. When
     `transform.value` is called, the fields are taken back to
     the original parameter space.
     """

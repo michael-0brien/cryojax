@@ -32,15 +32,14 @@ def convert_fftn_to_rfftn(
     - `fftn_array`:
         The output of a call to `jax.numpy.fft.fftn`.
     - `mode`:
-        See the function`enforce_rfftn_self_conjugates`
+        See the function [`cryojax.ndimage.enforce_rfftn_self_conjugates`][]
         for documentation. If this is `None`, do not call this
         function.
-
 
     **Returns:**
 
     The `fftn_array`, as if it were the output of a call
-    to `cryojax.image.rfftn` function.
+    to `jax.numpy.fft.rfftn`.
     """
     shape = fftn_array.shape
     if fftn_array.ndim not in (2, 3):

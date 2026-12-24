@@ -64,9 +64,9 @@ class GaussianMixtureVolume(AbstractAtomVolume, strict=True):
         from cryojax.io import read_atoms_from_pdb
         from cryojax.simulator import GaussianMixtureVolume
 
-        # Load positions of atoms and one-hot encoded atom names
-        atom_positions, atom_types = read_atoms_from_pdb(...)
-        parameters = PengScatteringFactorParameters(atom_types)
+        # Load positions of atoms and atomic numbers
+        atom_positions, atomic_numbers = read_atoms_from_pdb(...)
+        parameters = PengScatteringFactorParameters(atomic_numbers)
         potential = GaussianMixtureVolume.from_tabulated_parameters(
             atom_positions, parameters
         )
@@ -193,7 +193,7 @@ class GaussianMixtureVolume(AbstractAtomVolume, strict=True):
             Peng et al. (1996).
         - `extra_b_factors`:
             Additional per-atom B-factors that are added to
-            the values in `scattering_parameters.b`.
+            the values in `parameters.b`.
         """  # noqa: E501
         amplitudes = leaf_asarray(parameters.a, dtype=float)
         b_factors = leaf_asarray(parameters.b, dtype=float)
@@ -217,7 +217,7 @@ class GaussianMixtureVolume(AbstractAtomVolume, strict=True):
 
     @override
     def translate_to_pose(self, pose: AbstractPose) -> Self:
-        """Return a new potential with rotated `positions`."""
+        """Return a new potential with translated `positions`."""
         offset_in_angstroms = jnp.asarray(pose.offset_in_angstroms)
         if pose.offset_z_in_angstroms is None:
             offset_in_angstroms = jnp.concatenate(
@@ -232,7 +232,9 @@ class GaussianMixtureProjection(
     AbstractVolumeIntegrator[GaussianMixtureVolume],
     strict=True,
 ):
-    """
+    """Integrate a `GaussianMixtureVolume` onto the exit plane by spreading its
+    gaussians onto the pixel grid, as pixel averages or band-limited.
+
     !!! example "Speed up gradients with Pallas"
         ```python
         integrator = cxs.GaussianMixtureProjection(
@@ -280,11 +282,8 @@ class GaussianMixtureProjection(
         - `sampling_mode`:
             If `'average'`, the average of the projected volume over each pixel,
             computed exactly with error functions. If `'point'`, the band-limited
-            image, whose spectrum is the projected volume's at every frequency of
-            the grid, up to content past the Nyquist of the grid gaussians are
-            spread on, which folds in unless `upsample_factor` is at least 2 and
-            the narrowest gaussian plus `blur_variance` is wide enough (see
-            `with_calibration`).
+            image; aliasing is controlled by `upsample_factor` and `blur_variance`
+            (see `with_calibration`).
         - `n_batches`:
             The number of batches over groups of positions
             used to evaluate the projection. By default, `n_batches = 1`,
@@ -554,52 +553,40 @@ class GaussianMixtureProjection(
 
 
 class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], strict=True):
-    """Render a voxel grid from the `GaussianMixtureVolume`.
+    r"""Render a voxel grid from the `GaussianMixtureVolume`.
 
-    If `GaussianMixtureVolume` is instantiated from electron scattering
-    factors via `from_tabulated_parameters`, this renders an electrostatic
-    potential as tabulated in Peng et al. 1996. The elastic electron
-    scattering factors defined in this work are
+    Each voxel holds the average of the gaussians over its volume: for the voxel at
+    $\mathbf{r}_\ell$, with size $\Delta r$,
 
-    $$f^{(e)}(\\mathbf{q}) = \\sum\\limits_{i = 1}^5 a_i \\exp(- b_i |\\mathbf{q}|^2),$$
+    $$U_\ell = \frac{1}{(2 \Delta r)^3} \sum_{m, k} a_{mk} \prod_{j = 1}^3
+    \left[\textrm{erf}\left(\frac{r^\ell_j - r^m_j + \Delta r / 2}{\sqrt{2 \sigma^2_{mk}}}\right)
+    - \textrm{erf}\left(\frac{r^\ell_j - r^m_j - \Delta r / 2}{\sqrt{2 \sigma^2_{mk}}}\right)\right],$$
 
-    where $a_i$ is stored as `GaussianMixtureVolume.amplitudes`,
-    $b_i / 8 \\pi^2$ are the `GaussianMixtureVolume.variances`, and
-    $\\mathbf{q}$ is the scattering vector.
+    where $\mathbf{r}^m$ are the `positions`, and $a_{mk}$ and $\sigma^2_{mk}$ the
+    `amplitudes` and `variances` (B-factors included), of the `GaussianMixtureVolume`.
 
-    Under usual scattering approximations (i.e. the first-born approximation),
-    the rescaled electrostatic potential energy $U(\\mathbf{r})$ for a given atom type is
-    $\\mathcal{F}^{-1}[f^{(e)}(\\boldsymbol{\\xi} / 2)](\\mathbf{r})$, which is computed
-    analytically as
-
-    $$U(\\mathbf{r}) = \\sum\\limits_{i = 1}^5 \\frac{a_i}{(2\\pi (b_i / 8 \\pi^2))^{3/2}} \\exp(- \\frac{|\\mathbf{r} - \\mathbf{r}'|^2}{2 (b_i / 8 \\pi^2)}),$$
-
-    where $\\mathbf{r}'$ is the position of the atom. Including an additional B-factor (denoted by
-    $B$) gives the expression for the potential
-    $U(\\mathbf{r})$ of a single atom type and its fourier transform pair $\\tilde{U}(\\boldsymbol{\\xi}) \\equiv \\mathcal{F}[U](\\boldsymbol{\\xi})$,
-
-    $$U(\\mathbf{r}) = \\sum\\limits_{i = 1}^5 \\frac{a_i}{(2\\pi ((b_i + B) / 8 \\pi^2))^{3/2}} \\exp(- \\frac{|\\mathbf{r} - \\mathbf{r}'|^2}{2 ((b_i + B) / 8 \\pi^2)}),$$
-
-    $$\\tilde{U}(\\boldsymbol{\\xi}) = \\sum\\limits_{i = 1}^5 a_i \\exp(- (b_i + B) |\\boldsymbol{\\xi}|^2 / 4) \\exp(2 \\pi i \\boldsymbol{\\xi}\\cdot\\mathbf{r}'),$$
-
-    where $\\mathbf{q} = \\boldsymbol{\\xi} / 2$ gives the relationship between the wave vector and the
-    scattering vector.
-
-    In practice, for a discretization on a grid with voxel size $\\Delta r$ and grid point $\\mathbf{r}_{\\ell}$,
-    the potential is evaluated as the average value inside the voxel
-
-    $$U_{\\ell} = \\frac{1}{\\Delta r^3} \\sum\\limits_{i = 1}^5 a_i \\prod\\limits_{j = 1}^3 \\int_{r^{\\ell}_j-\\Delta r/2}^{r^{\\ell}_j+\\Delta r/2} dr_j \\ \\frac{1}{{\\sqrt{2\\pi ((b_i + B) / 8 \\pi^2)}}} \\exp(- \\frac{(r_j - r'_j)^2}{2 ((b_i + B) / 8 \\pi^2)}),$$
-
-    where $j$ indexes the components of the spatial coordinate vector $\\mathbf{r}$. The above expression is evaluated using the error function as
-
-    $$U_{\\ell} = \\frac{1}{(2 \\Delta r)^3} \\sum\\limits_{i = 1}^5 a_i \\prod\\limits_{j = 1}^3 \\textrm{erf}(\\frac{r_j^{\\ell} - r'_j + \\Delta r / 2}{\\sqrt{2 ((b_i + B) / 8\\pi^2)}}) - \\textrm{erf}(\\frac{r_j^{\\ell} - r'_j - \\Delta r / 2}{\\sqrt{2 ((b_i + B) / 8\\pi^2)}}).$$
-
-    !!! example "Speed up gradients with Pallas"
+    !!! example
         ```python
-        render_fn = cxs.GaussianMixtureRenderFn(
-            shape, voxel_size, n_spread=7, enable_pallas={"bwd": True}
-        )
+        n_spread = cxs.suggest_n_spread(volume, voxel_size)
+        render_fn = cxs.GaussianMixtureRenderFn(shape, voxel_size, n_spread=n_spread)
         ```
+
+    !!! info "Rendering with `GaussianFourierVolume`"
+        [`GaussianFourierRenderFn`][cryojax.simulator.GaussianFourierRenderFn] renders
+        the gaussians with a non-uniform FFT (FINUFFT), band-limited rather than
+        voxel-averaged: its spectrum is the gaussians' own up to Nyquist, as with
+        `sampling_mode = 'point'`.
+        It is generally faster for fine voxels, but takes B-factors per atom type,
+        not per atom.
+
+    **References:**
+
+    - Section 3.1 of *Himes, Benjamin, and Nikolaus Grigorieff. "Cryo-TEM simulations
+      of amorphous radiation-sensitive samples using multislice wave propagation."
+      IUCrJ 8.6 (2021): 943-953.*
+    - FINUFFT: *Barnett, Alexander H., Jeremy Magland, and Ludvig af Klinteberg.
+      "A parallel nonuniform fast Fourier transform library based on an 'exponential
+      of semicircle' kernel." SIAM Journal on Scientific Computing 41.5 (2019): C479-C504.*
     """  # noqa: E501
 
     shape: tuple[int, int, int]

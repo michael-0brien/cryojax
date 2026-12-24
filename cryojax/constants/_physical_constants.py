@@ -74,8 +74,8 @@ def interaction_constant_from_kilovolts(
 
         $$U(x, y, z) = \\frac{m_0 e}{2 \\pi \\hbar^2} V(x, y, z).$$
 
-        With this rescaling of the potential, the defined as with the
-        equation
+        With this rescaling of the potential, the phase shifts are defined
+        as with the equation
 
         $$\\eta(x, y) = \\sigma_e \\int dz \\ U(x, y, z)$$
 
@@ -83,8 +83,8 @@ def interaction_constant_from_kilovolts(
 
         $$\\sigma_e = \\lambda \\gamma,$$
 
-        where $\\lambda$ the relativistic electron wavelength $\\gamma$ is
-        the lorentz factor.
+        where $\\lambda$ is the relativistic electron wavelength and $\\gamma$ is
+        the Lorentz factor.
 
         **References**:
 
@@ -106,7 +106,7 @@ def interaction_constant_from_kilovolts(
 
     **Returns:**
 
-    The electron interaction constant.
+    The electron interaction constant, in angstroms.
     """
     wavelength = wavelength_from_kilovolts(voltage_in_kilovolts)
     lorentz_factor = lorentz_factor_from_kilovolts(voltage_in_kilovolts)

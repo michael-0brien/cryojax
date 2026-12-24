@@ -15,7 +15,8 @@ from ...jax_util import FloatLike, NDArrayLike
 
 
 class AbstractImageTransform(eqx.Module, strict=True):
-    """Base class for computing and applying an `Array` to an image."""
+    """Base class for computing and applying an `Array` to an image. Transforms
+    in the same space compose with `*`."""
 
     is_real_space: eqx.AbstractClassVar[bool]
 
@@ -23,6 +24,7 @@ class AbstractImageTransform(eqx.Module, strict=True):
     def __call__(
         self, image: Inexact[Array, "*batch _ _"] | Inexact[Array, "*batch _ _ _"]
     ) -> Inexact[Array, "*batch _ _"] | Inexact[Array, "*batch _ _ _"]:
+        """Apply the transform to an image or volume."""
         raise NotImplementedError
 
     def __mul__(self, other) -> "AbstractImageTransform":
@@ -74,12 +76,19 @@ class _FourierProductImageTransform(_AbstractProductImageTransform):
 
 
 class ScaleImage(AbstractImageTransform, strict=True):
+    """Scale and offset an image in real space, `scale * image + offset`."""
+
     scale: Float[NDArrayLike, ""]
     offset: Float[NDArrayLike, ""]
 
     is_real_space: ClassVar[bool] = True
 
     def __init__(self, scale: FloatLike = 1.0, offset: FloatLike = 0.0):
+        """**Arguments:**
+
+        - `scale`: The multiplicative scale.
+        - `offset`: The additive offset.
+        """
         self.scale = leaf_asarray(scale, dtype=float)
         self.offset = leaf_asarray(offset, dtype=float)
 

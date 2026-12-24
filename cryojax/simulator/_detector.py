@@ -30,7 +30,15 @@ class AbstractDetector(Module, strict=True):
         Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]
         | Float[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim}"]
     ):
-        """Compute the expected electron counts from the detector."""
+        """Compute the expected electron counts from the detector: the intensity
+        normalized by its zero-frequency mode and scaled by the dose.
+
+        **Arguments:**
+
+        - `fourier_intensity`: The intensity spectrum, as from `jax.numpy.fft.rfftn`.
+        - `image_config`: The configuration, which sets the dose.
+        - `outputs_real_space`: If `True`, return the counts in real space.
+        """
         # The total number of electrons over the entire image
         n_pixels = np.prod(image_config.padded_shape)
         electrons_per_image = n_pixels * image_config.electrons_per_pixel
@@ -57,7 +65,14 @@ class AbstractDetector(Module, strict=True):
         *,
         outputs_real_space: bool = True,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]:
-        """Measure the electron counts from the detector."""
+        """Measure the electron counts from the detector.
+
+        **Arguments:**
+
+        - `key`: A random number generator key.
+        - `fourier_intensity`, `image_config`, `outputs_real_space`:
+            As for `compute_expected_counts`.
+        """
         raise NotImplementedError
 
 

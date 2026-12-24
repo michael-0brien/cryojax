@@ -7,11 +7,6 @@
 Modeling the electron scattering amplitudes of individual atoms is an important component of modeling cryo-EM images, as these are typically used to approximate the electrostatic potential. Typically, the scattering factor for each individual atom is numerically approximated with a fixed functional form but varying parameters for different atoms. These parameters are stored in lookup tables in the literature. This documentation provides these lookup tables and utilities for extracting them so that they may be used to compute electrostatic potentials in cryoJAX.
 
 ::: cryojax.constants.PengScatteringFactorParameters
-    options:
-        members:
-            - __init__
-            - a
-            - b
 
 ---
 
@@ -34,7 +29,7 @@ Modeling the electron scattering amplitudes of individual atoms is an important 
         - 20: Calcium
         - 25: Manganese
         - 26: Iron
-        - 27: Colbalt
+        - 27: Cobalt
         - 29: Copper
         - 30: Zinc
 

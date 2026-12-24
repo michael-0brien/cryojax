@@ -29,13 +29,14 @@ class AbstractFourierOperator(eqx.Module, strict=True):
     The base class for all fourier-based operators.
 
     By convention, operators should be defined to
-    be dimensionless (up to a scale factor).
+    be dimensionless (up to a scale factor). Operators
+    compose with `+`, `-` and `*`.
 
     To create a subclass,
 
-        1) Include the necessary parameters in
-           the class definition.
-        2) Overrwrite the `__call__` method.
+    1. Include the necessary parameters in
+       the class definition.
+    2. Overwrite the `__call__` method.
     """
 
     spatial_dims: eqx.AbstractClassVar[list[int]]
@@ -45,6 +46,7 @@ class AbstractFourierOperator(eqx.Module, strict=True):
         self,
         frequencies: Float[Array, "..."],
     ) -> Inexact[Array, "..."]:
+        """Evaluate the operator on a frequency grid."""
         raise NotImplementedError
 
     def __add__(self, other) -> "AbstractFourierOperator":
@@ -186,11 +188,10 @@ class FourierGaussian(AbstractFourierOperator, strict=True):
     r"""This operator represents a simple gaussian.
     Specifically, this is
 
-    .. math::
-        P(k) = \kappa \exp(- \beta k^2 / 4),
+    $$P(k) = \kappa \exp(- \beta k^2 / 4),$$
 
-    where :math:`k^2 = k_x^2 + k_y^2` is the length of the
-    wave vector. Here, :math:`\beta` has dimensions of length
+    where $k$ is the length of the
+    wave vector. Here, $\beta$ has dimensions of length
     squared.
     """
 
@@ -224,7 +225,11 @@ class FourierGaussian(AbstractFourierOperator, strict=True):
 
 class PeakedFourierGaussian(AbstractFourierOperator, strict=True):
     r"""This operator represents a gaussian with a peak
-    at a given frequency shell.
+    at a given frequency shell $k_0$,
+
+    $$P(k) = \kappa \exp(- \beta (k - k_0)^2 / 4),$$
+
+    where $k$ is the length of the wave vector.
     """
 
     amplitude: Float[NDArrayLike, "..."]
@@ -248,7 +253,8 @@ class PeakedFourierGaussian(AbstractFourierOperator, strict=True):
             The B-factor of the gaussian, equal to $\\beta$
             in the above equation.
         - `radial_peak`:
-            The frequency shell of the gaussian peak.
+            The frequency shell of the gaussian peak, equal to $k_0$
+            in the above equation.
         """
         self.amplitude = leaf_asarray(amplitude, dtype=float)
         self.b_factor = leaf_asarray(b_factor, dtype=float)
@@ -271,13 +277,13 @@ class FourierSinc(AbstractFourierOperator, strict=True):
     of the box function and is commonly used for anti-aliasing
     applications. In 2D, this is
 
-    $$f_{2D}(\vec{q}) = \sinc(q_x w) \sinc(q_y w),$$
+    $$f_{2D}(\vec{q}) = \mathrm{sinc}(q_x w) \mathrm{sinc}(q_y w),$$
 
     and in 3D this is
 
-    $$f_{3D}(\vec{q}) = \sinc(q_x w) \sinc(q_y w) \sinc(q_z w)},$$
+    $$f_{3D}(\vec{q}) = \mathrm{sinc}(q_x w) \mathrm{sinc}(q_y w) \mathrm{sinc}(q_z w),$$
 
-    where $\sinc(x) = \frac{\sin(\pi x)}{\pi x}$,
+    where $\mathrm{sinc}(x) = \frac{\sin(\pi x)}{\pi x}$,
     $\vec{q} = (q_x, q_y)$ or $\vec{q} = (q_x, q_y, q_z)$ are spatial
     frequency coordinates for 2D and 3D respectively,
     and $w$ is width of the real-space box function.
@@ -311,7 +317,7 @@ class FourierSinc(AbstractFourierOperator, strict=True):
 
 
 class FourierPhaseShifts(AbstractFourierOperator):
-    """Apply a phase shift the Fourier domain."""
+    """Apply a phase shift in the Fourier domain."""
 
     shift: Float[NDArrayLike, " _"]
 
@@ -324,8 +330,9 @@ class FourierPhaseShifts(AbstractFourierOperator):
         """**Arguments:**
 
         - `shift`:
-            The shift to apply in the Fourier domain. The units of this should
-            be the inverse of the units of the `frequencies` passed at runtime.
+            The real-space shift to apply in the Fourier domain. The units of
+            this should be the inverse of the units of the `frequencies` passed
+            at runtime.
         """
         # Convert to an array leaf, preserving backend, and ensure at least 1D
         # without forcing a device transfer.

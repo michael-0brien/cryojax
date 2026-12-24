@@ -52,6 +52,7 @@ def sample_fft_slice(
         `cryojax.ndimage.prepare_sampling_fft` does this for you.
 
         ```python
+        import jax.numpy as jnp
         import cryojax.ndimage as im
 
         # A cubic, even-dimension voxel grid in real space

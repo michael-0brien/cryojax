@@ -345,7 +345,7 @@ class GaussianFourierProjection(
     volume's at every frequency of the grid. Good when kernels span at least a
     couple pixels; see `cryojax.simulator.GaussianMixtureProjection` for an
     alternative that directly spreads narrow kernels onto the grid, and for the
-    pixel average.
+    pixel average. Does not support an anisotropic magnification.
 
     !!! info
         By default, the non-uniform FFT runs on a pure-JAX backend using

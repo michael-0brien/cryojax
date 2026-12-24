@@ -14,8 +14,7 @@ from cryojax.io import read_atoms_from_pdb
 
 def setup_volumes_and_configs(n_iterations, n_atoms, box_size, pixel_size=2.0):
     """Setup volumes and image configs for different test conditions."""
-    # Read atoms (subsample to get desired n_atoms). Make sure to pull from
-    # git LFS
+    # Read atoms (subsample to get desired n_atoms)
     atom_positions, atom_types, atom_properties = read_atoms_from_pdb(
         "../docs/examples/data/thyroglobulin_initial.pdb",
         center=True,

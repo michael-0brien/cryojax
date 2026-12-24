@@ -27,14 +27,15 @@ class PhaseShiftFFT(AbstractImageTransform, strict=True):
         from cryojax.ndimage import PhaseShiftFFT
 
         offset_in_angstroms = jnp.array([50.0, -30.0])
-        fft = jnp.fft.rfftn(...) # e.g., fft of a real 2D image
+        image = ...  # a real 2D image
+        fft = jnp.fft.rfftn(image)
 
         shift_fn = PhaseShiftFFT(
             offset=offset_in_angstroms, pixel_size=1.1
         )
 
         shifted_fft = shift_fn(fft)
-        shifted_image = jnp.fft.irfftn(shifted_image_fft)
+        shifted_image = jnp.fft.irfftn(shifted_fft, s=image.shape)
         ```
     """
 
@@ -141,7 +142,7 @@ class RotateFFT(AbstractImageTransform, strict=True):
             rotation_angle=45.0, frequency_grid=frequency_grid
         )
 
-        rotated_image_fft = jnp.fft.irfftn(
+        rotated_image = jnp.fft.irfftn(
             rotation_fn(jnp.fft.rfftn(image)), s=image.shape
         )
         ```
@@ -197,7 +198,7 @@ class RotateFFT(AbstractImageTransform, strict=True):
 
         **Arguments:**
 
-        `image`:
+        - `image`:
             The image in Fourier space, i.e. the output of
             `jax.numpy.fft.rfftn`.
 

@@ -249,6 +249,5 @@ def run(n_iterations, num_images, path_to_pdb):
 
 if __name__ == "__main__":
     n_iterations, n_images = 25, 10
-    # Necessary to pull from git LFS
     path_to_pdb = "../docs/examples/data/thyroglobulin_initial.pdb"
     run(n_iterations, n_images, path_to_pdb)
