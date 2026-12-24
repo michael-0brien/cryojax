@@ -18,11 +18,12 @@ classifiers = [
 urls = {repository = "https://github.com/michael-0brien/cryojax" }
 dynamic = ["version"]
 dependencies = [
-    "jax",
+    "jax<0.12.2",
     "equinox>=0.11.0",
     "jaxtyping>=0.2.23",
     "nufftax>=0.6.0",
     "mrcfile",
+    "scipy",
     "pandas",
     "typing_extensions>=4.5.0",
     "mmdf",
@@ -34,8 +35,7 @@ dev = [
     "pre-commit"
 ]
 extras = [
-    "jax-finufft>=1.2.0",
-    "lineax"
+    "jax-finufft>=1.2.0"
 ]
 docs = [
     "cryojax[extras]",

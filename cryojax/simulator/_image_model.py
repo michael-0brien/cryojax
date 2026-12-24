@@ -23,6 +23,7 @@ from ..ndimage import (
 )
 from ._detector import AbstractDetector
 from ._image_config import AbstractImageConfig, DoseImageConfig
+from ._internal import check_anisotropy_supported
 from ._pose import AbstractPose
 from ._scattering_theory import AbstractScatteringTheory
 from ._transfer_theory import ContrastTransferTheory
@@ -33,7 +34,6 @@ from ._volume import (
     AbstractVolumeRepresentation,
     AutoVolumeProjection,
 )
-from ._volume.internal import check_anisotropy_supported
 
 
 RealImageArray = Float[Array, "{self.image_config.y_dim} {self.image_config.x_dim}"]
@@ -375,7 +375,6 @@ class LinearImageModel(AbstractImageModel, strict=True):
             fourier_image,
             self.image_config,
             is_ewald_sphere=self.volume_integrator.outputs_ewald_sphere,
-            offset_z_in_angstroms=self.pose.offset_z_in_angstroms,
         )
         # Now for the in-plane translation if using phase shifts
         if self.translate_mode == "fft":
@@ -460,6 +459,12 @@ class ProjectionImageModel(AbstractImageModel, strict=True):
             - 'none':
                 Do not apply the translation.
         """
+        if volume_integrator.outputs_ewald_sphere:
+            raise ValueError(
+                "`ProjectionImageModel` does not support volume integrators with "
+                "`outputs_ewald_sphere = True`, whose output is a complex field. Got "
+                f"`volume_integrator = {type(volume_integrator).__name__}(...)`."
+            )
         # Simulator components
         self.volume = volume
         self.pose = pose
@@ -583,7 +588,6 @@ class ContrastImageModel(AbstractPhysicalImageModel, strict=True):
             volume_representation,
             self.image_config,
             rng_key,
-            offset_z_in_angstroms=self.pose.offset_z_in_angstroms,
         )
         # Apply the translation
         if self.translate_mode == "fft":
@@ -662,7 +666,6 @@ class IntensityImageModel(AbstractPhysicalImageModel, strict=True):
             volume_representation,
             self.image_config,
             rng_key,
-            offset_z_in_angstroms=self.pose.offset_z_in_angstroms,
         )
         if self.translate_mode == "fft":
             intensity_spectrum = self._phase_shift_translate(intensity_spectrum)
@@ -739,7 +742,6 @@ class ElectronCountsImageModel(AbstractPhysicalImageModel, strict=True):
             fourier_intensity = self.scattering_theory.compute_intensity_spectrum(
                 volume_representation,
                 self.image_config,
-                offset_z_in_angstroms=self.pose.offset_z_in_angstroms,
             )
             if self.translate_mode == "fft":
                 fourier_intensity = self._phase_shift_translate(fourier_intensity)
@@ -764,21 +766,15 @@ class ElectronCountsImageModel(AbstractPhysicalImageModel, strict=True):
                 volume_representation,
                 self.image_config,
                 keys[1],
-                offset_z_in_angstroms=self.pose.offset_z_in_angstroms,
             )
             if self.translate_mode == "fft":
                 fourier_intensity = self._phase_shift_translate(fourier_intensity)
             # ... now measure the detector readout
-            fourier_detector_readout = self.detector.sample_counts(
+            return self.detector.sample_counts(
                 keys[2],
                 fourier_intensity,
                 self.image_config,
-            )
-
-            return (
-                jnp.fft.irfftn(fourier_detector_readout, s=self.image_config.padded_shape)
-                if outputs_real_space
-                else fourier_detector_readout
+                outputs_real_space=outputs_real_space,
             )
 
 

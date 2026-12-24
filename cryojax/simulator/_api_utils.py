@@ -353,7 +353,7 @@ def make_image_model(
 def load_tabulated_volume(  # pyright: ignore[reportOverlappingOverload]
     path_or_mmdf: str | pathlib.Path | pd.DataFrame,
     *,
-    output_type: type[GaussianFourierVolume] = GaussianFourierVolume,
+    output_type: type[GaussianFourierVolume],
     tabulation: Literal["peng"] = "peng",
     include_b_factors: bool = False,
     b_factor_fn: Callable[[NDArrayLike, NDArrayLike], NDArrayLike] = identity_fn,
@@ -505,8 +505,13 @@ def load_tabulated_volume(
         (positions_by_id, b_factor_by_id), atom_ids = split_atoms_by_element(
             atomic_numbers, (atom_positions, atom_properties["b_factors"])
         )
-        b_factor_by_id = tuple(
-            jnp.asarray(b_factor_fn(jnp.mean(b), atom_ids)) for b in b_factor_by_id
+        b_factor_by_id = (
+            tuple(
+                jnp.asarray(b_factor_fn(jnp.mean(b), atom_id), dtype=float)
+                for b, atom_id in zip(b_factor_by_id, atom_ids)
+            )
+            if include_b_factors
+            else None
         )
         if tabulation == "peng":
             parameters = PengScatteringFactorParameters(atom_ids)

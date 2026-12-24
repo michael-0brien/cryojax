@@ -8,9 +8,9 @@ from jaxtyping import Array, Complex, Float, Inexact, PRNGKeyArray
 from .._internal import error_if_not_fractional, leaf_asarray
 from ..jax_util import FloatLike, NDArrayLike
 from ._image_config import AbstractImageConfig
+from ._internal import check_anisotropy_supported
 from ._transfer_theory import ContrastTransferTheory, WaveTransferTheory
 from ._volume import AbstractVolumeIntegrator, AbstractVolumeRepresentation
-from ._volume.internal import check_anisotropy_supported
 
 
 class AbstractScatteringTheory(eqx.Module, strict=True):
@@ -22,7 +22,6 @@ class AbstractScatteringTheory(eqx.Module, strict=True):
         volume_representation: AbstractVolumeRepresentation,
         image_config: AbstractImageConfig,
         rng_key: PRNGKeyArray | None = None,
-        offset_z_in_angstroms: FloatLike | None = None,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]:
         raise NotImplementedError
 
@@ -32,7 +31,6 @@ class AbstractScatteringTheory(eqx.Module, strict=True):
         volume_representation: AbstractVolumeRepresentation,
         image_config: AbstractImageConfig,
         rng_key: PRNGKeyArray | None = None,
-        offset_z_in_angstroms: FloatLike | None = None,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]:
         raise NotImplementedError
 
@@ -59,7 +57,6 @@ class AbstractWaveScatteringTheory(AbstractScatteringTheory, strict=True):
         volume_representation: AbstractVolumeRepresentation,
         image_config: AbstractImageConfig,
         rng_key: PRNGKeyArray | None = None,
-        offset_z_in_angstroms: FloatLike | None = None,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]:
         # ... compute the exit wave
         fourier_wavefunction = jnp.fft.fftn(
@@ -69,7 +66,6 @@ class AbstractWaveScatteringTheory(AbstractScatteringTheory, strict=True):
         fourier_wavefunction = self.transfer_theory.propagate_exit_wave(
             fourier_wavefunction,
             image_config,
-            offset_z_in_angstroms=offset_z_in_angstroms,
         )
         wavefunction = jnp.fft.ifftn(fourier_wavefunction)
         # ... get the squared wavefunction and return to fourier space
@@ -83,7 +79,6 @@ class AbstractWaveScatteringTheory(AbstractScatteringTheory, strict=True):
         volume_representation: AbstractVolumeRepresentation,
         image_config: AbstractImageConfig,
         rng_key: PRNGKeyArray | None = None,
-        offset_z_in_angstroms: FloatLike | None = None,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]:
         """Compute the contrast at the detector plane, given the squared wavefunction."""
         # ... compute the exit wave
@@ -94,7 +89,6 @@ class AbstractWaveScatteringTheory(AbstractScatteringTheory, strict=True):
         fourier_wavefunction = self.transfer_theory.propagate_exit_wave(
             fourier_wavefunction,
             image_config,
-            offset_z_in_angstroms=offset_z_in_angstroms,
         )
         wavefunction = jnp.fft.ifftn(fourier_wavefunction)
         # ... get the squared wavefunction
@@ -150,7 +144,6 @@ class WeakPhaseScatteringTheory(AbstractScatteringTheory, strict=True):
         volume_representation: AbstractVolumeRepresentation,
         image_config: AbstractImageConfig,
         rng_key: PRNGKeyArray | None = None,
-        offset_z_in_angstroms: FloatLike | None = None,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]:
         object_spectrum = self.compute_object_spectrum(
             volume_representation, image_config, rng_key
@@ -159,7 +152,6 @@ class WeakPhaseScatteringTheory(AbstractScatteringTheory, strict=True):
             object_spectrum,
             image_config,
             is_ewald_sphere=self.volume_integrator.outputs_ewald_sphere,
-            offset_z_in_angstroms=offset_z_in_angstroms,
         )
 
         return contrast_spectrum
@@ -170,7 +162,6 @@ class WeakPhaseScatteringTheory(AbstractScatteringTheory, strict=True):
         volume_representation: AbstractVolumeRepresentation,
         image_config: AbstractImageConfig,
         rng_key: PRNGKeyArray | None = None,
-        offset_z_in_angstroms: FloatLike | None = None,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]:
         """Compute the squared wavefunction at the detector plane, given the
         contrast.
@@ -182,7 +173,6 @@ class WeakPhaseScatteringTheory(AbstractScatteringTheory, strict=True):
             volume_representation,
             image_config,
             rng_key,
-            offset_z_in_angstroms=offset_z_in_angstroms,
         )
         intensity_spectrum = (2 * contrast_spectrum).at[0, 0].add(1.0 * N1 * N2)
         return intensity_spectrum
@@ -247,19 +237,11 @@ class RytovScatteringTheory(AbstractWaveScatteringTheory, strict=True):
         del rng_key
         # Compute the integrated potential in the exit plane
         check_anisotropy_supported(self.volume_integrator, image_config)
-        fourier_in_plane_potential = self.volume_integrator.integrate(
-            volume_representation, image_config, outputs_real_space=False
-        )
-        # Back to real-space; need to be careful if the object spectrum is not an
-        # rfftn
-        is_proj = not self.volume_integrator.outputs_ewald_sphere
-        do_ifft = lambda ft: (
-            jnp.fft.irfftn(ft, s=image_config.padded_shape)
-            if is_proj
-            else jnp.fft.ifftn(ft, s=image_config.padded_shape)
+        in_plane_potential = self.volume_integrator.integrate(
+            volume_representation, image_config, outputs_real_space=True
         )
         integrated_potential = _compute_complex_potential(
-            do_ifft(fourier_in_plane_potential),
+            in_plane_potential,
             error_if_not_fractional(jnp.asarray(self.amplitude_contrast_ratio)),
         )
         object = image_config.interaction_constant * integrated_potential
