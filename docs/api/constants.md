@@ -8,6 +8,13 @@ Modeling the electron scattering amplitudes of individual atoms is an important 
 
 ::: cryojax.constants.PengScatteringFactorParameters
 
+::: cryojax.constants.EmpiricalScatteringFactorParameters
+    options:
+        members:
+            - __init__
+            - a
+            - b
+
 ---
 
 !!! warning
