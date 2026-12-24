@@ -9,6 +9,7 @@ The `AbstractImageConfig` is an object at the core of simulating images in `cryo
                 - pixel_size
                 - voltage_in_kilovolts
                 - padded_shape
+                - anisotropy_matrix
 
 ---
 
@@ -16,11 +17,13 @@ The `AbstractImageConfig` is an object at the core of simulating images in `cryo
         options:
             members:
                 - __init__
+                - anisotropy_matrix
                 - wavelength_in_angstroms
                 - lorentz_factor
                 - interaction_constant
                 - get_coordinate_grid
                 - get_frequency_grid
+                - apply_magnification
                 - n_pixels
                 - y_dim
                 - x_dim
@@ -34,11 +37,13 @@ The `AbstractImageConfig` is an object at the core of simulating images in `cryo
         options:
             members:
                 - __init__
+                - anisotropy_matrix
                 - wavelength_in_angstroms
                 - lorentz_factor
                 - interaction_constant
                 - get_coordinate_grid
                 - get_frequency_grid
+                - apply_magnification
                 - n_pixels
                 - y_dim
                 - x_dim

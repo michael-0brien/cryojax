@@ -8,9 +8,12 @@ from ..jax_util import FloatLike
 
 
 def wavelength_from_kilovolts(voltage_in_kilovolts: FloatLike) -> Float[Array, ""]:
-    """Get the relativistic electron wavelength at a given accelerating voltage. For
-    reference, see Equation 2.5 in Section 2.1 from *Spence, John CH. High-resolution
-    electron microscopy. OUP Oxford, 2013.*.
+    """Get the relativistic electron wavelength at a given accelerating voltage,
+
+    $$\\lambda = \\frac{h c}{\\sqrt{e V (2 m_0 c^2 + e V)}},$$
+
+    with the constants of `scipy.constants`. See Equation 2.5 in Section 2.1
+    of *Spence, John CH. High-resolution electron microscopy. OUP Oxford, 2013.*
 
     **Arguments:**
 
@@ -19,14 +22,15 @@ def wavelength_from_kilovolts(voltage_in_kilovolts: FloatLike) -> Float[Array, "
 
     **Returns:**
 
-    The relativistically corrected electron wavelength in Angstroms corresponding to the
-    energy `energy_in_keV`.
+    The relativistically corrected electron wavelength in Angstroms.
     """
-    accelerating_voltage = 1000.0 * voltage_in_kilovolts  # keV to eV
-    return jnp.asarray(
-        12.2639 / (accelerating_voltage + 0.97845e-6 * accelerating_voltage**2) ** 0.5,
-        dtype=float,
-    )
+    h, c = scipy.constants.Planck, scipy.constants.speed_of_light
+    m0, e = scipy.constants.electron_mass, scipy.constants.elementary_charge
+    accelerating_energy = e * (1000.0 * voltage_in_kilovolts)
+    momentum_times_c = (
+        accelerating_energy * (2 * m0 * c**2 + accelerating_energy)
+    ) ** 0.5
+    return jnp.asarray(1e10 * h * c / momentum_times_c, dtype=float)
 
 
 def lorentz_factor_from_kilovolts(voltage_in_kilovolts: FloatLike) -> Float[Array, ""]:
