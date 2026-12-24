@@ -186,7 +186,6 @@ def make_frequency_slice(
 def make_1d_coordinate_grid(
     size: int,
     grid_spacing: float | Float[np.ndarray, ""] | Float[Array, ""] = 1.0,
-    fftshifted: bool = False,
 ) -> Float[Array, " {size}"]:
     """Create a 1D real-space cartesian coordinate array.
 
@@ -203,7 +202,7 @@ def make_1d_coordinate_grid(
     A 1D cartesian coordinate array in real space.
     """
     coordinate_array = _make_coordinates_or_frequencies_1d(
-        size, grid_spacing=grid_spacing, outputs_real_space=True, fftshifted=fftshifted
+        size, grid_spacing=grid_spacing, outputs_real_space=True
     )
     return coordinate_array
 

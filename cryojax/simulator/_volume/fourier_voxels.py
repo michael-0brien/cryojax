@@ -260,6 +260,7 @@ class EwaldSphereExtraction(
     `q` are the half sum and half difference over `2i` of the volume's spectrum on the
     sphere, `q - c ẑ`, and on its mirror image, `q + c ẑ`, with
     `c = wavelength |q|² / 2`: both are sampled on the volume's own half slice.
+    With `z_sign = -1` the two swap, imaging the volume mirrored along z.
     With an anisotropic magnification `D`, `q = Dᵀk` for the image frequencies `k`.
 
     The interpolation method is read from `FourierVoxelGridVolume.interp`.
@@ -267,6 +268,7 @@ class EwaldSphereExtraction(
 
     boundary: str
     unroll: bool | Literal["auto"]
+    z_sign: int = eqx.field(static=True)
 
     outputs_ewald_sphere: ClassVar[bool] = True
     supports_anisotropy: ClassVar[bool] = True
@@ -276,6 +278,7 @@ class EwaldSphereExtraction(
         *,
         boundary: str = "fill",
         unroll: bool | Literal["auto"] = "auto",
+        z_sign: int = 1,
     ):
         """**Arguments:**
 
@@ -285,9 +288,19 @@ class EwaldSphereExtraction(
         - `unroll`:
             Passed to `cryojax.ndimage.sample_fft_slice`. With `"auto"` (the
             default), this is `True` for `interp="cubic"` and `False` otherwise.
+        - `z_sign`:
+            `1` for a beam along +z, `-1` for data mirrored along z: the beam
+            along -z.
         """
+        if z_sign not in (1, -1):
+            raise ValueError(
+                "`z_sign` in `EwaldSphereExtraction` must be either 1 for a beam "
+                "along +z or -1 for data mirrored along z. Got "
+                f"`z_sign = {z_sign}`."
+            )
         self.boundary = boundary
         self.unroll = unroll
+        self.z_sign = z_sign
 
     @override
     def integrate(
@@ -335,6 +348,8 @@ class EwaldSphereExtraction(
             image_config.pixel_size,
             image_config.wavelength_in_angstroms,
         )
+        if self.z_sign == -1:
+            surface = 2 * frequency_slice - surface
 
         def sample(surface):
             return sample_fft_slice(
