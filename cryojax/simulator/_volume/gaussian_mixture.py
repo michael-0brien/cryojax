@@ -22,6 +22,7 @@ from ...ndimage import (
     resize_with_crop_or_pad,
     spread_gaussians_2d,
     spread_gaussians_3d,
+    variance_to_nspread,
 )
 from .._image_config import AbstractImageConfig
 from .._internal import inverse_2x2
@@ -356,11 +357,15 @@ class GaussianMixtureProjection(
 
         - `volume`: Its variances, B-factor included, set `n_spread` and the blur.
         - `image_config`: For its pixel size.
-        - `aliasing_tolerance`: For `'point'`, the largest error the finer grid's
-            folded content may add in the image's band, relative to the signal.
-            Two folds meet at the band's corners, so it is below 2.
         - `cutoff_sigma`: `n_spread` covers each gaussian, blur included, to this
-            many standard deviations (as in [`cryojax.simulator.suggest_n_spread`][]).
+            many standard deviations (`n_sigma` of
+            [`cryojax.ndimage.variance_to_nspread`][]).
+
+        For `sampling_mode = 'point'` only, ignored for `'average'`:
+
+        - `aliasing_tolerance`: The largest error the finer grid's folded content
+            may add in the image's band, relative to the signal. Two folds meet at
+            the band's corners, so it is below 2.
         - `upsample_factor`: Defaults to 2, the least `'point'` allows here.
 
         The other arguments are those of `GaussianMixtureProjection`.
@@ -384,9 +389,6 @@ class GaussianMixtureProjection(
                 "`sampling_mode = 'point'` requires `upsample_factor` of at least 2. "
                 f"Got `upsample_factor = {upsample_factor}`."
             )
-        # Function-local, since `_api_utils` imports this module
-        from .._api_utils import suggest_n_spread
-
         pixel_size = float(image_config.pixel_size)
         blur_variance = 0.0
         spread_pixel_size = pixel_size
@@ -400,11 +402,10 @@ class GaussianMixtureProjection(
                 / (2 * np.pi**2 * r * (r - 1))
             )
             blur_variance = max(0.0, required - float(np.min(volume.variances)))
-        blurred_volume = eqx.tree_at(
-            lambda v: v.variances, volume, volume.variances + blur_variance
-        )
-        n_spread = suggest_n_spread(
-            blurred_volume, spread_pixel_size, cutoff_sigma=cutoff_sigma
+        # One per gaussian component
+        n_spread = tuple(
+            variance_to_nspread(v, spread_pixel_size, n_sigma=cutoff_sigma)
+            for v in (np.asarray(volume.variances) + blur_variance).T
         )
         return cls(
             shape=shape,
@@ -679,11 +680,15 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         **Arguments:**
 
         - `volume`: Its variances, B-factor included, set `n_spread` and the blur.
-        - `aliasing_tolerance`: For `'point'`, the largest error the finer grid's
-            folded content may add in the grid's band, relative to the signal.
-            Three folds meet at the band's corners, so it is below 3.
         - `cutoff_sigma`: `n_spread` covers each gaussian, blur included, to this
-            many standard deviations (as in [`cryojax.simulator.suggest_n_spread`][]).
+            many standard deviations (`n_sigma` of
+            [`cryojax.ndimage.variance_to_nspread`][]).
+
+        For `sampling_mode = 'point'` only, ignored for `'average'`:
+
+        - `aliasing_tolerance`: The largest error the finer grid's folded content
+            may add in the grid's band, relative to the signal. Three folds meet at
+            the band's corners, so it is below 3.
         - `upsample_factor`: Defaults to 2, the least `'point'` allows here.
 
         The other arguments are those of `GaussianMixtureRenderFn`.
@@ -708,9 +713,6 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
                 "`sampling_mode = 'point'` requires `upsample_factor` of at least 2. "
                 f"Got `upsample_factor = {upsample_factor}`."
             )
-        # Function-local, since `_api_utils` imports this module
-        from .._api_utils import suggest_n_spread
-
         voxel_size = float(voxel_size)
         blur_variance = 0.0
         spread_voxel_size = voxel_size
@@ -724,11 +726,10 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
                 / (2 * np.pi**2 * r * (r - 1))
             )
             blur_variance = max(0.0, required - float(np.min(volume.variances)))
-        blurred_volume = eqx.tree_at(
-            lambda v: v.variances, volume, volume.variances + blur_variance
-        )
-        n_spread = suggest_n_spread(
-            blurred_volume, spread_voxel_size, cutoff_sigma=cutoff_sigma
+        # One per gaussian component
+        n_spread = tuple(
+            variance_to_nspread(v, spread_voxel_size, n_sigma=cutoff_sigma)
+            for v in (np.asarray(volume.variances) + blur_variance).T
         )
         return cls(
             shape,
