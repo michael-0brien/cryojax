@@ -21,6 +21,12 @@ RELION's CTF is minus `cryojax`'s. Its parameters map to `cryojax` as:
 - a map indexed `[z, y, x]`, as an MRC file stores it, is `cryojax`'s voxel grid, and
   RELION's projection is `cryojax`'s divided by the pixel size.
 
+RELION's Ewald-sphere curvature is in `relion_reconstruct --ewald` only, so
+`tests/data/relion_ewald.npz` holds particles that `cryojax` simulated and RELION
+reconstructed best, chosen by `generate_relion_ewald_references.sh`:
+`EwaldSphereExtraction(z_sign=1)`'s with `--reverse_curvature`, `z_sign=-1`'s with
+RELION's default curvature.
+
 The pose differs because `cryojax`'s rotates and shifts the object, and RELION's
 undoes that in the image. The projection differs because `cryojax`'s is a line
 integral in angstroms, so that a voxel and an atom projection agree, and RELION's a
@@ -41,6 +47,7 @@ _DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 _TOOLBOX = np.load(os.path.join(_DATA_DIR, "relion_ctf_toolbox.npz"))
 _SUBTRACT = np.load(os.path.join(_DATA_DIR, "relion_particle_subtract.npz"))
 _PROJECTION = np.load(os.path.join(_DATA_DIR, "relion_projection.npz"))
+_EWALD = np.load(os.path.join(_DATA_DIR, "relion_ewald.npz"))
 
 
 def _voltage_with_wavelength(wavelength):
@@ -417,3 +424,53 @@ def test_relion_comparison_is_sensitive_to_the_magnification_angle():
     index = _subtract_index("magnification")
     assert _map_miss(index) < 1e-2
     assert _map_miss(index, anisotropy_sign=-1.0) > 0.1
+
+
+@functools.cache
+def _ewald_volume():
+    return cxs.FourierVoxelGridVolume.from_real_voxel_grid(
+        jnp.asarray(_EWALD["map"], dtype=float), pad_scale=2.0
+    )
+
+
+def _ewald_miss(z_sign, index, integrator):
+    """The largest difference from the frozen particle RELION reconstructed best,
+    relative to its peak."""
+    n, pixel_size = int(_EWALD["box_size"]), float(_EWALD["pixel_size"])
+    config = cxs.BasicImageConfig(
+        (n, n), pixel_size, voltage_in_kilovolts=float(_EWALD["voltage"])
+    )
+    rot, tilt, psi = _EWALD["euler_angles"][index]
+    ctf = cxs.AstigmaticCTF(
+        defocus_in_angstroms=float(_EWALD["defocus"][index]),
+        spherical_aberration_in_mm=float(_EWALD["spherical_aberration"]),
+    )
+    image = cxs.ContrastImageModel(
+        _ewald_volume(),
+        cxs.EulerAnglePose(phi_angle=-rot, theta_angle=-tilt, psi_angle=-psi),
+        config,
+        cxs.WeakPhaseScatteringTheory(
+            integrator,
+            cxs.ContrastTransferTheory(
+                ctf, amplitude_contrast_ratio=float(_EWALD["amplitude_contrast"])
+            ),
+        ),
+    ).simulate()
+    frozen = _EWALD["images"][list(_EWALD["z_sign"]).index(z_sign), index]
+    return np.abs(-np.asarray(image) / pixel_size - frozen).max() / np.abs(frozen).max()
+
+
+@pytest.mark.parametrize("index", range(_EWALD["images"].shape[1]))
+@pytest.mark.parametrize("z_sign", [1, -1])
+def test_ewald_sphere_matches_the_particles_relion_reconstructs(z_sign, index):
+    """Measured 6e-8 (the particles are stored in float32)."""
+    assert _ewald_miss(z_sign, index, cxs.EwaldSphereExtraction(z_sign=z_sign)) < 1e-3
+
+
+@pytest.mark.parametrize("z_sign", [1, -1])
+def test_relion_ewald_comparison_is_sensitive_to_the_curvature(z_sign):
+    """The other `z_sign` misses by 4e-2 to 6e-2, the projection by 2e-2 to 3e-2."""
+    for index in range(_EWALD["images"].shape[1]):
+        flipped = cxs.EwaldSphereExtraction(z_sign=-z_sign)
+        assert _ewald_miss(z_sign, index, flipped) > 1e-2
+        assert _ewald_miss(z_sign, index, cxs.FourierSliceExtraction()) > 1e-2
