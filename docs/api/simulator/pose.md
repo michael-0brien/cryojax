@@ -7,7 +7,7 @@
 
     $$\vec{x}' = R \vec{x} + \vec{t},$$
 
-    where $\vec{x}'$ and $\vec{x}$ are the 3D coordinate vectors in the rotated and unrotated frames, and $R$ and $\vec{t} = (t_x, t_y, 0)$ are the rotation and in-plane translation vector.
+    where $\vec{x}'$ and $\vec{x}$ are the 3D coordinate vectors in the rotated and unrotated frames, and $R$ and $\vec{t} = (t_x, t_y, t_z)$ are the rotation and translation. The optional $t_z$ (`offset_z_in_angstroms`) shifts the defocus.
 
     Standard softwares such as RELION and cisTEM define the rotation and translation to
     "undo" the observed pose. This can be captured by a translation to the center, followed by a rotation:
@@ -37,51 +37,13 @@
 
 ???+ abstract "`cryojax.simulator.AbstractPose`"
     ::: cryojax.simulator.AbstractPose
-        options:
-            members:
-                - rotation
-                - from_rotation
-                - to_inverse_rotation
 
 ::: cryojax.simulator.EulerAnglePose
-        options:
-            members:
-                - __init__
-                - rotate_coordinates
-                - translate_fft
-                - compute_translation_operator
-                - offset_in_angstroms
-                - rotation
-                - from_rotation
-                - from_rotation_and_translation
-                - to_inverse_rotation
 
 ---
 
 ::: cryojax.simulator.QuaternionPose
-        options:
-            members:
-                - __init__
-                - rotate_coordinates
-                - translate_fft
-                - compute_translation_operator
-                - offset_in_angstroms
-                - rotation
-                - from_rotation
-                - from_rotation_and_translation
-                - to_inverse_rotation
 
 ---
 
 ::: cryojax.simulator.AxisAnglePose
-        options:
-            members:
-                - __init__
-                - rotate_coordinates
-                - translate_fft
-                - compute_translation_operator
-                - offset_in_angstroms
-                - rotation
-                - from_rotation
-                - from_rotation_and_translation
-                - to_inverse_rotation

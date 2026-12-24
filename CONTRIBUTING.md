@@ -4,7 +4,7 @@ Contributions to this repository are welcome. It would be great for cryoJAX to b
 
 ## Making a feature request
 
-To submit a feature request, open an a thread on the [issues](https://github.com/michael-0brien/cryojax/issues) page. There we can discuss if something is appropriate for the cryoJAX core library, or if it belongs in a separate library or workflow.
+To submit a feature request, open a thread on the [issues](https://github.com/michael-0brien/cryojax/issues) page. There we can discuss if something is appropriate for the cryoJAX core library, or if it belongs in a separate library or workflow.
 
 After discussing the contribution and please implement a draft of it in your local fork of cryoJAX. Then, open a [pull request](https://github.com/michael-0brien/cryojax/pulls). If this is too cumbersome, you could provide the code from a script where you've implemented the feature in the [issues](https://github.com/michael-0brien/cryojax/issues) discussion thread. The cryoJAX developers can help figure out how to place it in the package. Please open pull requests to the repository's `dev` branch.
 
@@ -24,7 +24,7 @@ Make bug reports on the [issues](https://github.com/michael-0brien/cryojax/issue
 
 ## How to contribute
 
-Let's say you are submitted a bug fix or a feature request to cryoJAX. To contribute, first fork the library on github. Then clone and install the library with dependencies for development and testing:
+Say you are submitting a bug fix or a feature to cryoJAX. To contribute, first fork the library on github. Then clone and install the library with dependencies for development and testing:
 
 ```
 git clone https://github.com/your-username-here/cryojax.git
@@ -49,29 +49,20 @@ After making changes, make sure that the tests pass. In the `cryojax` base direc
 python -m pytest tests/
 ```
 
-**If you are using a non-linux OS, the [`pycistem`](https://github.com/jojoelfe/pycistem) testing dependency cannot be installed**. In this case, in order to run the tests against [`cisTEM`](https://github.com/timothygrant80/cisTEM), run the testing [workflow](https://github.com/michael-0brien/cryojax/actions/workflows/ci_build.yml). This can be done manually or will happen automatically when a PR is opened.
-
 ### Submitting changes
 
 If the tests look okay, open a [pull request](https://github.com/michael-0brien/cryojax/pulls) from your fork the `dev` branch. The developers can review your PR and request changes / add further tweaks if necessary.
 
 ### Optional: build documentation
 
-For a given PR it may also be necessary to build the cryoJAX documentation or run jupyter notebook examples. The documentation is easily built using [`mkdocs`](https://www.mkdocs.org/getting-started/#getting-started-with-mkdocs). To make sure the docs build, run the following:
+For a given PR it may also be necessary to build the cryoJAX documentation or run jupyter notebook examples. The documentation is built using [Zensical](https://zensical.org/). To make sure the docs build, run the following:
 
 ```
 python -m pip install -e '.[docs]'
-mkdocs build
+zensical build
 ```
 
-You can also run `mkdocs serve` and follow the instructions in your terminal to inpsect the webpage on your local server.
-
-To run the notebooks in the documentation, it may be necessary to pull large-ish files from [git LFS](https://git-lfs.com/).
-
-```
-sudo apt-get install git-lfs  # If using macOS, `brew install git-lfs`
-git lfs install; git lfs pull
-```
+You can also run `zensical serve` and follow the instructions in your terminal to inspect the webpage on your local server.
 
 ## Design principles
 

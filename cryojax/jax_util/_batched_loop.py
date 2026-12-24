@@ -28,12 +28,13 @@ def filter_bmap(
     **Arguments:**
 
     - `f`:
-        As `jax.lax.map` with format `f(x)`, except
-        vmapped over the first axis of the arrays of `x`.
+        As `jax.lax.map` with format `f(x)`, except `f` must handle
+        (e.g. be vmapped over) the first axis of the arrays of `x`.
     - `xs`:
         As `jax.lax.map`.
     - `batch_size`:
-        Compute a loop of vmaps over `xs` in chunks of `batch_size`.
+        Compute a loop over `xs` in chunks of `batch_size` (the last
+        chunk may be smaller).
 
     **Returns:**
 
@@ -70,13 +71,14 @@ def filter_bscan(
     - `init`:
         As `jax.lax.scan`.
     - `xs`:
-        As `jax.lax.scan`.
+        As `jax.lax.scan`, but required.
     - `length`:
-        As `jax.lax.scan`.
+        The number of chunks, as `length` in `jax.lax.scan`.
     - `unroll`:
         As `jax.lax.scan`.
     - `batch_size`:
-        Compute a loop of vmaps over `xs` in chunks of `batch_size`.
+        Compute a loop over `xs` in chunks of `batch_size` (the last
+        chunk may be smaller).
 
     **Returns:**
 

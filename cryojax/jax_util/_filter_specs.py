@@ -41,7 +41,7 @@ def make_filter_spec(
             where, false_pytree, replace_fn=lambda _: True, is_leaf=is_leaf
         )
     else:
-        true_pytree = jtu.tree_map(lambda _: True, pytree)
+        true_pytree = jtu.tree_map(lambda _: True, pytree, is_leaf=is_leaf)
         return eqx.tree_at(
             where, true_pytree, replace_fn=lambda _: False, is_leaf=is_leaf
         )

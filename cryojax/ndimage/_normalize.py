@@ -31,8 +31,7 @@ def rescale_image(
         Rescale to this standard deviation.
     - `where`:
         As `where` in `jax.numpy.std` and
-        `jax.numpy.mean`. This argument is ignored if
-        `input_is_real_space = False`.
+        `jax.numpy.mean`.
 
 
     **Returns:**
@@ -65,8 +64,7 @@ def standardize_image(
         The image in real-space.
     - `where`:
         As `where` in `jax.numpy.std` and
-        `jax.numpy.mean`. This argument is ignored if
-        `input_is_real_space = False`.
+        `jax.numpy.mean`.
 
 
     **Returns:**
@@ -170,7 +168,7 @@ def standardize_fft(
 
 
 def background_subtract_image(image: Float[NDArrayLike, "y_dim x_dim"]):
-    """Ensure an image is on a background with mode equal to zero
+    """Ensure an image is on a background with median equal to zero
     by subtracting the mean value on its outer edge.
 
     Assumes the signal in the image has sufficiently decayed out

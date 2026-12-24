@@ -1,0 +1,7 @@
+{% extends "_base/function.html.jinja" %}
+
+{% block heading scoped %}
+  {{ super() }}
+  {%- set url = function.extra.cryojax_api_docs.url -%}
+  {%- if url %} <a class="cryojax-source" href="{{ url }}">[source]</a>{% endif -%}
+{% endblock heading %}

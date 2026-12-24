@@ -448,9 +448,7 @@ class SO2(AbstractMatrixLieGroup, strict=True):
     @override
     @classmethod
     def from_matrix(cls, matrix: Float[NDArrayLike, "... 2 2"]) -> Self:
-        # `as_matrix` stores `(cos, sin)` in the first *row*, so recover it from
-        # there (consistent with `as_matrix` and `compose`).
-        return cls(unit_complex=jnp.asarray(matrix)[..., 0, :])
+        return cls(unit_complex=jnp.asarray(matrix)[..., :, 0])
 
     @override
     def as_matrix(self) -> Float[Array, "... 2 2"]:
@@ -462,7 +460,7 @@ class SO2(AbstractMatrixLieGroup, strict=True):
                 # [sin, cos],
                 cos_sin[..., ::-1],
             ],
-            axis=-1,
+            axis=-2,
         )
         return out
 

@@ -1,4 +1,4 @@
-# Extra JAX/Equinox
+# JAX and Equinox tools
 
 `cryojax.jax_util` provides a collection of useful functions not found in JAX that tend to be important for using cryoJAX in practice. Depending on developments with core JAX/Equinox and other factors, these functions could be deprecated in future releases of `cryojax`. Use with caution!
 
@@ -16,14 +16,21 @@ To make use of the full power of JAX, it is highly recommended to learn about [e
 
 ::: cryojax.jax_util.filter_bscan
 
+### Pytree transforms
+
+??? abstract "`cryojax.jax_util.AbstractPyTreeTransform`"
+    ::: cryojax.jax_util.AbstractPyTreeTransform
+
+::: cryojax.jax_util.CustomTransform
+
+::: cryojax.jax_util.StopGradientTransform
+
+::: cryojax.jax_util.resolve_transforms
+
 ### Debugging and runtime errors
 
 ::: cryojax.jax_util.maybe_error_if
 
-
-## Interoperability with `lineax`
-
-::: cryojax.jax_util.make_linear_operator
 
 ## Extra type hints using `jaxtyping`
 

@@ -8,11 +8,25 @@ CryoJAX is a cryo-EM image simulation library for building downstream data analy
 | :-------- | :---------- |
 | [`cryojax.simulator`](./api/simulator/entry-point.md) |  Image simulation models and algorithms |
 | [`cryojax.io`](./api/io.md) |  Basic I/O for cryo-EM file formats |
-| [`cryojax.ndimage`](./api/ndimage.md) | Image and volume manipulation |
+| [`cryojax.ndimage`](./api/ndimage/transformations.md) | Image and volume manipulation |
 | [`cryojax.jax_util`](./api/jax_util.md) | Functions improving JAX/Equinox user experience |
 | [`cryojax.atom_util`](./api/atom_util.md)  | Operate on atoms and their coordinates |
 | [`cryojax.rotations`](./api/rotations.md) | Backend for coordinate rotations |
 | [`cryojax.constants`](./api/constants.md) | Handle physical constants |
+
+## Conventions
+
+- Units are in parameter names (e.g. `defocus_in_um`); otherwise lengths are in ångströms and angles in degrees.
+- Array axes run `(y, x)` for images and `(z, y, x)` for volumes, so `image[i]` is a row of constant y. Coordinate vectors run `(x, y, z)`, so `positions[:, 0]` holds x.
+- Fourier-space arrays are in `rfft` layout, with the zero frequency in the corner.
+- Precision follows JAX: float32 unless `jax_enable_x64` is set.
+
+### Comparison with RELION
+
+Like RELION, cryoJAX centres an `N`-pixel axis at index `N // 2`, uses ZYZ Euler angles, and follows CTFFIND4 for defocus and astigmatism. It differs in two ways:
+
+- **Poses** generate the image from the volume, while RELION's undo it: negate RELION's Euler angles and offsets. See [poses](api/simulator/pose.md).
+- **Contrast** is not inverted: particles are dark, as in raw micrographs, and the CTF is minus RELION's.
 
 <!-- ### [`cryojax.simulator`](./api/simulator/entry-point.md)
 
@@ -22,6 +36,6 @@ This contains algorithms and models for cryo-EM image simulation, as well as a f
 
 For example, read/write MRC files and PDB/PDBx files.
 
-### [`cryojax.ndimage`](./api/ndimage.md)
+### [`cryojax.ndimage`](./api/ndimage/transformations.md)
 
 This includes cropping / padding, masks / filters, and downsampling. -->

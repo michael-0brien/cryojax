@@ -85,16 +85,6 @@ class AbstractImageModel(eqx.Module, strict=True):
                 f"supported, but got {self.translate_mode}."
             )
 
-    @abstractmethod
-    def raw_simulate(
-        self,
-        rng_key: PRNGKeyArray | None = None,
-        *,
-        outputs_real_space: bool = True,
-    ) -> Array:
-        """Render an image without postprocessing."""
-        raise NotImplementedError
-
     def simulate(
         self,
         rng_key: PRNGKeyArray | None = None,
@@ -115,7 +105,8 @@ class AbstractImageModel(eqx.Module, strict=True):
         - `mask`:
             Optionally apply a mask to the image.
         - `filter`:
-            Optionally apply a filter to the image.
+            Optionally apply a filter to the image, of shape
+            `image_config.padded_shape` in the layout of `jax.numpy.fft.rfftn`.
         """
         fourier_image = self.raw_simulate(rng_key, outputs_real_space=False)
 
@@ -125,6 +116,16 @@ class AbstractImageModel(eqx.Module, strict=True):
             mask=mask,
             filter=filter,
         )
+
+    @abstractmethod
+    def raw_simulate(
+        self,
+        rng_key: PRNGKeyArray | None = None,
+        *,
+        outputs_real_space: bool = True,
+    ) -> Array:
+        """Render an image without postprocessing."""
+        raise NotImplementedError
 
     def postprocess(
         self,
@@ -257,7 +258,7 @@ class AbstractImageModel(eqx.Module, strict=True):
 
 
 class LinearImageModel(AbstractImageModel, strict=True):
-    """An simple image model in linear image formation theory."""
+    """A simple image model in linear image formation theory."""
 
     volume: AbstractVolumeParametrization
     pose: AbstractPose
@@ -375,7 +376,6 @@ class LinearImageModel(AbstractImageModel, strict=True):
             fourier_image,
             self.image_config,
             is_ewald_sphere=self.volume_integrator.outputs_ewald_sphere,
-            offset_z_in_angstroms=self.pose.offset_z_in_angstroms,
         )
         # Now for the in-plane translation if using phase shifts
         if self.translate_mode == "fft":
@@ -389,7 +389,9 @@ class LinearImageModel(AbstractImageModel, strict=True):
 
 
 class ProjectionImageModel(AbstractImageModel, strict=True):
-    """An simple image model for computing a projection."""
+    """A simple image model for computing a projection. Does not support
+    integrators that output an Ewald sphere.
+    """
 
     volume: AbstractVolumeParametrization
     pose: AbstractPose
@@ -524,9 +526,7 @@ class AbstractPhysicalImageModel(AbstractImageModel, strict=True):
 
 
 class ContrastImageModel(AbstractPhysicalImageModel, strict=True):
-    """An image formation model that returns the image contrast from a linear
-    scattering theory.
-    """
+    """An image formation model that returns the image contrast."""
 
     volume: AbstractVolumeParametrization
     pose: AbstractPose
@@ -552,6 +552,52 @@ class ContrastImageModel(AbstractPhysicalImageModel, strict=True):
         signal_centering: Literal["bg", "mean"] = "mean",
         translate_mode: Literal["fft", "atom", "none"] = "fft",
     ):
+        """**Arguments:**
+
+        - `volume`:
+            The parametrization of the imaging volume.
+        - `pose`:
+            The pose of the volume.
+        - `image_config`:
+            The configuration of the instrument, such as for the pixel size
+            and the wavelength.
+        - `scattering_theory`:
+            The scattering theory.
+        - `image_transform`:
+            A [`cryojax.ndimage.AbstractImageTransform`][] applied to the
+            image after simulation.
+        - `normalizes_signal`:
+            Whether or not to normalize the output of `image_model.simulate()`.
+            If `True`, see `signal_centering` for options.
+        - `signal_region`:
+            A boolean array that is 1 where there is signal,
+            and 0 otherwise used to normalize the image.
+            Must have shape equal to `AbstractImageConfig.shape`.
+        - `signal_centering`:
+            How to calculate the offset for normalization when
+            `normalizes_signal = True`. Options are
+            - 'mean':
+                Normalize the image to be mean 0
+                within `signal_region`.
+            - 'bg':
+                Subtract the median value at the image edges, then scale to
+                unit root-mean-square about that background within `signal_region`.
+                This makes the image fade to a background with values
+                equal to zero. Requires that `image_config.padded_shape`
+                is large enough so that the signal sufficiently decays.
+            Ignored if `normalizes_signal = False`.
+        - `translate_mode`:
+            How to apply in-plane translation to the volume. Options are
+            - 'fft':
+                Apply phase shifts in the Fourier domain.
+            - 'atom':
+                Apply translation to atom positions before
+                projection. For this method, the
+                [`cryojax.simulator.AbstractVolumeParametrization`][]
+                must be or return an [`cryojax.simulator.AbstractAtomVolume`][].
+            - 'none':
+                Do not apply the translation.
+        """
         self.volume = volume
         self.pose = pose
         self.image_config = image_config
@@ -589,7 +635,6 @@ class ContrastImageModel(AbstractPhysicalImageModel, strict=True):
             volume_representation,
             self.image_config,
             rng_key,
-            offset_z_in_angstroms=self.pose.offset_z_in_angstroms,
         )
         # Apply the translation
         if self.translate_mode == "fft":
@@ -631,6 +676,52 @@ class IntensityImageModel(AbstractPhysicalImageModel, strict=True):
         signal_centering: Literal["bg", "mean"] = "mean",
         translate_mode: Literal["fft", "atom", "none"] = "fft",
     ):
+        """**Arguments:**
+
+        - `volume`:
+            The parametrization of the imaging volume.
+        - `pose`:
+            The pose of the volume.
+        - `image_config`:
+            The configuration of the instrument, such as for the pixel size
+            and the wavelength.
+        - `scattering_theory`:
+            The scattering theory.
+        - `image_transform`:
+            A [`cryojax.ndimage.AbstractImageTransform`][] applied to the
+            image after simulation.
+        - `normalizes_signal`:
+            Whether or not to normalize the output of `image_model.simulate()`.
+            If `True`, see `signal_centering` for options.
+        - `signal_region`:
+            A boolean array that is 1 where there is signal,
+            and 0 otherwise used to normalize the image.
+            Must have shape equal to `AbstractImageConfig.shape`.
+        - `signal_centering`:
+            How to calculate the offset for normalization when
+            `normalizes_signal = True`. Options are
+            - 'mean':
+                Normalize the image to be mean 0
+                within `signal_region`.
+            - 'bg':
+                Subtract the median value at the image edges, then scale to
+                unit root-mean-square about that background within `signal_region`.
+                This makes the image fade to a background with values
+                equal to zero. Requires that `image_config.padded_shape`
+                is large enough so that the signal sufficiently decays.
+            Ignored if `normalizes_signal = False`.
+        - `translate_mode`:
+            How to apply in-plane translation to the volume. Options are
+            - 'fft':
+                Apply phase shifts in the Fourier domain.
+            - 'atom':
+                Apply translation to atom positions before
+                projection. For this method, the
+                [`cryojax.simulator.AbstractVolumeParametrization`][]
+                must be or return an [`cryojax.simulator.AbstractAtomVolume`][].
+            - 'none':
+                Do not apply the translation.
+        """
         self.volume = volume
         self.pose = pose
         self.image_config = image_config
@@ -668,7 +759,6 @@ class IntensityImageModel(AbstractPhysicalImageModel, strict=True):
             volume_representation,
             self.image_config,
             rng_key,
-            offset_z_in_angstroms=self.pose.offset_z_in_angstroms,
         )
         if self.translate_mode == "fft":
             intensity_spectrum = self._phase_shift_translate(intensity_spectrum)
@@ -711,6 +801,54 @@ class ElectronCountsImageModel(AbstractPhysicalImageModel, strict=True):
         signal_centering: Literal["bg", "mean"] = "mean",
         translate_mode: Literal["fft", "atom", "none"] = "fft",
     ):
+        """**Arguments:**
+
+        - `volume`:
+            The parametrization of the imaging volume.
+        - `pose`:
+            The pose of the volume.
+        - `image_config`:
+            The configuration of the instrument, such as for the pixel size
+            and the wavelength.
+        - `scattering_theory`:
+            The scattering theory.
+        - `detector`:
+            The detector, which samples electron counts.
+        - `image_transform`:
+            A [`cryojax.ndimage.AbstractImageTransform`][] applied to the
+            image after simulation.
+        - `normalizes_signal`:
+            Whether or not to normalize the output of `image_model.simulate()`.
+            If `True`, see `signal_centering` for options.
+        - `signal_region`:
+            A boolean array that is 1 where there is signal,
+            and 0 otherwise used to normalize the image.
+            Must have shape equal to `AbstractImageConfig.shape`.
+        - `signal_centering`:
+            How to calculate the offset for normalization when
+            `normalizes_signal = True`. Options are
+            - 'mean':
+                Normalize the image to be mean 0
+                within `signal_region`.
+            - 'bg':
+                Subtract the median value at the image edges, then scale to
+                unit root-mean-square about that background within `signal_region`.
+                This makes the image fade to a background with values
+                equal to zero. Requires that `image_config.padded_shape`
+                is large enough so that the signal sufficiently decays.
+            Ignored if `normalizes_signal = False`.
+        - `translate_mode`:
+            How to apply in-plane translation to the volume. Options are
+            - 'fft':
+                Apply phase shifts in the Fourier domain.
+            - 'atom':
+                Apply translation to atom positions before
+                projection. For this method, the
+                [`cryojax.simulator.AbstractVolumeParametrization`][]
+                must be or return an [`cryojax.simulator.AbstractAtomVolume`][].
+            - 'none':
+                Do not apply the translation.
+        """
         self.volume = volume
         self.pose = pose
         self.image_config = image_config
@@ -745,7 +883,6 @@ class ElectronCountsImageModel(AbstractPhysicalImageModel, strict=True):
             fourier_intensity = self.scattering_theory.compute_intensity_spectrum(
                 volume_representation,
                 self.image_config,
-                offset_z_in_angstroms=self.pose.offset_z_in_angstroms,
             )
             if self.translate_mode == "fft":
                 fourier_intensity = self._phase_shift_translate(fourier_intensity)
@@ -770,71 +907,13 @@ class ElectronCountsImageModel(AbstractPhysicalImageModel, strict=True):
                 volume_representation,
                 self.image_config,
                 keys[1],
-                offset_z_in_angstroms=self.pose.offset_z_in_angstroms,
             )
             if self.translate_mode == "fft":
                 fourier_intensity = self._phase_shift_translate(fourier_intensity)
             # ... now measure the detector readout
-            fourier_detector_readout = self.detector.sample_counts(
+            return self.detector.sample_counts(
                 keys[2],
                 fourier_intensity,
                 self.image_config,
+                outputs_real_space=outputs_real_space,
             )
-
-            return (
-                jnp.fft.irfftn(fourier_detector_readout, s=self.image_config.padded_shape)
-                if outputs_real_space
-                else fourier_detector_readout
-            )
-
-
-_init_doc = """**Arguments:**
-
-- `volume`:
-    The parametrization of the imaging volume.
-- `pose`:
-    The pose of the volume.
-- `image_config`:
-    The configuration of the instrument, such as for the pixel size
-    and the wavelength.
-- `scattering_theory`:
-    The scattering theory.
-- `image_transform`:
-    A [`cryojax.ndimage.AbstractImageTransform`][] applied to the
-    image after simulation.
-- `normalizes_signal`:
-    Whether or not to normalize the output of `image_model.simulate()`.
-    If `True`, see `signal_centering` for options.
-- `signal_region`:
-    A boolean array that is 1 where there is signal,
-    and 0 otherwise used to normalize the image.
-    Must have shape equal to `AbstractImageConfig.shape`.
-- `signal_centering`:
-    How to calculate the offset for normalization when
-    `normalizes_signal = True`. Options are
-    - 'mean':
-        Normalize the image to be mean 0
-        within `signal_region`.
-    - 'bg':
-        Subtract the median value at the image edges, then scale to
-        unit root-mean-square about that background within `signal_region`.
-        This makes the image fade to a background with values
-        equal to zero. Requires that `image_config.padded_shape`
-        is large enough so that the signal sufficiently decays.
-    Ignored if `normalizes_signal = False`.
-- `translate_mode`:
-    How to apply in-plane translation to the volume. Options are
-    - 'fft':
-        Apply phase shifts in the Fourier domain.
-    - 'atom':
-        Apply translation to atom positions before
-        projection. For this method, the
-        [`cryojax.simulator.AbstractVolumeParametrization`][]
-        must be or return an [`cryojax.simulator.AbstractAtomVolume`][].
-    - 'none':
-        Do not apply the translation.
-"""
-
-ContrastImageModel.__init__.__doc__ = _init_doc
-IntensityImageModel.__init__.__doc__ = _init_doc
-ElectronCountsImageModel.__init__.__doc__ = _init_doc

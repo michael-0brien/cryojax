@@ -215,7 +215,7 @@ class EulerAnglePose(AbstractPose, strict=True):
     r"""An `AbstractPose` represented by Euler angles.
     Angles are given in degrees, and the sequence of rotations is a
     zyz *extrinsic* rotation, with `phi_angle` as the first euler angle,
-    `theta_angle` as the second, and `psi_angle` is the third.
+    `theta_angle` as the second, and `psi_angle` as the third.
 
     !!! info "Converting to RELION and FREALIGN convention"
 
@@ -241,6 +241,9 @@ class EulerAnglePose(AbstractPose, strict=True):
         theta_angle: FloatLike = 0.0,
         psi_angle: FloatLike = 0.0,
         *,
+        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"]
+        | Sequence[float]
+        | None = None,
         offset_z_in_angstroms: FloatLike | None = None,
     ):
         """**Arguments:**
@@ -250,15 +253,17 @@ class EulerAnglePose(AbstractPose, strict=True):
         - `phi_angle`: Angle to rotate about first rotation axis, which is the z axis.
         - `theta_angle`: Angle to rotate about second rotation axis, which is the y axis.
         - `psi_angle`: Angle to rotate about third rotation axis, which is the z axis.
+        - `offset_xy_in_angstroms`:
+            In-plane translation $(t_x, t_y)$, in place of `offset_x_in_angstroms`
+            and `offset_y_in_angstroms`; passing both is an error.
         - `offset_z_in_angstroms`: Out-of-plane translation in z direction.
         """
-        self.offset_xy_in_angstroms = leaf_stack(
-            (offset_x_in_angstroms, offset_y_in_angstroms), dtype=float
-        )
-        self.offset_z_in_angstroms = (
-            None
-            if offset_z_in_angstroms is None
-            else leaf_asarray(offset_z_in_angstroms, dtype=float)
+        self.offset_xy_in_angstroms, self.offset_z_in_angstroms = _make_offsets(
+            type(self).__name__,
+            offset_x_in_angstroms,
+            offset_y_in_angstroms,
+            offset_xy_in_angstroms,
+            offset_z_in_angstroms,
         )
         self.phi_angle = leaf_asarray(phi_angle, dtype=float)
         self.theta_angle = leaf_asarray(theta_angle, dtype=float)
@@ -320,6 +325,9 @@ class QuaternionPose(AbstractPose, strict=True):
         offset_y_in_angstroms: FloatLike = 0.0,
         wxyz: Sequence[float] | Float[NDArrayLike, "... 4"] = (1.0, 0.0, 0.0, 0.0),
         *,
+        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"]
+        | Sequence[float]
+        | None = None,
         offset_z_in_angstroms: FloatLike | None = None,
     ):
         """**Arguments:**
@@ -328,15 +336,17 @@ class QuaternionPose(AbstractPose, strict=True):
         - `offset_y_in_angstroms`: In-plane translation in y direction.
         - `wxyz`:
             The quaternion, represented as a vector $\\mathbf{q} = (q_w, q_x, q_y, q_z)$.
+        - `offset_xy_in_angstroms`:
+            In-plane translation $(t_x, t_y)$, in place of `offset_x_in_angstroms`
+            and `offset_y_in_angstroms`; passing both is an error.
         - `offset_z_in_angstroms`: Out-of-plane translation in z direction.
         """
-        self.offset_xy_in_angstroms = leaf_stack(
-            (offset_x_in_angstroms, offset_y_in_angstroms), dtype=float
-        )
-        self.offset_z_in_angstroms = (
-            None
-            if offset_z_in_angstroms is None
-            else leaf_asarray(offset_z_in_angstroms, dtype=float)
+        self.offset_xy_in_angstroms, self.offset_z_in_angstroms = _make_offsets(
+            type(self).__name__,
+            offset_x_in_angstroms,
+            offset_y_in_angstroms,
+            offset_xy_in_angstroms,
+            offset_z_in_angstroms,
         )
         wxyz = leaf_asarray(wxyz, dtype=float)
         if wxyz.shape[-1] != 4:
@@ -390,6 +400,9 @@ class AxisAnglePose(AbstractPose, strict=True):
         offset_y_in_angstroms: FloatLike = 0.0,
         euler_vector: Sequence[float] | Float[NDArrayLike, "... 3"] = (0.0, 0.0, 0.0),
         *,
+        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"]
+        | Sequence[float]
+        | None = None,
         offset_z_in_angstroms: FloatLike | None = None,
     ):
         """**Arguments:**
@@ -398,16 +411,18 @@ class AxisAnglePose(AbstractPose, strict=True):
         - `offset_y_in_angstroms`: In-plane translation in y direction.
         - `euler_vector`:
             The axis-angle parameterization, represented with the euler
-            vector $\\boldsymbol{\\omega}$.
+            vector $\\boldsymbol{\\omega}$, whose magnitude is the angle in degrees.
+        - `offset_xy_in_angstroms`:
+            In-plane translation $(t_x, t_y)$, in place of `offset_x_in_angstroms`
+            and `offset_y_in_angstroms`; passing both is an error.
         - `offset_z_in_angstroms`: Out-of-plane translation in z direction.
         """
-        self.offset_xy_in_angstroms = leaf_stack(
-            (offset_x_in_angstroms, offset_y_in_angstroms), dtype=float
-        )
-        self.offset_z_in_angstroms = (
-            None
-            if offset_z_in_angstroms is None
-            else leaf_asarray(offset_z_in_angstroms, dtype=float)
+        self.offset_xy_in_angstroms, self.offset_z_in_angstroms = _make_offsets(
+            type(self).__name__,
+            offset_x_in_angstroms,
+            offset_y_in_angstroms,
+            offset_xy_in_angstroms,
+            offset_z_in_angstroms,
         )
         euler_vector = leaf_asarray(euler_vector, dtype=float)
         if euler_vector.shape[-1] != 3:
@@ -443,3 +458,26 @@ class AxisAnglePose(AbstractPose, strict=True):
 
 def _negate_angle(angle):
     return ((-angle + 180) % 360) - 180
+
+
+def _make_offsets(name, offset_x, offset_y, offset_xy, offset_z):
+    if offset_xy is None:
+        offset_xy = leaf_stack((offset_x, offset_y), dtype=float)
+    else:
+        # Checked without reading array values, so it also fails under `jax.jit`.
+        if not all(isinstance(v, (int, float)) and v == 0 for v in (offset_x, offset_y)):
+            raise ValueError(
+                f"Found invalid value for `{name}(..., offset_xy_in_angstroms=...)`. "
+                "`offset_x_in_angstroms` and `offset_y_in_angstroms` must be left at "
+                "their default `0.0` when it is passed."
+            )
+        offset_xy = leaf_asarray(offset_xy, dtype=float)
+        if offset_xy.shape[-1] != 2:
+            raise ValueError(
+                f"Found invalid value for `{name}(..., offset_xy_in_angstroms=...)`. "
+                "Expected a trailing dimension of length 2, but got shape "
+                f"`{offset_xy.shape}`."
+            )
+    if offset_z is not None:
+        offset_z = leaf_asarray(offset_z, dtype=float)
+    return offset_xy, offset_z

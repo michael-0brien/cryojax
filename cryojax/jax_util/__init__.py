@@ -6,7 +6,6 @@ per-leaf behavior for pytrees.
 from ._batched_loop import filter_bmap as filter_bmap, filter_bscan as filter_bscan
 from ._errors import maybe_error_if as maybe_error_if
 from ._filter_specs import make_filter_spec as make_filter_spec
-from ._linear_operator import make_linear_operator as make_linear_operator
 from ._pytree_transforms import (
     AbstractPyTreeTransform as AbstractPyTreeTransform,
     CustomTransform as CustomTransform,

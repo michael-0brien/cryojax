@@ -238,3 +238,10 @@ def test_batched_so3_apply_under_vmap_matches_loop():
     batched = eqx.filter_vmap(lambda q: SO3(q).apply(grid))(wxyz)
     expected = jnp.stack([SO3(wxyz[i]).apply(grid) for i in range(BATCH)], axis=0)
     np.testing.assert_allclose(batched, expected, atol=1e-5)
+
+
+def test_so2_rotates_like_so3_about_z():
+    theta = 0.7
+    v = jnp.asarray([1.0, 2.0])
+    expected = SO3.from_z_radians(theta).apply(jnp.asarray([1.0, 2.0, 0.0]))[:2]
+    np.testing.assert_allclose(SO2.from_radians(theta).apply(v), expected, atol=1e-6)

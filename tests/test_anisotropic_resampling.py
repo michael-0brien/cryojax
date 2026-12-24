@@ -10,10 +10,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from cryojax.ndimage._nufft import api as _nufft
-from cryojax.simulator._multislice import (
-    FFTMultisliceIntegrator,
-    MultisliceScatteringTheory,
-)
 from cryojax.simulator._volume.gaussian_mixture import _resample_with_anisotropy_matrix
 from jax.scipy.special import erf
 
@@ -225,9 +221,9 @@ def test_integrators_apply_the_anisotropic_magnification(
 ):
     """Each integrator matches the analytic `p(D⁻¹x)` (Ewald by the real part of its
     field; point-sampled for the band-limited fourier gaussians) to `outcome` of its
-    peak, through an image model or when `integrate`, which does not translate, is
-    called directly, with its real-space output the `irfftn` of its fourier-space
-    output."""
+    peak, with its real-space output the `irfftn` of its fourier-space output, or
+    raises for the integrator named by `outcome`, through an image model or when
+    `integrate`, which does not translate, is called directly."""
     config = cxs.BasicImageConfig((64, 64), 1.0, anisotropy_xy=anisotropy_xy)
     volume_representation = volumes[volume].rotate_to_pose(_POSE)
     if is_direct:
@@ -587,22 +583,6 @@ def test_an_integrator_must_declare_whether_it_supports_anisotropy():
 
     with pytest.raises(TypeError, match="supports_anisotropy"):
         Undeclared()
-
-
-def test_multislice_raises():
-    config = cxs.BasicImageConfig((8, 8), 1.0, anisotropy_xy=_ANISOTROPY_XY)
-    model = cxs.IntensityImageModel(
-        cxs.RealVoxelGridVolume.from_real_voxel_grid(np.zeros((8, 8, 8))),
-        cxs.EulerAnglePose(),
-        config,
-        MultisliceScatteringTheory(
-            FFTMultisliceIntegrator(), cxs.WaveTransferTheory(cxs.AstigmaticCTF())
-        ),
-    )
-    with pytest.raises(
-        NotImplementedError, match="`MultisliceScatteringTheory` does not support"
-    ):
-        model.simulate()
 
 
 def test_rytov_in_vacuum_is_the_plane_wave():

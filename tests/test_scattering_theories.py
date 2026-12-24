@@ -260,18 +260,15 @@ def test_rytov_scattering_theory_with_ewald_sphere_extraction():
 # ── EwaldSphereExtraction: weak phase and Rytov ──────────────────────────────
 
 
+@pytest.mark.parametrize("z_sign", [1, -1])
 @pytest.mark.parametrize("coma_xy_in_um", [None, (3.0, 1.0)], ids=["no-coma", "coma"])
-def test_ewald_height_equals_defocus(coma_xy_in_um):
-    """An atom at height `d` images as the same atom at 0 with
-    `offset_z_in_angstroms = d`, up to interpolation error."""
-    d, dim = 6.0, 64
+def test_ewald_height_equals_defocus(coma_xy_in_um, z_sign):
+    """An atom at height `d` images as the same atom at 0 at a defocus `z_sign d`
+    higher, up to interpolation error."""
+    d, dim, defocus = 6.0, 64, 3000.0
     config = cxs.BasicImageConfig((dim, dim), pixel_size=1.0, voltage_in_kilovolts=20.0)
-    transfer_theory = cxs.ContrastTransferTheory(
-        cxs.AberratedCTF(defocus_in_um=0.3, coma_xy_in_um=coma_xy_in_um),
-        amplitude_contrast_ratio=0.1,
-    )
 
-    def image(integrator, z, offset_z_in_angstroms=None):
+    def image(integrator, z, defocus_in_angstroms=defocus):
         volume = cxs.FourierVoxelGridVolume.from_real_voxel_grid(
             cxs.GaussianMixtureRenderFn((dim, dim, dim), voxel_size=1.0)(
                 cxs.GaussianMixtureVolume(
@@ -280,26 +277,32 @@ def test_ewald_height_equals_defocus(coma_xy_in_um):
             ),
             interp="cubic",
         )
+        transfer_theory = cxs.ContrastTransferTheory(
+            cxs.AberratedCTF(
+                defocus_in_um=defocus_in_angstroms / 1e4, coma_xy_in_um=coma_xy_in_um
+            ),
+            amplitude_contrast_ratio=0.1,
+        )
         return simulate_fn(
             cxs.IntensityImageModel(
                 volume,
-                cxs.EulerAnglePose(offset_z_in_angstroms=offset_z_in_angstroms),
+                cxs.EulerAnglePose(),
                 config,
                 cxs.WeakPhaseScatteringTheory(integrator, transfer_theory),
             )
         )
 
-    ewald = cxs.EwaldSphereExtraction()
+    ewald = cxs.EwaldSphereExtraction(z_sign=z_sign)
     ewald_change = image(ewald, d) - image(ewald, 0.0)
     projection = cxs.FourierSliceExtraction()
     projection_at_0 = image(projection, 0.0)
 
-    def relative_l2(offset):
-        expected = image(projection, 0.0, offset) - projection_at_0
+    def relative_l2(shift):
+        expected = image(projection, 0.0, defocus + shift) - projection_at_0
         return np.linalg.norm(ewald_change - expected) / np.linalg.norm(expected)
 
-    assert relative_l2(+d) < 0.01
-    assert relative_l2(-d) > 1.9
+    assert relative_l2(z_sign * d) < 0.01
+    assert relative_l2(-z_sign * d) > 1.9
 
 
 def test_ewald_rytov_agree_on_extraction():

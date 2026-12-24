@@ -106,14 +106,6 @@ class AutoVolumeProjection(
         )
 
 
-AutoVolumeProjection.__init__.__doc__ = """**Arguments:**
-
-- `options`:
-    Keyword arguments passed to the resolved projection method`,
-    e.g. `GaussianMixtureProjection(**options)`.
-"""
-
-
 class AutoVolumeRenderFn(
     AbstractVolumeRenderFn[AbstractVolumeRepresentation], strict=True
 ):

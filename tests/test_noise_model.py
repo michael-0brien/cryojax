@@ -126,3 +126,9 @@ def test_noise_not_point_symmetric(cls):
     mirrored = np.roll(np.flip(noise), 1, axis=(0, 1))
     np.testing.assert_allclose(noise.std(), 1.0, rtol=1e-2)
     assert abs(np.corrcoef(noise.ravel(), mirrored.ravel())[0, 1]) < 0.05
+
+
+def test_sampled_counts_are_counts(detector_image_model):
+    counts = detector_image_model.raw_simulate(jr.key(0))
+    assert np.all(counts >= 0)
+    np.testing.assert_allclose(counts, np.round(counts))

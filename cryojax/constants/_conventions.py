@@ -37,7 +37,7 @@ def variance_to_b_factor(
     value of the B-factor of the gaussian. This simply does the
     conversion
 
-    $$B = 8 \\pi^2 * \\sigma^2$$
+    $$B = 8 \\pi^2 \\sigma^2$$
 
     The purpose of this function is to make it easy to convert
     between conventions when defining gaussians.

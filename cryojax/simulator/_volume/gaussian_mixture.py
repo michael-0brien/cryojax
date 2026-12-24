@@ -27,6 +27,7 @@ from ...ndimage import (
     resize_with_crop_or_pad,
     spread_gaussians_2d,
     spread_gaussians_3d,
+    variance_to_nspread,
 )
 from .._image_config import AbstractImageConfig
 from .._internal import inverse_2x2
@@ -71,9 +72,9 @@ class GaussianMixtureVolume(AbstractAtomVolume, strict=True):
         from cryojax.io import read_atoms_from_pdb
         from cryojax.simulator import GaussianMixtureVolume
 
-        # Load positions of atoms and one-hot encoded atom names
-        atom_positions, atom_types = read_atoms_from_pdb(...)
-        parameters = PengScatteringFactorParameters(atom_types)
+        # Load positions of atoms and atomic numbers
+        atom_positions, atomic_numbers = read_atoms_from_pdb(...)
+        parameters = PengScatteringFactorParameters(atomic_numbers)
         potential = GaussianMixtureVolume.from_tabulated_parameters(
             atom_positions, parameters
         )
@@ -206,7 +207,8 @@ class GaussianMixtureVolume(AbstractAtomVolume, strict=True):
         - `occupancies`:
             Per-atom occupancies multiplying `parameters.a`.
         - `extra_b_factors`:
-            Deprecated; use `b_factors`.
+            Additional per-atom B-factors that are added to the values in
+            `parameters.b`. Deprecated; use `b_factors`.
         """  # noqa: E501
         if extra_b_factors is not _MISSING:
             if b_factors is not None:
@@ -246,7 +248,7 @@ class GaussianMixtureVolume(AbstractAtomVolume, strict=True):
 
     @override
     def translate_to_pose(self, pose: AbstractPose) -> Self:
-        """Return a new potential with rotated `positions`."""
+        """Return a new potential with translated `positions`."""
         offset_in_angstroms = jnp.asarray(pose.offset_in_angstroms)
         if pose.offset_z_in_angstroms is None:
             offset_in_angstroms = jnp.concatenate(
@@ -261,7 +263,13 @@ class GaussianMixtureProjection(
     AbstractVolumeIntegrator[GaussianMixtureVolume],
     strict=True,
 ):
-    """
+    """Integrate a `GaussianMixtureVolume` onto the exit plane by spreading its
+    gaussians onto the pixel grid, as pixel averages or band-limited.
+
+    With an anisotropic magnification, the projection is resampled at `D⁻¹x` by cubic
+    interpolation, whose error grows towards Nyquist; `GaussianFourierProjection`
+    samples the spectrum at `Dᵀk` directly.
+
     !!! example "Speed up gradients with GPU kernels"
         ```python
         volume_integrator = cxs.GaussianMixtureProjection(
@@ -309,11 +317,8 @@ class GaussianMixtureProjection(
         - `sampling_mode`:
             If `'average'`, the average of the projected volume over each pixel,
             computed exactly with error functions. If `'point'`, the band-limited
-            image, whose spectrum is the projected volume's at every frequency of
-            the grid, up to content past the Nyquist of the grid gaussians are
-            spread on, which folds in unless `upsample_factor` is at least 2 and
-            the narrowest gaussian plus `blur_variance` is wide enough (see
-            `with_calibration`).
+            image; aliasing is controlled by `upsample_factor` and `blur_variance`
+            (see `with_calibration`).
         - `n_batches`:
             The number of batches over groups of positions
             used to evaluate the projection. By default, `n_batches = 1`,
@@ -348,8 +353,7 @@ class GaussianMixtureProjection(
             Gaussians are spread on a grid this many times finer, then Fourier
             cropped to the image grid. Under an anisotropic magnification, the
             projection is resampled on the finer grid, before the crop, where cubic
-            interpolation is more accurate. Ignored if
-            `sampling_mode = 'average'`.
+            interpolation is more accurate. Ignored if `sampling_mode = 'average'`.
         - `blur_variance`:
             The variance, in angstroms squared, of a gaussian blur added to every
             gaussian before spreading and divided out after the crop. Ignored if
@@ -402,11 +406,15 @@ class GaussianMixtureProjection(
 
         - `volume`: Its variances, B-factor included, set `n_spread` and the blur.
         - `image_config`: For its pixel size.
-        - `aliasing_tolerance`: For `'point'`, the largest error the finer grid's
-            folded content may add in the image's band, relative to the signal.
-            Two folds meet at the band's corners, so it is below 2.
         - `cutoff_sigma`: `n_spread` covers each gaussian, blur included, to this
-            many standard deviations (as in [`cryojax.simulator.suggest_n_spread`][]).
+            many standard deviations (`n_sigma` of
+            [`cryojax.ndimage.variance_to_nspread`][]).
+
+        For `sampling_mode = 'point'` only, ignored for `'average'`:
+
+        - `aliasing_tolerance`: The largest error the finer grid's folded content
+            may add in the image's band, relative to the signal. Two folds meet at
+            the band's corners, so it is below 2.
         - `upsample_factor`: Defaults to 2, the least `'point'` allows here.
 
         The other arguments are those of `GaussianMixtureProjection`.
@@ -430,9 +438,6 @@ class GaussianMixtureProjection(
                 "`sampling_mode = 'point'` requires `upsample_factor` of at least 2. "
                 f"Got `upsample_factor = {upsample_factor}`."
             )
-        # Function-local, since `_api_utils` imports this module
-        from .._api_utils import suggest_n_spread
-
         pixel_size = float(image_config.pixel_size)
         blur_variance = 0.0
         spread_pixel_size = pixel_size
@@ -446,11 +451,10 @@ class GaussianMixtureProjection(
                 / (2 * np.pi**2 * r * (r - 1))
             )
             blur_variance = max(0.0, required - float(np.min(volume.variances)))
-        blurred_volume = eqx.tree_at(
-            lambda v: v.variances, volume, volume.variances + blur_variance
-        )
-        n_spread = suggest_n_spread(
-            blurred_volume, spread_pixel_size, cutoff_sigma=cutoff_sigma
+        # One per gaussian component
+        n_spread = tuple(
+            variance_to_nspread(v, spread_pixel_size, n_sigma=cutoff_sigma)
+            for v in (np.asarray(volume.variances) + blur_variance).T
         )
         return cls(
             shape=shape,
@@ -584,68 +588,62 @@ class GaussianMixtureProjection(
 
 
 class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], strict=True):
-    """Render a voxel grid from the `GaussianMixtureVolume`.
+    r"""Render a voxel grid from the `GaussianMixtureVolume`.
 
-    If `GaussianMixtureVolume` is instantiated from electron scattering
-    factors via `from_tabulated_parameters`, this renders an electrostatic
-    potential as tabulated in Peng et al. 1996. The elastic electron
-    scattering factors defined in this work are
+    Each voxel holds the average of the gaussians over its volume: for the voxel at
+    $\mathbf{r}_\ell$, with size $\Delta r$,
 
-    $$f^{(e)}(\\mathbf{q}) = \\sum\\limits_{i = 1}^5 a_i \\exp(- b_i |\\mathbf{q}|^2),$$
+    $$U_\ell = \frac{1}{(2 \Delta r)^3} \sum_{m, k} a_{mk} \prod_{j = 1}^3
+    \left[\textrm{erf}\left(\frac{r^\ell_j - r^m_j + \Delta r / 2}{\sqrt{2 \sigma^2_{mk}}}\right)
+    - \textrm{erf}\left(\frac{r^\ell_j - r^m_j - \Delta r / 2}{\sqrt{2 \sigma^2_{mk}}}\right)\right],$$
 
-    where $a_i$ is stored as `GaussianMixtureVolume.amplitudes`,
-    $b_i / 8 \\pi^2$ are the `GaussianMixtureVolume.variances`, and
-    $\\mathbf{q}$ is the scattering vector.
+    where $\mathbf{r}^m$ are the `positions`, and $a_{mk}$ and $\sigma^2_{mk}$ the
+    `amplitudes` and `variances` (B-factors included), of the `GaussianMixtureVolume`.
 
-    Under usual scattering approximations (i.e. the first-born approximation),
-    the rescaled electrostatic potential energy $U(\\mathbf{r})$ for a given atom type is
-    $\\mathcal{F}^{-1}[f^{(e)}(\\boldsymbol{\\xi} / 2)](\\mathbf{r})$, which is computed
-    analytically as
-
-    $$U(\\mathbf{r}) = \\sum\\limits_{i = 1}^5 \\frac{a_i}{(2\\pi (b_i / 8 \\pi^2))^{3/2}} \\exp(- \\frac{|\\mathbf{r} - \\mathbf{r}'|^2}{2 (b_i / 8 \\pi^2)}),$$
-
-    where $\\mathbf{r}'$ is the position of the atom. Including an additional B-factor (denoted by
-    $B$) gives the expression for the potential
-    $U(\\mathbf{r})$ of a single atom type and its fourier transform pair $\\tilde{U}(\\boldsymbol{\\xi}) \\equiv \\mathcal{F}[U](\\boldsymbol{\\xi})$,
-
-    $$U(\\mathbf{r}) = \\sum\\limits_{i = 1}^5 \\frac{a_i}{(2\\pi ((b_i + B) / 8 \\pi^2))^{3/2}} \\exp(- \\frac{|\\mathbf{r} - \\mathbf{r}'|^2}{2 ((b_i + B) / 8 \\pi^2)}),$$
-
-    $$\\tilde{U}(\\boldsymbol{\\xi}) = \\sum\\limits_{i = 1}^5 a_i \\exp(- (b_i + B) |\\boldsymbol{\\xi}|^2 / 4) \\exp(2 \\pi i \\boldsymbol{\\xi}\\cdot\\mathbf{r}'),$$
-
-    where $\\mathbf{q} = \\boldsymbol{\\xi} / 2$ gives the relationship between the wave vector and the
-    scattering vector.
-
-    In practice, for a discretization on a grid with voxel size $\\Delta r$ and grid point $\\mathbf{r}_{\\ell}$,
-    the potential is evaluated as the average value inside the voxel
-
-    $$U_{\\ell} = \\frac{1}{\\Delta r^3} \\sum\\limits_{i = 1}^5 a_i \\prod\\limits_{j = 1}^3 \\int_{r^{\\ell}_j-\\Delta r/2}^{r^{\\ell}_j+\\Delta r/2} dr_j \\ \\frac{1}{{\\sqrt{2\\pi ((b_i + B) / 8 \\pi^2)}}} \\exp(- \\frac{(r_j - r'_j)^2}{2 ((b_i + B) / 8 \\pi^2)}),$$
-
-    where $j$ indexes the components of the spatial coordinate vector $\\mathbf{r}$. The above expression is evaluated using the error function as
-
-    $$U_{\\ell} = \\frac{1}{(2 \\Delta r)^3} \\sum\\limits_{i = 1}^5 a_i \\prod\\limits_{j = 1}^3 \\textrm{erf}(\\frac{r_j^{\\ell} - r'_j + \\Delta r / 2}{\\sqrt{2 ((b_i + B) / 8\\pi^2)}}) - \\textrm{erf}(\\frac{r_j^{\\ell} - r'_j - \\Delta r / 2}{\\sqrt{2 ((b_i + B) / 8\\pi^2)}}).$$
-
-    !!! example "Speed up gradients with GPU kernels"
+    !!! example
         ```python
-        render_fn = cxs.GaussianMixtureRenderFn(
-            shape, voxel_size, n_spread=7, enable_gpu_kernels={"bwd": True}
-        )
+        n_spread = cxs.suggest_n_spread(volume, voxel_size)
+        render_fn = cxs.GaussianMixtureRenderFn(shape, voxel_size, n_spread=n_spread)
         ```
+
+    !!! info "Rendering with `GaussianFourierVolume`"
+        [`GaussianFourierRenderFn`][cryojax.simulator.GaussianFourierRenderFn] renders
+        the gaussians with a non-uniform FFT (FINUFFT), band-limited rather than
+        voxel-averaged: its spectrum is the gaussians' own up to Nyquist, as with
+        `sampling_mode = 'point'`.
+        It is generally faster for fine voxels, but takes B-factors per atom type,
+        not per atom.
+
+    **References:**
+
+    - Section 3.1 of *Himes, Benjamin, and Nikolaus Grigorieff. "Cryo-TEM simulations
+      of amorphous radiation-sensitive samples using multislice wave propagation."
+      IUCrJ 8.6 (2021): 943-953.*
+    - FINUFFT: *Barnett, Alexander H., Jeremy Magland, and Ludvig af Klinteberg.
+      "A parallel nonuniform fast Fourier transform library based on an 'exponential
+      of semicircle' kernel." SIAM Journal on Scientific Computing 41.5 (2019): C479-C504.*
     """  # noqa: E501
 
     shape: tuple[int, int, int]
     voxel_size: Float[NDArrayLike, "..."]
+    sampling_mode: Literal["average", "point"]
     n_batches: int
     n_spread: int | tuple[int, ...] | None
     enable_gpu_kernels: bool | Mapping[str, bool] | None
+    upsample_factor: int
+    blur_variance: float
 
     def __init__(
         self,
         shape: tuple[int, int, int],
         voxel_size: FloatLike,
         *,
+        sampling_mode: Literal["average", "point"] = "average",
         n_batches: int = 1,
         n_spread: int | tuple[int, ...] | None = None,
         enable_gpu_kernels: bool | Mapping[str, bool] | None = None,
+        upsample_factor: int = 1,
+        blur_variance: float = 0.0,
     ):
         """**Arguments:**
 
@@ -653,6 +651,13 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             The shape of the resulting voxel grid.
         - `voxel_size`:
             The voxel size of the resulting voxel grid.
+        - `sampling_mode`:
+            If `'average'`, the average of the volume over each voxel, computed
+            exactly with error functions. If `'point'`, the band-limited voxel
+            grid, whose spectrum is the volume's at every frequency of the grid,
+            up to content past the Nyquist of the grid gaussians are spread on,
+            which folds in unless `upsample_factor` is at least 2 and the
+            narrowest gaussian plus `blur_variance` is wide enough.
         - `n_batches`:
             The number of batches over groups of positions used to render
             the voxel grid. By default, `n_batches = 1`, which renders the
@@ -673,7 +678,8 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             single `n_spread` would either truncate the widest components or
             waste computation spreading the narrowest ones too widely. See
             [`cryojax.simulator.suggest_n_spread`][] to choose these values
-            from `volume_representation.variances`.
+            from `volume_representation.variances`. With `sampling_mode = 'point'`,
+            these are points of the grid `upsample_factor` times finer.
         - `enable_gpu_kernels`:
             Use GPU kernels (written in
             [Triton](https://triton-lang.org)) instead of pure-JAX for the
@@ -681,12 +687,121 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             most advantageous for the *backward* pass -- `{"bwd": True}`. See
             [`cryojax.ndimage.spread_gaussians_3d`][]'s `enable_gpu_kernels` for
             the full picture. `None` (default) defers to `CRYOJAX_ENABLE_GPU_KERNELS`.
+        - `upsample_factor`:
+            Gaussians are spread on a grid this many times finer, then Fourier
+            cropped to `shape`. Ignored if `sampling_mode = 'average'`.
+        - `blur_variance`:
+            The variance, in angstroms squared, of a gaussian blur added to every
+            gaussian before spreading and divided out after the crop. Ignored if
+            `sampling_mode = 'average'`.
         """  # noqa: E501
+        if sampling_mode not in ["average", "point"]:
+            raise ValueError(
+                "`sampling_mode` in `GaussianMixtureRenderFn` must be either "
+                "'average' for the voxel average or 'point' for the band-limited "
+                f"voxel grid. Got `sampling_mode = {sampling_mode}`."
+            )
+        if not (isinstance(upsample_factor, int) and upsample_factor >= 1):
+            raise ValueError(
+                "`upsample_factor` in `GaussianMixtureRenderFn` must be an "
+                f"integer of at least 1. Got `upsample_factor = {upsample_factor}`."
+            )
+        if blur_variance < 0:
+            raise ValueError(
+                "`blur_variance` in `GaussianMixtureRenderFn` must be "
+                f"non-negative. Got `blur_variance = {blur_variance}`."
+            )
         self.shape = shape
         self.voxel_size = leaf_asarray(voxel_size, dtype=float)
+        self.sampling_mode = sampling_mode
         self.n_batches = n_batches
         self.n_spread = n_spread
         self.enable_gpu_kernels = enable_gpu_kernels
+        self.upsample_factor = upsample_factor
+        self.blur_variance = float(blur_variance)
+
+    @classmethod
+    def with_calibration(
+        cls,
+        volume: GaussianMixtureVolume,
+        shape: tuple[int, int, int],
+        voxel_size: FloatLike,
+        *,
+        aliasing_tolerance: float = 1e-2,
+        cutoff_sigma: float = 4.0,
+        sampling_mode: Literal["average", "point"] = "average",
+        upsample_factor: int = 2,
+        n_batches: int = 1,
+        enable_gpu_kernels: bool | Mapping[str, bool] | None = None,
+    ) -> Self:
+        """A `GaussianMixtureRenderFn` with `n_spread` and, for
+        `sampling_mode = 'point'`, `blur_variance` chosen for `volume` at
+        `voxel_size`. Call outside JIT.
+
+        **Arguments:**
+
+        - `volume`: Its variances, B-factor included, set `n_spread` and the blur.
+        - `cutoff_sigma`: `n_spread` covers each gaussian, blur included, to this
+            many standard deviations (`n_sigma` of
+            [`cryojax.ndimage.variance_to_nspread`][]).
+
+        For `sampling_mode = 'point'` only, ignored for `'average'`:
+
+        - `aliasing_tolerance`: The largest error the finer grid's folded content
+            may add in the grid's band, relative to the signal. Three folds meet at
+            the band's corners, so it is below 3.
+        - `upsample_factor`: Defaults to 2, the least `'point'` allows here.
+
+        The other arguments are those of `GaussianMixtureRenderFn`.
+        """
+        if not 0 < aliasing_tolerance < 3:
+            raise ValueError(
+                "`aliasing_tolerance` in `GaussianMixtureRenderFn.with_calibration` "
+                "must be between 0 and 3. Got `aliasing_tolerance = "
+                f"{aliasing_tolerance}`."
+            )
+        # Raises the constructor's errors before any arithmetic on the factor
+        cls(
+            shape,
+            voxel_size,
+            sampling_mode=sampling_mode,
+            n_batches=n_batches,
+            upsample_factor=upsample_factor,
+        )
+        if sampling_mode == "point" and upsample_factor < 2:
+            raise ValueError(
+                "`GaussianMixtureRenderFn.with_calibration` with "
+                "`sampling_mode = 'point'` requires `upsample_factor` of at least 2. "
+                f"Got `upsample_factor = {upsample_factor}`."
+            )
+        voxel_size = float(voxel_size)
+        blur_variance = 0.0
+        spread_voxel_size = voxel_size
+        if sampling_mode == "point":
+            r = upsample_factor
+            spread_voxel_size = voxel_size / r
+            # The variance the finer grid needs, topped up from the narrowest gaussian
+            required = (
+                voxel_size**2
+                * np.log(3 / aliasing_tolerance)
+                / (2 * np.pi**2 * r * (r - 1))
+            )
+            blur_variance = max(0.0, required - float(np.min(volume.variances)))
+        # One per gaussian component
+        n_spread = tuple(
+            variance_to_nspread(v, spread_voxel_size, n_sigma=cutoff_sigma)
+            for v in (np.asarray(volume.variances) + blur_variance).T
+        )
+        return cls(
+            shape,
+            voxel_size,
+            sampling_mode=sampling_mode,
+            n_batches=n_batches,
+            n_spread=n_spread,
+            enable_gpu_kernels=enable_gpu_kernels,
+            upsample_factor=upsample_factor,
+            blur_variance=blur_variance,
+        )
 
     @override
     def __call__(
@@ -721,28 +836,53 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         context = (
             f"Error during rendering using `{type(self).__name__}(..., n_batches=...)`"
         )
+        use_erf = self.sampling_mode == "average"
+        # The band-limited grid is spread, blurred, on a finer grid and cropped
+        shape_u, voxel_size_u = self.shape, voxel_size
+        if not use_erf:
+            r = self.upsample_factor
+            shape_u = (r * self.shape[0], r * self.shape[1], r * self.shape[2])
+            voxel_size_u = voxel_size / r
+            variances = variances + self.blur_variance
         if self.n_spread is None:
             real_voxel_grid = _gaussians_to_real_voxels_dense(
-                self.shape,
-                voxel_size,
+                shape_u,
+                voxel_size_u,
                 positions,
                 amplitudes,
                 variances,
+                use_erf,
                 self.n_batches,
                 context,
             )
         else:
             real_voxel_grid = _gaussians_to_real_voxels_spread(
-                self.shape,
-                voxel_size,
+                shape_u,
+                voxel_size_u,
                 positions,
                 amplitudes,
                 variances,
+                use_erf,
                 self.n_spread,
                 self.n_batches,
                 context,
                 self.enable_gpu_kernels,
             )
+        if not use_erf:
+            spectrum = fourier_crop_to_shape(
+                real_voxel_grid,
+                self.shape,
+                outputs_real_space=False,
+                preserve_mean=True,
+            )
+            if self.blur_variance > 0:
+                blur_fn = FourierGaussian(b_factor=8 * jnp.pi**2 * self.blur_variance)
+                frequencies_1d = make_frequencies_1d(
+                    self.shape, voxel_size, modeord=1, outputs_rfft=True
+                )
+                spectrum /= eval_separable_impl(blur_fn, frequencies_1d)
+            # Fourier outputs are the spectrum of this real grid, as for the average
+            real_voxel_grid = jnp.fft.irfftn(spectrum, s=self.shape)
         if outputs_real_space:
             return real_voxel_grid
         else:
@@ -930,6 +1070,7 @@ def _gaussians_to_real_voxels_dense(
     positions: Float[Array, "M 3"],
     amplitudes: Float[Array, "M K"],
     variances: Float[Array, "M K"],
+    use_erf: bool,
     n_batches: int,
     context: str,
 ) -> Float[Array, "{shape[0]} {shape[1]} {shape[2]}"]:
@@ -941,7 +1082,14 @@ def _gaussians_to_real_voxels_dense(
     def kernel_fn(xs):
         _positions, _amplitudes, _variances = xs
         return _gaussians_to_real_voxels_dense_kernel(
-            grid_x, grid_y, grid_z, voxel_size, _positions, _amplitudes, _variances
+            grid_x,
+            grid_y,
+            grid_z,
+            voxel_size,
+            _positions,
+            _amplitudes,
+            _variances,
+            use_erf,
         )
 
     return _sum_over_atom_batches(
@@ -957,15 +1105,16 @@ def _gaussians_to_real_voxels_dense_kernel(
     positions: Float[Array, "M 3"],
     amplitudes: Float[Array, "M K"],
     variances: Float[Array, "M K"],
+    use_erf: bool,
 ) -> Float[Array, "dim_z dim_y dim_x"]:
     values_x = amplitudes[None, :, :] * _dense_axis_values(
-        grid_x, positions[:, 0], variances, voxel_size, use_erf=True
+        grid_x, positions[:, 0], variances, voxel_size, use_erf=use_erf
     )
     values_y = _dense_axis_values(
-        grid_y, positions[:, 1], variances, voxel_size, use_erf=True
+        grid_y, positions[:, 1], variances, voxel_size, use_erf=use_erf
     )
     values_z = _dense_axis_values(
-        grid_z, positions[:, 2], variances, voxel_size, use_erf=True
+        grid_z, positions[:, 2], variances, voxel_size, use_erf=use_erf
     )
     # Compute one z-plane at a time to avoid materializing the full 3D
     # correlation tensor at once.
@@ -984,6 +1133,7 @@ def _gaussians_to_real_voxels_spread(
     positions: Float[Array, "M 3"],
     amplitudes: Float[Array, "M K"],
     variances: Float[Array, "M K"],
+    use_erf: bool,
     n_spread: int | tuple[int, ...],
     n_batches: int,
     context: str,
@@ -1007,7 +1157,7 @@ def _gaussians_to_real_voxels_spread(
                 shape,
                 voxel_size=voxel_size,
                 n_spread=_n_spread,
-                use_erf=True,
+                use_erf=use_erf,
                 enable_gpu_kernels=enable_gpu_kernels,
             )
 

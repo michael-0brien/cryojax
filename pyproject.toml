@@ -3,7 +3,7 @@ name = "cryojax"
 description = "Cryo-EM image simulation and analysis powered by JAX"
 authors = [{ name = "Michael O'Brien", email = "michaelobrien@g.harvard.edu" }]
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 license = {file = "LICENSE"}
 keywords = ["jax", "equinox", "cryo-EM", "electron-microscopy"]
 classifiers = [
@@ -22,6 +22,7 @@ dependencies = [
     "equinox>=0.11.0",
     "jaxtyping>=0.2.23",
     "mrcfile",
+    "scipy",
     "pandas",
     "typing_extensions>=4.5.0",
     "mmdf",
@@ -39,20 +40,17 @@ jax-finufft = [
     "jax-finufft>=1.2.0"
 ]
 extras = [
-    "cryojax[triton-kernels,jax-finufft]",
-    "lineax"
+    "cryojax[triton-kernels,jax-finufft]"
 ]
 docs = [
     "cryojax[extras]",
-    "hippogriffe==0.2.2", # following Equinox documentation
-    "griffe==1.7.3",
-    "mkdocs==1.6.1",
-    "mkdocs-include-exclude-files==0.1.0",
-    "mkdocs-ipynb==0.1.1",
-    "mkdocs-material==9.6.7",
-    "mkdocstrings==0.28.3",
-    "mkdocstrings-python==1.16.8",
-    "pymdown-extensions==10.21.2",
+    "zensical==0.1.7",
+    "griffelib==2.5.0",
+    "mkdocstrings==1.0.8",
+    "mkdocstrings-python==2.0.12",
+    "nbconvert>=7.2.9,<8",
+    "jupytext>=1.13.8,<2",
+    "pymdown-extensions==14.0.1",
     "pygments==2.20",
     "ruff"
 ]

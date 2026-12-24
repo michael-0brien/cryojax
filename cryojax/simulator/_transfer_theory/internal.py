@@ -21,7 +21,6 @@ def compute_even_aberration_phase_shifts(
     defocus_in_angstroms: Float[Array, ""],
     astigmatism_xy_in_angstroms: Float[Array, "2"],
     spherical_aberration_in_angstroms: Float[Array, ""],
-    offset_z_in_angstroms: FloatLike | None = None,
     nominal_frequency_grid_in_angstroms: Float[Array, "y_dim x_dim 2"] | None = None,
 ) -> Float[Array, "y_dim x_dim"]:
     """The defocus, astigmatism, and spherical aberration phase shifts. As in
@@ -29,12 +28,7 @@ def compute_even_aberration_phase_shifts(
     `azimuth = arctan2(q_y, q_x)`.
     Given the nominal grid, the defocus and astigmatism are read on it."""
     if nominal_frequency_grid_in_angstroms is None:
-        if offset_z_in_angstroms is not None:
-            defocus_in_angstroms = defocus_in_angstroms + jnp.asarray(
-                offset_z_in_angstroms, dtype=float
-            )
         nominal_frequency_grid_in_angstroms = frequency_grid_in_angstroms
-        offset_z_in_angstroms = None
     q_x, q_y = frequency_grid_in_angstroms[..., 0], frequency_grid_in_angstroms[..., 1]
     q_sqr = q_x**2 + q_y**2
     n_x = nominal_frequency_grid_in_angstroms[..., 0]
@@ -44,8 +38,6 @@ def compute_even_aberration_phase_shifts(
         2.0 * n_x * n_y
     ) * astigmatism_xy_in_angstroms[1]
     defocused_q_sqr = defocus_in_angstroms * n_sqr + 0.5 * astigmatic_q_sqr
-    if offset_z_in_angstroms is not None:
-        defocused_q_sqr += jnp.asarray(offset_z_in_angstroms, dtype=float) * q_sqr
     defocus_phase_shifts = -0.5 * wavelength_in_angstroms * defocused_q_sqr
     spherical_phase_shifts = (
         0.25
