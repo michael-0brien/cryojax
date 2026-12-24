@@ -47,9 +47,7 @@ def _get_optional_str_var(varname: str, choices: tuple[str, ...]) -> str | None:
     return _get_str_var(varname, "", choices) if os.getenv(varname) else None
 
 
-# Not public API
 CRYOJAX_ENABLE_CHECKS: bool = _get_bool_var("CRYOJAX_ENABLE_CHECKS", False)
-# Not public API
 CRYOJAX_ENABLE_GPU_KERNELS: bool = _get_bool_var(
     "CRYOJAX_ENABLE_GPU_KERNELS", _get_bool_var("CRYOJAX_ENABLE_PALLAS", False)
 )
@@ -60,13 +58,11 @@ if "CRYOJAX_ENABLE_PALLAS" in os.environ:
         FutureWarning,
         stacklevel=2,
     )
-# Not public API
 CRYOJAX_GPU_BLOCK_SIZE: int | None = _get_optional_int_var("CRYOJAX_GPU_BLOCK_SIZE")
-# Not public API
 CRYOJAX_FINUFFT_BACKEND: str = _get_str_var(
     "CRYOJAX_FINUFFT_BACKEND", "native", ("native", "jax-finufft")
 )
-# Not public API. Also FINUFFT's `gpu_method` numbers; 0 (auto) is as unset
+# FINUFFT's `gpu_method` numbers; 0 (auto) is as unset
 _GPU_METHODS = {"0": None, "1": "nupts-driven", "2": "subprob"}
 CRYOJAX_SPREAD_METHOD: str | None = _get_optional_str_var(
     "CRYOJAX_SPREAD_METHOD", ("nupts-driven", "subprob", *_GPU_METHODS)
