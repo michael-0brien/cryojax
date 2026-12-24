@@ -18,7 +18,9 @@ from .internal import (
 
 
 class AbstractCTF(eqx.Module, strict=True):
-    """An abstract base class for a CTF in cryo-EM."""
+    """An abstract base class for a CTF in cryo-EM. An implementation may raise
+    `NotImplementedError` for a `padding` or `full` it does not support.
+    """
 
     @abstractmethod
     def compute_aberration_phase_shifts(
@@ -37,10 +39,13 @@ class AbstractCTF(eqx.Module, strict=True):
         - `image_config`:
             The image configuration, which gives the frequencies and the wavelength.
         - `padding`:
-            If `True`, evaluate at the frequencies of `image_config.padded_shape`.
+            Forwarded to `image_config.get_frequency_grid`: if `True`, evaluate at
+            the frequencies of `image_config.padded_shape`. The transfer theories
+            pass `True`.
         - `full`:
-            If `True`, evaluate on the full plane of frequencies (for
-            `jax.numpy.fft.fftn`). Otherwise, on the half plane.
+            Forwarded to `image_config.get_frequency_grid`: if `True`, evaluate on
+            the full plane of frequencies (for `jax.numpy.fft.fftn`); otherwise on
+            the half plane. Only `WaveTransferTheory` passes `True`.
         - `parity`:
             Whether to return `'all'` of the phase shifts, or their `'even'` or
             `'odd'` part in the frequency. The odd part is `None` if the CTF has no
@@ -66,9 +71,11 @@ class AbstractCTF(eqx.Module, strict=True):
             The image configuration, which gives the frequencies and the wavelength.
         - `padding`:
             If `True`, evaluate at the frequencies of `image_config.padded_shape`.
+            Forwarded to `compute_aberration_phase_shifts`.
         - `full`:
             If `True`, evaluate on the full plane of frequencies (for
-            `jax.numpy.fft.fftn`). Otherwise, on the half plane.
+            `jax.numpy.fft.fftn`). Otherwise, on the half plane. Forwarded to
+            `compute_aberration_phase_shifts`.
         - `amplitude_contrast_ratio`:
             The amplitude contrast ratio. This argument is not used if `outputs_exp = True`, as
             the amplitude contrast ratio cannot simply be absorbed into a phase shift.
