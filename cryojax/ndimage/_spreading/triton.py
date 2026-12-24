@@ -24,8 +24,8 @@ Benchmarking (see project history/memory) found the *forward* kernel rarely
 beats the pure-JAX backend outright (serial `atomic_add` contention), but
 the *backward* kernel is a real, consistent win (no such contention -- it's
 a gather) in both memory and speed. There is no single best
-`enable_gpu_kernels` configuration across hardware/scale; see that parameter's
-docstring in `api.py` for the actual recommendation. The `enable_gpu_kernels`
+`enable_triton` configuration across hardware/scale; see that parameter's
+docstring in `api.py` for the actual recommendation. The `enable_triton`
 custom-VJP dispatch that chooses between this file's kernels and the
 pure-JAX backend in `spread.py` lives in `api.py`, alongside the public
 `spread_gaussians_2d`/`spread_gaussians_3d` functions that call it.

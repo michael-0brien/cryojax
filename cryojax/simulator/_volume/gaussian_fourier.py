@@ -265,7 +265,7 @@ class GaussianFourierRenderFn(AbstractVolumeRenderFn[GaussianFourierVolume], str
     sampling_mode: Literal["point"] = eqx.field(static=True)
     eps: float
     upsample_factor: float | Literal["auto"]
-    enable_gpu_kernels: bool | Mapping[str, bool] | None
+    enable_triton: bool | Mapping[str, bool] | None
     options: dict[str, Any]
 
     def __init__(
@@ -275,7 +275,7 @@ class GaussianFourierRenderFn(AbstractVolumeRenderFn[GaussianFourierVolume], str
         *,
         eps: float = 1e-6,
         upsample_factor: float | Literal["auto"] = "auto",
-        enable_gpu_kernels: bool | Mapping[str, bool] | None = None,
+        enable_triton: bool | Mapping[str, bool] | None = None,
         options: dict[str, Any] = {},
     ):
         """**Arguments:**
@@ -297,7 +297,7 @@ class GaussianFourierRenderFn(AbstractVolumeRenderFn[GaussianFourierVolume], str
             native backend, raises `ValueError` if too small to reach `eps`; increase
             it or use `"auto"`. For dense points and tight `eps`, a larger explicit
             factor narrows the kernel and can be faster.
-        - `enable_gpu_kernels`:
+        - `enable_triton`:
             Whether the native backend spreads with GPU kernels. See
             [`cryojax.ndimage.dispatch_nufft1`][].
         - `options`:
@@ -310,7 +310,7 @@ class GaussianFourierRenderFn(AbstractVolumeRenderFn[GaussianFourierVolume], str
         self.upsample_factor = _check_upsample_factor(
             "GaussianFourierRenderFn", upsample_factor
         )
-        self.enable_gpu_kernels = enable_gpu_kernels
+        self.enable_triton = enable_triton
         self.options = options
 
     @override
@@ -356,7 +356,7 @@ class GaussianFourierRenderFn(AbstractVolumeRenderFn[GaussianFourierVolume], str
             voxel_size=voxel_size,
             eps=self.eps,
             upsample_factor=self.upsample_factor,
-            enable_gpu_kernels=self.enable_gpu_kernels,
+            enable_triton=self.enable_triton,
             options=self.options,
         )
         if outputs_real_space:
@@ -394,7 +394,7 @@ class GaussianFourierProjection(
     eps: float
     upsample_factor: float | Literal["auto"]
     shape: tuple[int, int] | None
-    enable_gpu_kernels: bool | Mapping[str, bool] | None
+    enable_triton: bool | Mapping[str, bool] | None
     options: dict[str, Any]
 
     outputs_ewald_sphere: ClassVar[bool] = False
@@ -406,7 +406,7 @@ class GaussianFourierProjection(
         eps: float = 1e-6,
         upsample_factor: float | Literal["auto"] = "auto",
         shape: tuple[int, int] | None = None,
-        enable_gpu_kernels: bool | Mapping[str, bool] | None = None,
+        enable_triton: bool | Mapping[str, bool] | None = None,
         options: dict[str, Any] = {},
     ):
         """**Arguments:**
@@ -427,10 +427,10 @@ class GaussianFourierProjection(
         - `shape`:
             If given, first compute the image at `shape`, then
             pad or crop to `image_config.padded_shape`.
-        - `enable_gpu_kernels`:
+        - `enable_triton`:
             Whether the native backend spreads with GPU kernels. See
             [`cryojax.ndimage.dispatch_nufft1`][]. `None` (default) defers to
-            `CRYOJAX_ENABLE_GPU_KERNELS`. To get started, see the [FAQ](https://michael-0brien.github.io/cryojax/faq/#how-do-i-use-cryojaxs-gpu-kernels).
+            `CRYOJAX_ENABLE_TRITON`. To get started, see the [FAQ](https://michael-0brien.github.io/cryojax/faq/#how-do-i-use-cryojaxs-gpu-kernels).
         - `options`:
             A dictionary of options for the `jax-finufft` backend only.
         """  # noqa: E501
@@ -440,7 +440,7 @@ class GaussianFourierProjection(
         self.upsample_factor = _check_upsample_factor(
             "GaussianFourierProjection", upsample_factor
         )
-        self.enable_gpu_kernels = enable_gpu_kernels
+        self.enable_triton = enable_triton
         self.options = options
 
     @override
@@ -490,7 +490,7 @@ class GaussianFourierProjection(
             ),
             eps=self.eps,
             upsample_factor=self.upsample_factor,
-            enable_gpu_kernels=self.enable_gpu_kernels,
+            enable_triton=self.enable_triton,
             options=self.options,
         )
         if output_shape == shape:
@@ -532,7 +532,7 @@ def _project_impl(
     anisotropy_matrix: Float[Array, "2 2"] | None,
     eps: float,
     upsample_factor: float | Literal["auto"],
-    enable_gpu_kernels: bool | Mapping[str, bool] | None,
+    enable_triton: bool | Mapping[str, bool] | None,
     options: dict[str, Any],
 ) -> Array:
     _check_nufft_reaches_eps(
@@ -580,7 +580,7 @@ def _project_impl(
             pixel_size=pixel_size,
             eps=eps,
             upsample_factor=upsample_factor,
-            enable_gpu_kernels=enable_gpu_kernels,
+            enable_triton=enable_triton,
             options=options,
         )
         if anisotropy_matrix is None:
@@ -610,7 +610,7 @@ def _render_impl(
     voxel_size: Float[Array, ""],
     eps: float,
     upsample_factor: float | Literal["auto"],
-    enable_gpu_kernels: bool | Mapping[str, bool] | None,
+    enable_triton: bool | Mapping[str, bool] | None,
     options: dict[str, Any],
 ) -> Array:
     _check_nufft_reaches_eps(
@@ -631,7 +631,7 @@ def _render_impl(
             pixel_size=voxel_size,
             eps=eps,
             upsample_factor=upsample_factor,
-            enable_gpu_kernels=enable_gpu_kernels,
+            enable_triton=enable_triton,
             options=options,
         )
         terms = _eval_kernel_impl(_kernel_fn, frequencies_1d)

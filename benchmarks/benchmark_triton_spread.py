@@ -1,12 +1,12 @@
-"""Benchmark `cryojax.ndimage.spread_gaussians_2d`'s `enable_gpu_kernels` combos
+"""Benchmark `cryojax.ndimage.spread_gaussians_2d`'s `enable_triton` combos
 against the pure-JAX default, at realistic atom density.
 
 Compares three configurations across a sweep of `M` (atom count) and
 `n_spread`:
 
-  - `enable_gpu_kernels=False`      -- pure-JAX forward + pure-JAX backward (default)
-  - `enable_gpu_kernels={"bwd": True}` -- pure-JAX forward + GPU kernel backward ("mixed")
-  - `enable_gpu_kernels=True`       -- GPU kernel forward + GPU kernel backward ("full")
+  - `enable_triton=False`      -- pure-JAX forward + pure-JAX backward (default)
+  - `enable_triton={"bwd": True}` -- pure-JAX forward + GPU kernel backward ("mixed")
+  - `enable_triton=True`       -- GPU kernel forward + GPU kernel backward ("full")
 
 For each cell, times three things: the forward pass alone, the backward pass
 alone (isolated via `jax.vjp`'s pullback, not bundled with the forward-value
@@ -18,7 +18,7 @@ contends under realistic density), the GPU kernel backward is a real win in both
 memory and speed (a pure gather, no contention), and "mixed" is generally
 the best full-pipeline choice, though the right choice is hardware- and
 scale-dependent -- there is no universal winner, which is exactly why
-`enable_gpu_kernels` supports forward/backward independently rather than a
+`enable_triton` supports forward/backward independently rather than a
 single on/off switch.
 
 Positions are synthetic but density-calibrated (~2 atoms/px, matching real
@@ -26,8 +26,8 @@ PDB structures projected to 2D -- see project memory), not uniform-random
 over the whole grid, which was found earlier in this project to overstate
 the GPU kernels' advantage.
 
-Requires a real CUDA GPU and `cryojax[triton-kernels]`; run with
-`python benchmarks/benchmark_gpu_kernels_spread.py` from an environment with a
+Requires a real CUDA GPU and `cryojax[triton]`; run with
+`python benchmarks/benchmark_triton_spread.py` from an environment with a
 CUDA-enabled `jaxlib`.
 """
 
@@ -51,7 +51,7 @@ assert jax.default_backend() == "gpu", (
 COMBOS = {
     "pure_jax": False,
     "mixed": {"bwd": True},
-    "full_gpu_kernels": True,
+    "full_triton": True,
 }
 DENSITY = 2.0  # atoms/px, real-PDB-calibrated (see project memory)
 PIXEL_SIZE = 1.0
@@ -82,9 +82,9 @@ def _time_call(fn, *args, n_repeats=5):
     return float(np.median(times))
 
 
-def _time_cell(m, n_spread, grid_dim, enable_gpu_kernels, x, y, amplitude, variance):
+def _time_cell(m, n_spread, grid_dim, enable_triton, x, y, amplitude, variance):
     """Time forward-only, backward-only (isolated), and the full
-    value_and_grad pipeline, for one (M, n_spread, enable_gpu_kernels) cell."""
+    value_and_grad pipeline, for one (M, n_spread, enable_triton) cell."""
     shape = (grid_dim, grid_dim)
 
     def forward(x, y, amplitude, variance):
@@ -96,7 +96,7 @@ def _time_cell(m, n_spread, grid_dim, enable_gpu_kernels, x, y, amplitude, varia
             shape,
             pixel_size=PIXEL_SIZE,
             n_spread=n_spread,
-            enable_gpu_kernels=enable_gpu_kernels,
+            enable_triton=enable_triton,
         )
 
     def loss(x, y, amplitude, variance):
@@ -131,13 +131,13 @@ def run_sweep(m_values, n_spread_values):
             )
 
             row = {"n_spread": n_spread, "m": m, "grid_dim": grid_dim}
-            for label, enable_gpu_kernels in COMBOS.items():
+            for label, enable_triton in COMBOS.items():
                 try:
                     t_fwd, t_bwd, t_full = _time_cell(
                         m,
                         n_spread,
                         grid_dim,
-                        enable_gpu_kernels,
+                        enable_triton,
                         x,
                         y,
                         amplitude,
@@ -171,7 +171,7 @@ def plot_results(df: pd.DataFrame, out_path: str):
     colors = {
         "pure_jax": "tab:blue",
         "mixed": "tab:orange",
-        "full_gpu_kernels": "tab:green",
+        "full_triton": "tab:green",
     }
 
     fig, axes = plt.subplots(
@@ -209,8 +209,8 @@ if __name__ == "__main__":
     df = run_sweep(m_values, n_spread_values)
 
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    csv_path = f"benchmarks/benchmark_gpu_kernels_spread_{timestamp}.csv"
+    csv_path = f"benchmarks/benchmark_triton_spread_{timestamp}.csv"
     df.to_csv(csv_path, index=False)
     print(f"Saved results to {csv_path}")
 
-    plot_results(df, f"benchmarks/benchmark_gpu_kernels_spread_{timestamp}.png")
+    plot_results(df, f"benchmarks/benchmark_triton_spread_{timestamp}.png")

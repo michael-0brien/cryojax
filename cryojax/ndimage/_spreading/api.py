@@ -1,6 +1,6 @@
 """Public API for Gaussian spreading: scatters point strengths onto a
 uniform grid, dispatching between the pure-JAX backend (`spread.py`) and the
-GPU kernel backend (`gpu_kernels.py`) per-call via `enable_gpu_kernels`.
+GPU kernel backend (`triton.py`) per-call via `enable_triton`.
 """
 
 import math
@@ -14,8 +14,8 @@ from jaxtyping import Array, Float, Int
 
 from ..._internal import match_varying_axes
 from ...jax_util import FloatLike, NDArrayLike
-from .._internal import resolve_enable_gpu_kernels
-from . import gpu_kernels
+from .._internal import resolve_enable_triton
+from . import triton
 from .spread import spread_2d_bwd, spread_2d_impl, spread_3d_bwd, spread_3d_impl
 
 
@@ -29,7 +29,7 @@ def spread_gaussians_2d(
     pixel_size: Float[Array, ""],
     n_spread: int = 7,
     use_erf: bool = True,
-    enable_gpu_kernels: bool | Mapping[str, bool] | None = None,
+    enable_triton: bool | Mapping[str, bool] | None = None,
 ) -> Float[Array, "{shape[0]} {shape[1]}"]:
     """Scatter point strengths onto a 2D grid with an isotropic Gaussian
     (or pixel-averaged Gaussian) kernel.
@@ -71,7 +71,7 @@ def spread_gaussians_2d(
         a pixel (used to sample the average value within a pixel, rather
         than its value at a point). If `False`, spread a point-sampled
         Gaussian instead.
-    - `enable_gpu_kernels`:
+    - `enable_triton`:
         Whether to use the GPU kernel backend instead of the
         pure-JAX (`segment_sum`-based) backend, for the forward and backward
         pass independently. Requires a CUDA GPU; raises if requested
@@ -90,7 +90,7 @@ def spread_gaussians_2d(
           atomic contention. `{"bwd": True}` -- pure-JAX forward, GPU kernel
           backward -- is the sensible starting point if you want to opt
           into anything.
-        - `enable_gpu_kernels=True` (both directions) trades some speed for a
+        - `enable_triton=True` (both directions) trades some speed for a
           flat, `M`-independent memory profile that also survives
           `jax.vmap`-ing this computation over a batch of particles
           (pure-JAX's memory scales with batch size; the kernels' doesn't) --
@@ -108,7 +108,7 @@ def spread_gaussians_2d(
         `True`/`False` applies to both the forward and backward pass; a
         dict with `"fwd"`/`"bwd"` keys sets them independently (e.g.
         `{"fwd": True}` uses GPU kernels only for the forward pass). `None`
-        (default) defers to the `CRYOJAX_ENABLE_GPU_KERNELS` environment
+        (default) defers to the `CRYOJAX_ENABLE_TRITON` environment
         variable (`False` if unset). The number of points each GPU kernel grid
         program handles is not configurable here; it defaults to a flat
         128 (empirically the best overall choice across Ampere, Hopper,
@@ -121,9 +121,7 @@ def spread_gaussians_2d(
     The grid of shape `(ny, nx)` with gaussians scattered onto it.
     """  # noqa: E501
     _check_n_spread(n_spread, shape)
-    use_gpu_kernels_fwd, use_gpu_kernels_bwd = resolve_enable_gpu_kernels(
-        enable_gpu_kernels
-    )
+    use_triton_fwd, use_triton_bwd = resolve_enable_triton(enable_triton)
     ny, nx = shape
     i = _normalize_coord_to_grid(x, nx, pixel_size)
     j = _normalize_coord_to_grid(y, ny, pixel_size)
@@ -137,8 +135,8 @@ def spread_gaussians_2d(
         nx,
         n_spread,
         use_erf,
-        use_gpu_kernels_fwd,
-        use_gpu_kernels_bwd,
+        use_triton_fwd,
+        use_triton_bwd,
     )
 
 
@@ -153,7 +151,7 @@ def spread_gaussians_3d(
     voxel_size: Float[Array, ""],
     n_spread: int = 7,
     use_erf: bool = True,
-    enable_gpu_kernels: bool | Mapping[str, bool] | None = None,
+    enable_triton: bool | Mapping[str, bool] | None = None,
 ) -> Float[Array, "{shape[0]} {shape[1]} {shape[2]}"]:
     """Scatter point strengths onto a 3D grid with an isotropic Gaussian
     (or voxel-averaged Gaussian) kernel.
@@ -196,7 +194,7 @@ def spread_gaussians_3d(
         a voxel (used to sample the average value within a voxel, rather
         than its value at a point). If `False`, spread a point-sampled
         Gaussian instead.
-    - `enable_gpu_kernels`:
+    - `enable_triton`:
         Whether to use the GPU kernel backend instead of the
         pure-JAX (`segment_sum`-based) backend, for the forward and backward
         pass independently. Requires a CUDA GPU; raises if requested
@@ -215,7 +213,7 @@ def spread_gaussians_3d(
           atomic contention. `{"bwd": True}` -- pure-JAX forward, GPU kernel
           backward -- is the sensible starting point if you want to opt
           into anything.
-        - `enable_gpu_kernels=True` (both directions) trades some speed for a
+        - `enable_triton=True` (both directions) trades some speed for a
           flat, `M`-independent memory profile that also survives
           `jax.vmap`-ing this computation over a batch of particles
           (pure-JAX's memory scales with batch size; the kernels' doesn't) --
@@ -233,7 +231,7 @@ def spread_gaussians_3d(
         `True`/`False` applies to both the forward and backward pass; a
         dict with `"fwd"`/`"bwd"` keys sets them independently (e.g.
         `{"fwd": True}` uses GPU kernels only for the forward pass). `None`
-        (default) defers to the `CRYOJAX_ENABLE_GPU_KERNELS` environment
+        (default) defers to the `CRYOJAX_ENABLE_TRITON` environment
         variable (`False` if unset). The number of points each GPU kernel grid
         program handles is not configurable here; it defaults to a flat
         128 (empirically the best overall choice across Ampere, Hopper,
@@ -246,9 +244,7 @@ def spread_gaussians_3d(
     The grid of shape `(nz, ny, nx)` with gaussians scattered onto it.
     """  # noqa: E501
     _check_n_spread(n_spread, shape)
-    use_gpu_kernels_fwd, use_gpu_kernels_bwd = resolve_enable_gpu_kernels(
-        enable_gpu_kernels
-    )
+    use_triton_fwd, use_triton_bwd = resolve_enable_triton(enable_triton)
     nz, ny, nx = shape
     i = _normalize_coord_to_grid(x, nx, voxel_size)
     j = _normalize_coord_to_grid(y, ny, voxel_size)
@@ -265,8 +261,8 @@ def spread_gaussians_3d(
         nx,
         n_spread,
         use_erf,
-        use_gpu_kernels_fwd,
-        use_gpu_kernels_bwd,
+        use_triton_fwd,
+        use_triton_bwd,
     )
 
 
@@ -326,7 +322,7 @@ def compute_spread_order(
     onto, x fastest, as finufft sorts its points.
 
     Point order changes no result of spreading or a type-1 NUFFT, only its speed: the
-    GPU kernels (`enable_gpu_kernels`) add each block of points into the grid atomically,
+    GPU kernels (`enable_triton`) add each block of points into the grid atomically,
     and a sorted block writes nearby memory. The pure-JAX backend can be slower on
     sorted points, its adds contending for the same cells. Compute it once and reuse it
     while points move a fraction of a bin.
@@ -402,9 +398,9 @@ def compute_spread_order(
 
 
 # ============================================================================
-# `enable_gpu_kernels` dispatch: one `jax.custom_vjp` per dimensionality, choosing
+# `enable_triton` dispatch: one `jax.custom_vjp` per dimensionality, choosing
 # between the pure-JAX backend (`spread.py`) and the GPU kernel backend
-# (`gpu_kernels.py`) independently for the forward and backward pass.
+# (`triton.py`) independently for the forward and backward pass.
 # ============================================================================
 
 
@@ -419,11 +415,11 @@ def _spread_2d_dispatch(
     nx,
     n_spread,
     use_erf,
-    use_gpu_kernels_fwd,
-    use_gpu_kernels_bwd,
+    use_triton_fwd,
+    use_triton_bwd,
 ):
-    if use_gpu_kernels_fwd:
-        return gpu_kernels.spread_2d(
+    if use_triton_fwd:
+        return triton.spread_2d(
             i,
             j,
             amplitude,
@@ -457,11 +453,11 @@ def _spread_2d_dispatch_fwd(
     nx,
     n_spread,
     use_erf,
-    use_gpu_kernels_fwd,
-    use_gpu_kernels_bwd,
+    use_triton_fwd,
+    use_triton_bwd,
 ):
-    if use_gpu_kernels_fwd:
-        out = gpu_kernels.spread_2d(
+    if use_triton_fwd:
+        out = triton.spread_2d(
             i,
             j,
             amplitude,
@@ -488,11 +484,11 @@ def _spread_2d_dispatch_fwd(
 
 
 def _spread_2d_dispatch_bwd(
-    ny, nx, n_spread, use_erf, use_gpu_kernels_fwd, use_gpu_kernels_bwd, res, g
+    ny, nx, n_spread, use_erf, use_triton_fwd, use_triton_bwd, res, g
 ):
-    del use_gpu_kernels_fwd
-    if use_gpu_kernels_bwd:
-        cotangents = gpu_kernels.spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
+    del use_triton_fwd
+    if use_triton_bwd:
+        cotangents = triton.spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
     else:
         cotangents = spread_2d_bwd(ny, nx, n_spread, use_erf, res, g)
     return match_varying_axes(cotangents, res)
@@ -514,11 +510,11 @@ def _spread_3d_dispatch(
     nx,
     n_spread,
     use_erf,
-    use_gpu_kernels_fwd,
-    use_gpu_kernels_bwd,
+    use_triton_fwd,
+    use_triton_bwd,
 ):
-    if use_gpu_kernels_fwd:
-        return gpu_kernels.spread_3d(
+    if use_triton_fwd:
+        return triton.spread_3d(
             i,
             j,
             k,
@@ -558,11 +554,11 @@ def _spread_3d_dispatch_fwd(
     nx,
     n_spread,
     use_erf,
-    use_gpu_kernels_fwd,
-    use_gpu_kernels_bwd,
+    use_triton_fwd,
+    use_triton_bwd,
 ):
-    if use_gpu_kernels_fwd:
-        out = gpu_kernels.spread_3d(
+    if use_triton_fwd:
+        out = triton.spread_3d(
             i,
             j,
             k,
@@ -593,11 +589,11 @@ def _spread_3d_dispatch_fwd(
 
 
 def _spread_3d_dispatch_bwd(
-    nz, ny, nx, n_spread, use_erf, use_gpu_kernels_fwd, use_gpu_kernels_bwd, res, g
+    nz, ny, nx, n_spread, use_erf, use_triton_fwd, use_triton_bwd, res, g
 ):
-    del use_gpu_kernels_fwd
-    if use_gpu_kernels_bwd:
-        cotangents = gpu_kernels.spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g)
+    del use_triton_fwd
+    if use_triton_bwd:
+        cotangents = triton.spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g)
     else:
         cotangents = spread_3d_bwd(nz, ny, nx, n_spread, use_erf, res, g)
     return match_varying_axes(cotangents, res)

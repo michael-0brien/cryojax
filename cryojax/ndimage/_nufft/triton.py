@@ -4,7 +4,7 @@ the tap convention of `spread.py`.
 A program takes `block_size` points and evaluates their tap weights once by Horner, the
 coefficients baked in from a static `kernel_key`; the neighbourhood walk is a loop per
 axis (unrolling the taps slows compiles). The scatter atomically adds into a zeros
-buffer (see `launch`), the gather is a masked load. As in `_spreading/gpu_kernels.py`,
+buffer (see `launch`), the gather is a masked load. As in `_spreading/triton.py`,
 each wrapper's `jax.custom_jvp` tangent is a tangent-only kernel, specialized on
 symbolic zeros and batched over directions.
 """
@@ -104,7 +104,7 @@ def interp(
 
 #
 # Forward-mode rules: the primal kernel and a separate tangent-only kernel, never
-# fused, so that `jax.linearize` keeps the primal (see `_spreading/gpu_kernels.py`)
+# fused, so that `jax.linearize` keeps the primal (see `_spreading/triton.py`)
 #
 def _spread_jvp(fine_shape, kernel_key, primals, tangents):
     out = spread(*primals, fine_shape, kernel_key)

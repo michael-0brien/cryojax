@@ -39,7 +39,7 @@ try:
     import triton
     import triton.language as tl
     from triton.language.extra import libdevice
-except ImportError:  # the optional `triton-kernels` extra, Linux only
+except ImportError:  # the optional `triton` extra, Linux only
     jt = triton = tl = libdevice = None
 
 

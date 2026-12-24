@@ -35,7 +35,7 @@ Read once, when cryoJAX is imported.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `CRYOJAX_ENABLE_CHECKS` | `false` | Runtime checks, e.g. for a negative pixel size (see the [FAQ](faq.md#i-need-help-with-debugging)). |
-| `CRYOJAX_ENABLE_GPU_KERNELS` | `false` | GPU kernels wherever `enable_gpu_kernels` is not set (see the [FAQ](faq.md#how-do-i-use-cryojaxs-gpu-kernels)). Replaces `CRYOJAX_ENABLE_PALLAS`. |
+| `CRYOJAX_ENABLE_TRITON` | `false` | GPU kernels wherever `enable_triton` is not set (see the [FAQ](faq.md#how-do-i-use-cryojaxs-gpu-kernels)). Replaces `CRYOJAX_ENABLE_PALLAS`. |
 | `CRYOJAX_SPREAD_METHOD` | unset | The GPU kernels' spreading method, cuFINUFFT's `gpu_method` by name or number: `nupts-driven` (1) or `subprob` (2; in shared memory, faster for large float32 problems). |
 | `CRYOJAX_GPU_BLOCK_SIZE` | `128` | Points per block in the GPU spreading kernels. |
 | `CRYOJAX_FINUFFT_BACKEND` | `native` | The non-uniform FFT backend: `native` or `jax-finufft` (needs `cryojax[jax-finufft]`). |

@@ -1,7 +1,7 @@
 """Private helpers shared across `cryojax.ndimage`, in two groups:
 
 - GPU kernel machinery shared by the spreading and NUFFT kernels: block sizing,
-  lane masks, `enable_gpu_kernels` resolution, and the helpers the forward-mode (JVP)
+  lane masks, `enable_triton` resolution, and the helpers the forward-mode (JVP)
   rules are built from.
 - The bincount shared by the radial averages and the Fourier correlations.
 """
@@ -15,7 +15,7 @@ import jax.numpy as jnp
 from jax.custom_batching import custom_vmap
 from jax.custom_derivatives import SymbolicZero
 
-from .._config import CRYOJAX_ENABLE_GPU_KERNELS, CRYOJAX_GPU_BLOCK_SIZE
+from .._config import CRYOJAX_ENABLE_TRITON, CRYOJAX_GPU_BLOCK_SIZE
 from . import _triton
 
 
@@ -45,37 +45,37 @@ def choose_block_size(n_spread: int, ndim: int) -> int:
     return 128
 
 
-def resolve_enable_gpu_kernels(
-    enable_gpu_kernels: bool | Mapping[str, bool] | None,
+def resolve_enable_triton(
+    enable_triton: bool | Mapping[str, bool] | None,
 ) -> tuple[bool, bool]:
-    """Resolve `enable_gpu_kernels` (see `api.py`) to `(use_gpu_kernels_fwd,
-    use_gpu_kernels_bwd)`, against the `CRYOJAX_ENABLE_GPU_KERNELS` env var default,
+    """Resolve `enable_triton` (see `api.py`) to `(use_triton_fwd,
+    use_triton_bwd)`, against the `CRYOJAX_ENABLE_TRITON` env var default,
     and fail fast if GPU kernels are requested without a GPU available (rather
     than deferring to whatever error the kernel launch itself would raise)."""
-    if enable_gpu_kernels is None:
-        use_fwd = use_bwd = CRYOJAX_ENABLE_GPU_KERNELS
-    elif isinstance(enable_gpu_kernels, bool):
-        use_fwd = use_bwd = enable_gpu_kernels
-    elif isinstance(enable_gpu_kernels, Mapping):
-        use_fwd = enable_gpu_kernels.get("fwd", CRYOJAX_ENABLE_GPU_KERNELS)
-        use_bwd = enable_gpu_kernels.get("bwd", CRYOJAX_ENABLE_GPU_KERNELS)
+    if enable_triton is None:
+        use_fwd = use_bwd = CRYOJAX_ENABLE_TRITON
+    elif isinstance(enable_triton, bool):
+        use_fwd = use_bwd = enable_triton
+    elif isinstance(enable_triton, Mapping):
+        use_fwd = enable_triton.get("fwd", CRYOJAX_ENABLE_TRITON)
+        use_bwd = enable_triton.get("bwd", CRYOJAX_ENABLE_TRITON)
     else:
         raise TypeError(
-            "`enable_gpu_kernels` must be `None`, a `bool`, or a mapping with "
-            f"'fwd'/'bwd' keys, got {type(enable_gpu_kernels)}."
+            "`enable_triton` must be `None`, a `bool`, or a mapping with "
+            f"'fwd'/'bwd' keys, got {type(enable_triton)}."
         )
     if (use_fwd or use_bwd) and jax.default_backend() != "gpu":
         raise RuntimeError(
-            "`enable_gpu_kernels` requires a CUDA GPU (the Triton backend), "
+            "`enable_triton` requires a CUDA GPU (the Triton backend), "
             f"but the current JAX default backend is {jax.default_backend()!r}. "
-            "Pass `enable_gpu_kernels=False` (or leave it unset, along with "
-            "`CRYOJAX_ENABLE_GPU_KERNELS`) to use the pure-JAX backend instead."
+            "Pass `enable_triton=False` (or leave it unset, along with "
+            "`CRYOJAX_ENABLE_TRITON`) to use the pure-JAX backend instead."
         )
     if (use_fwd or use_bwd) and _triton.jt is None:
         raise RuntimeError(
-            "`enable_gpu_kernels` requires `jax-triton`, which is not installed. "
-            'Install it with `pip install "cryojax[triton-kernels]"`, or pass '
-            "`enable_gpu_kernels=False` to use the pure-JAX backend instead."
+            "`enable_triton` requires `jax-triton`, which is not installed. "
+            'Install it with `pip install "cryojax[triton]"`, or pass '
+            "`enable_triton=False` to use the pure-JAX backend instead."
         )
     return use_fwd, use_bwd
 

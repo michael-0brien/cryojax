@@ -48,13 +48,13 @@ def _get_optional_str_var(varname: str, choices: tuple[str, ...]) -> str | None:
 
 
 CRYOJAX_ENABLE_CHECKS: bool = _get_bool_var("CRYOJAX_ENABLE_CHECKS", False)
-CRYOJAX_ENABLE_GPU_KERNELS: bool = _get_bool_var(
-    "CRYOJAX_ENABLE_GPU_KERNELS", _get_bool_var("CRYOJAX_ENABLE_PALLAS", False)
+CRYOJAX_ENABLE_TRITON: bool = _get_bool_var(
+    "CRYOJAX_ENABLE_TRITON", _get_bool_var("CRYOJAX_ENABLE_PALLAS", False)
 )
 if "CRYOJAX_ENABLE_PALLAS" in os.environ:
     warnings.warn(
         "`CRYOJAX_ENABLE_PALLAS` is deprecated and will be removed in a future "
-        "release. Use `CRYOJAX_ENABLE_GPU_KERNELS` instead.",
+        "release. Use `CRYOJAX_ENABLE_TRITON` instead.",
         FutureWarning,
         stacklevel=2,
     )

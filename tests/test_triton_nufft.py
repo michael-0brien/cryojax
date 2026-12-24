@@ -14,7 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from cryojax.ndimage import _internal
-from cryojax.ndimage._nufft import api as nufft_api, gpu_kernels
+from cryojax.ndimage._nufft import api as nufft_api, triton
 from cryojax.ndimage._nufft.kernel import make_pswf_kernel
 from cryojax.ndimage._nufft.spread import interp, interp_bwd, spread, spread_bwd
 from jax.extend import core as jax_core  # jaxpr inspection only
@@ -33,7 +33,7 @@ PIXEL_SIZE = 0.7
 
 def _use_spread_method(monkeypatch, method):
     """Set the native spreading method, retracing compiled functions."""
-    monkeypatch.setattr(gpu_kernels, "CRYOJAX_SPREAD_METHOD", method)
+    monkeypatch.setattr(triton, "CRYOJAX_SPREAD_METHOD", method)
     jax.clear_caches()
 
 
@@ -117,7 +117,7 @@ def _kernel(fine_shape):
 def test_spread_matches_pure_jax(fine_shape):
     kernel = _kernel(fine_shape)
     u, c, _ = _fine_problem(fine_shape, 40, 2, seed=0)
-    actual = gpu_kernels.spread(u, c, fine_shape, gpu_kernels.make_kernel_key(kernel))
+    actual = triton.spread(u, c, fine_shape, triton.make_kernel_key(kernel))
     expected = spread(u, c, fine_shape, kernel)
     assert actual.shape == expected.shape
     assert _relative_error(actual, expected) <= 1e-12
@@ -132,12 +132,12 @@ def test_interp_matches_pure_jax(fine_shape, values, positions):
     kernel = _kernel(fine_shape)
     # Not a multiple of the block size: the last program has masked lanes
     u, weights, g = _fine_problem(fine_shape, 150, 2, seed=1)
-    actual_values, actual_u_bar = gpu_kernels.interp(
+    actual_values, actual_u_bar = triton.interp(
         u,
         g,
         weights if positions else None,
         fine_shape,
-        gpu_kernels.make_kernel_key(kernel),
+        triton.make_kernel_key(kernel),
         values=values,
         positions=positions,
     )
@@ -157,8 +157,8 @@ def test_spread_vjp_gather_matches_pure_jax():
     fine_shape = FINE_SHAPES[0]
     kernel = _kernel(fine_shape)
     u, c, g_bar = _fine_problem(fine_shape, 150, 3, seed=2)
-    c_bar, u_bar = gpu_kernels.interp(
-        u, g_bar, c, fine_shape, gpu_kernels.make_kernel_key(kernel), True, True
+    c_bar, u_bar = triton.interp(
+        u, g_bar, c, fine_shape, triton.make_kernel_key(kernel), True, True
     )
     expected_u_bar, expected_c_bar = spread_bwd(u, c, g_bar, kernel)
     assert _relative_error(c_bar, expected_c_bar) <= 1e-12
@@ -170,15 +170,15 @@ def test_spread_vjp_gather_matches_pure_jax():
 #
 @pytest.mark.parametrize("fine_shape", FINE_SHAPES)
 def test_vmap_over_strengths_is_one_launch(fine_shape):
-    key = gpu_kernels.make_kernel_key(_kernel(fine_shape))
+    key = triton.make_kernel_key(_kernel(fine_shape))
     u, c, g = _fine_problem(fine_shape, 150, 2, seed=3)
     batched_c, batched_g = jnp.stack([c, 2 * c, -c]), jnp.stack([g, 2 * g, -g])
 
     def spread_fn(c):
-        return gpu_kernels.spread(u, c, fine_shape, key)
+        return triton.spread(u, c, fine_shape, key)
 
     def interp_fn(g, weights):
-        return gpu_kernels.interp(u, g, weights, fine_shape, key, True, True)
+        return triton.interp(u, g, weights, fine_shape, key, True, True)
 
     size = int(np.prod(fine_shape))
     assert _gpu_kernel_calls(jax.vmap(spread_fn), batched_c) == [([(6, size)], 1)]
@@ -193,12 +193,12 @@ def test_vmap_over_grids_matches_unbatched():
     """The batched kernel reduces the position gradient within each batch member."""
     fine_shape = FINE_SHAPES[0]
     kernel = _kernel(fine_shape)
-    key = gpu_kernels.make_kernel_key(kernel)
+    key = triton.make_kernel_key(kernel)
     u, weights, g = _fine_problem(fine_shape, 150, 2, seed=4)
     _, batched_weights, batched_g = _fine_problem(fine_shape, 150, 2, seed=5, batch=(3,))
 
     def interp_fn(g, weights):
-        return gpu_kernels.interp(u, g, weights, fine_shape, key, True, True)
+        return triton.interp(u, g, weights, fine_shape, key, True, True)
 
     for in_axes, args in [
         ((0, 0), (batched_g, batched_weights)),
@@ -215,7 +215,7 @@ def test_vmap_over_grids_matches_unbatched():
             assert _relative_error(u_bar[b], expected_u_bar) <= 1e-12
 
     u, batched_c, _ = _fine_problem(fine_shape, 30, 2, seed=6, batch=(3,))
-    grids = jax.vmap(lambda c: gpu_kernels.spread(u[0], c, fine_shape, key))(batched_c)
+    grids = jax.vmap(lambda c: triton.spread(u[0], c, fine_shape, key))(batched_c)
     for b in range(3):
         expected = spread(u[0], batched_c[b], fine_shape, kernel)
         assert _relative_error(grids[b], expected) <= 1e-12
@@ -224,14 +224,14 @@ def test_vmap_over_grids_matches_unbatched():
 def test_empty_points_under_vmap():
     """A vmap over strengths or grids with no points launches nothing and gives zeros."""
     fine_shape = FINE_SHAPES[0]
-    key = gpu_kernels.make_kernel_key(_kernel(fine_shape))
+    key = triton.make_kernel_key(_kernel(fine_shape))
     u, c, g = _fine_problem(fine_shape, 0, 2, seed=7, batch=(3,))
 
     def spread_fn(c):
-        return gpu_kernels.spread(u[0], c, fine_shape, key)
+        return triton.spread(u[0], c, fine_shape, key)
 
     def interp_fn(g, weights):
-        return gpu_kernels.interp(u[0], g, weights, fine_shape, key, True, True)
+        return triton.interp(u[0], g, weights, fine_shape, key, True, True)
 
     assert _gpu_kernel_calls(jax.vmap(spread_fn), c) == []
     assert _gpu_kernel_calls(jax.vmap(interp_fn), g, c) == []
@@ -279,11 +279,11 @@ def _assert_trees_close(actual, expected, tolerance):
 @pytest.mark.parametrize("fine_shape", FINE_SHAPES)
 def test_spread_jvp_matches_pure_jax(fine_shape, moving):
     kernel = _kernel(fine_shape)
-    key = gpu_kernels.make_kernel_key(kernel)
+    key = triton.make_kernel_key(kernel)
     u, c, _ = _fine_problem(fine_shape, 30, 2, seed=12)
     directions = _directions((u, c), 3, seed=13)
     actual = _jvp_in(
-        lambda u, c: gpu_kernels.spread(u, c, fine_shape, key),
+        lambda u, c: triton.spread(u, c, fine_shape, key),
         (u, c),
         moving,
         directions,
@@ -307,7 +307,7 @@ INTERP_JVP_CASES = [
 @pytest.mark.parametrize("fine_shape", FINE_SHAPES)
 def test_interp_jvp_matches_pure_jax(fine_shape, values, positions, moving):
     kernel = _kernel(fine_shape)
-    key = gpu_kernels.make_kernel_key(kernel)
+    key = triton.make_kernel_key(kernel)
     # Not a multiple of the block size: the last program has masked lanes
     u, weights, g = _fine_problem(fine_shape, 150, 2, seed=14)
     primals = (u, g, weights) if positions else (u, g)
@@ -320,7 +320,7 @@ def test_interp_jvp_matches_pure_jax(fine_shape, values, positions, moving):
         return (values_out if values else None), u_bar
 
     def kernels(u, g, weights=None):
-        return gpu_kernels.interp(u, g, weights, fine_shape, key, values, positions)
+        return triton.interp(u, g, weights, fine_shape, key, values, positions)
 
     actual = _jvp_in(kernels, primals, moving, directions)
     expected = _jvp_in(reference, primals, moving, directions)
@@ -331,7 +331,7 @@ def test_tangent_kernels_specialized_on_symbolic_zeros():
     """A symbolic-zero tangent never reaches a tangent kernel, nor does a primal operand
     that only it would multiply."""
     fine_shape, ndim = FINE_SHAPES[0], 2
-    key = gpu_kernels.make_kernel_key(_kernel(fine_shape))
+    key = triton.make_kernel_key(_kernel(fine_shape))
     u, c, g = _fine_problem(fine_shape, 150, 2, seed=16)
 
     def tangent_inputs(fn, primals, moving):
@@ -344,10 +344,10 @@ def test_tangent_kernels_specialized_on_symbolic_zeros():
         return len(eqn.invars)
 
     def spread_fn(u, c):
-        return gpu_kernels.spread(u, c, fine_shape, key)
+        return triton.spread(u, c, fine_shape, key)
 
     def interp_fn(u, g, weights):
-        return gpu_kernels.interp(u, g, weights, fine_shape, key, True, True)
+        return triton.interp(u, g, weights, fine_shape, key, True, True)
 
     # Per axis u; tu, c, tc and the output buffer
     assert tangent_inputs(spread_fn, (u, c), (True, True)) == ndim + 4
@@ -366,7 +366,7 @@ def test_jvp_and_vmap_over_strengths_compose():
     pure JAX."""
     fine_shape = FINE_SHAPES[0]
     kernel = _kernel(fine_shape)
-    key = gpu_kernels.make_kernel_key(kernel)
+    key = triton.make_kernel_key(kernel)
     u, c, g = _fine_problem(fine_shape, 30, 2, seed=18, batch=(3,))
     u = u[0]
     (tu,) = _directions((u,), 1, seed=19)
@@ -374,7 +374,7 @@ def test_jvp_and_vmap_over_strengths_compose():
     tc, tg = _directions((c, g), 1, seed=20)
     tc, tg = tc[0], tg[0]
 
-    kernel_spread = partial(gpu_kernels.spread, fine_shape=fine_shape)
+    kernel_spread = partial(triton.spread, fine_shape=fine_shape)
 
     def spread_fns(spread_fn):
         jvp_of_vmap = jax.jvp(jax.vmap(spread_fn, in_axes=(None, 0)), (u, c), (tu, tc))
@@ -415,7 +415,7 @@ def test_jvp_and_vmap_over_strengths_compose():
         return spread_bwd(u, weights, g, kernel)[::-1]
 
     def kernels(u, g, weights):
-        return gpu_kernels.interp(u, g, weights, fine_shape, key, True, True)
+        return triton.interp(u, g, weights, fine_shape, key, True, True)
 
     _assert_trees_close(interp_fns(kernels), interp_fns(reference), 1e-12)
 
@@ -433,7 +433,7 @@ DISPATCH_CASES = [
     ((64, 64), np.float32, 1e-4, 1.25),
     ((16, 15, 14), np.float32, 1e-4, 1.25),
 ]
-ENABLE_GPU_KERNELS = {"pure": False, "full": True, "bwd": {"bwd": True}}
+ENABLE_TRITON = {"pure": False, "full": True, "bwd": {"bwd": True}}
 
 
 def _points(shape, num, seed, dtype, batch=()):
@@ -461,7 +461,7 @@ def _nufft1_vjp(positions, strengths, pixel_size, cotangent, shape, eps, sigma, 
             pixel_size=pixel_size,
             eps=eps,
             upsample_factor=sigma,
-            enable_gpu_kernels=ENABLE_GPU_KERNELS[mode],
+            enable_triton=ENABLE_TRITON[mode],
         )
 
     spectrum, vjp = jax.vjp(fn, positions, strengths, pixel_size)
@@ -478,7 +478,7 @@ def _nufft2_vjp(positions, spectrum, pixel_size, cotangent, shape, eps, sigma, m
             pixel_size=pixel_size,
             eps=eps,
             upsample_factor=sigma,
-            enable_gpu_kernels=ENABLE_GPU_KERNELS[mode],
+            enable_triton=ENABLE_TRITON[mode],
         )
 
     values, vjp = jax.vjp(fn, positions, spectrum, pixel_size)
@@ -504,7 +504,7 @@ def _assert_matches(actual, expected, positions, dtype):
 @pytest.mark.parametrize("batch", [(), (3,)])
 @pytest.mark.parametrize("mode", ["full", "bwd"])
 @pytest.mark.parametrize("shape, dtype, eps, sigma", DISPATCH_CASES)
-def test_gpu_kernels_nufft1_matches_pure_jax(
+def test_triton_nufft1_matches_pure_jax(
     shape, dtype, eps, sigma, mode, batch, spread_method
 ):
     positions = _points(shape, 300, seed=0, dtype=dtype)
@@ -522,7 +522,7 @@ def test_gpu_kernels_nufft1_matches_pure_jax(
 @pytest.mark.parametrize("batch", [(), (3,)])
 @pytest.mark.parametrize("mode", ["full", "bwd"])
 @pytest.mark.parametrize("shape, dtype, eps, sigma", DISPATCH_CASES)
-def test_gpu_kernels_nufft2_matches_pure_jax(
+def test_triton_nufft2_matches_pure_jax(
     shape, dtype, eps, sigma, mode, batch, spread_method
 ):
     positions = _points(shape, 300, seed=3, dtype=dtype)
@@ -561,12 +561,12 @@ def test_vmap_over_point_sets(shape, spread_method):
             assert _relative_error(e, a) <= 1e-12
 
 
-def _loss(positions, strengths, spectrum, pixel_size, shape, enable_gpu_kernels):
+def _loss(positions, strengths, spectrum, pixel_size, shape, enable_triton):
     kwargs = dict(
         pixel_size=pixel_size,
         eps=1e-9,
         upsample_factor=2.0,
-        enable_gpu_kernels=enable_gpu_kernels,
+        enable_triton=enable_triton,
     )
     type1 = im.dispatch_nufft1(positions, strengths, shape, **kwargs)
     type2 = im.dispatch_nufft2(positions, spectrum, shape, **kwargs)
@@ -576,16 +576,16 @@ def _loss(positions, strengths, spectrum, pixel_size, shape, enable_gpu_kernels)
 
 @requires_gpu
 @pytest.mark.parametrize("shape", [(8, 6), (5, 7, 6)])
-def test_gpu_kernels_empty_points(shape, spread_method):
+def test_triton_empty_points(shape, spread_method):
     ndim = len(shape)
     spectrum = _spectrum(shape, seed=11, dtype=np.float64)
     value_and_grad = {
-        enable_gpu_kernels: jax.value_and_grad(
-            partial(_loss, shape=shape, enable_gpu_kernels=enable_gpu_kernels),
+        enable_triton: jax.value_and_grad(
+            partial(_loss, shape=shape, enable_triton=enable_triton),
             argnums=(0, 1, 2, 3),
             has_aux=True,
         )
-        for enable_gpu_kernels in (False, True)
+        for enable_triton in (False, True)
     }
 
     empty = (jnp.zeros((0, ndim)), jnp.zeros(0), spectrum, jnp.asarray(PIXEL_SIZE))
@@ -614,8 +614,8 @@ def test_gpu_kernels_empty_points(shape, spread_method):
     # Under a vmap over strengths and spectra, the positions shared
     batched = (empty[0], jnp.zeros((3, 0)), jnp.stack([spectrum] * 3), empty[3])
     vmapped = {
-        enable_gpu_kernels: jax.vmap(fn, in_axes=(None, 0, 0, None))
-        for enable_gpu_kernels, fn in value_and_grad.items()
+        enable_triton: jax.vmap(fn, in_axes=(None, 0, 0, None))
+        for enable_triton, fn in value_and_grad.items()
     }
     assert _gpu_kernel_calls(vmapped[True], *batched) == []
     actual, expected = (jax.tree.leaves(vmapped[k](*batched)) for k in (True, False))
@@ -636,14 +636,14 @@ def test_auto_ignores_backend(monkeypatch):
     monkeypatch.setattr(nufft_api, "make_pswf_kernel", make_pswf_kernel)
     shape, num = (16, 15), 10
     positions = _points(shape, num, seed=43, dtype=np.float32)
-    for enable_gpu_kernels in (False, True, {"fwd": True, "bwd": False}):
+    for enable_triton in (False, True, {"fwd": True, "bwd": False}):
         im.dispatch_nufft1(
             positions,
             jnp.ones(num, np.float32),
             shape,
             pixel_size=PIXEL_SIZE,
             eps=1e-4,
-            enable_gpu_kernels=enable_gpu_kernels,
+            enable_triton=enable_triton,
         )
     assert len(picks) == 3 and len(set(picks)) == 1
 
@@ -690,7 +690,7 @@ def _hvp_directions(primals, seed, n_directions=None):
     return tuple(draw(p) for p in primals)
 
 
-def _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels):
+def _hvp_loss(transform, shape, eps, sigma, target, enable_triton):
     dispatch = im.dispatch_nufft1 if transform == 1 else im.dispatch_nufft2
 
     def loss(positions, data, pixel_size):
@@ -701,18 +701,16 @@ def _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels):
             pixel_size=pixel_size,
             eps=eps,
             upsample_factor=sigma,
-            enable_gpu_kernels=enable_gpu_kernels,
+            enable_triton=enable_triton,
         )
         return jnp.vdot(out - target, out - target).real
 
     return loss
 
 
-@partial(
-    jax.jit, static_argnames=("transform", "shape", "eps", "sigma", "enable_gpu_kernels")
-)
-def _hvp(primals, directions, target, transform, shape, eps, sigma, enable_gpu_kernels):
-    loss = _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels)
+@partial(jax.jit, static_argnames=("transform", "shape", "eps", "sigma", "enable_triton"))
+def _hvp(primals, directions, target, transform, shape, eps, sigma, enable_triton):
+    loss = _hvp_loss(transform, shape, eps, sigma, target, enable_triton)
     return jax.jvp(jax.grad(loss, argnums=(0, 1, 2)), primals, directions)
 
 
@@ -720,14 +718,14 @@ def _hvp(primals, directions, target, transform, shape, eps, sigma, enable_gpu_k
 @pytest.mark.parametrize("batch", [(), (2,)])
 @pytest.mark.parametrize("transform", [1, 2])
 @pytest.mark.parametrize("shape, dtype, eps, sigma", HVP_CASES)
-def test_gpu_kernels_hvp_matches_pure_jax(
+def test_triton_hvp_matches_pure_jax(
     shape, dtype, eps, sigma, transform, batch, spread_method
 ):
     primals, target = _hvp_problem(transform, shape, dtype, seed=30, batch=batch)
     directions = _hvp_directions(primals, seed=31)
     kwargs = dict(transform=transform, shape=shape, eps=eps, sigma=sigma)
-    expected = _hvp(primals, directions, target, **kwargs, enable_gpu_kernels=False)
-    actual = _hvp(primals, directions, target, **kwargs, enable_gpu_kernels=True)
+    expected = _hvp(primals, directions, target, **kwargs, enable_triton=False)
+    actual = _hvp(primals, directions, target, **kwargs, enable_triton=True)
     tolerance = 1e-4 if dtype == np.float32 else 1e-10
     (grads, hvps), (expected_grads, expected_hvps) = actual, expected
     _assert_trees_close(
@@ -748,15 +746,15 @@ def test_gpu_kernels_hvp_matches_pure_jax(
 @requires_gpu
 @pytest.mark.parametrize("transform", [1, 2])
 @pytest.mark.parametrize("argnum", [0, 1, 2])
-def test_gpu_kernels_hvp_in_one_argument(transform, argnum):
+def test_triton_hvp_in_one_argument(transform, argnum):
     """The other arguments are constants: their tangents reach the rules as symbolic
     zeros."""
     shape, dtype, eps, sigma = HVP_CASES[0]
     primals, target = _hvp_problem(transform, shape, dtype, seed=32)
     (direction,) = _hvp_directions(primals[argnum : argnum + 1], seed=33)
 
-    def hvp(enable_gpu_kernels):
-        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels)
+    def hvp(enable_triton):
+        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_triton)
 
         def loss_in_one(x):
             return loss(*primals[:argnum], x, *primals[argnum + 1 :])
@@ -770,17 +768,17 @@ def test_gpu_kernels_hvp_in_one_argument(transform, argnum):
 
 @requires_gpu
 @pytest.mark.parametrize("transform", [1, 2])
-def test_gpu_kernels_linearize_value_and_grad(transform):
+def test_triton_linearize_value_and_grad(transform):
     """`jax.linearize` keeps the primal: its tangent map runs the tangent kernels only."""
     shape, dtype, eps, sigma = HVP_CASES[0]
     primals, target = _hvp_problem(transform, shape, dtype, seed=34)
     directions = _hvp_directions(primals, seed=35)
     results = {}
-    for enable_gpu_kernels in (False, True):
-        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels)
+    for enable_triton in (False, True):
+        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_triton)
         value_and_grad = jax.value_and_grad(loss, argnums=(0, 1, 2))
         out, tangent_map = jax.linearize(value_and_grad, *primals)
-        results[enable_gpu_kernels] = (out, tangent_map(*directions))
+        results[enable_triton] = (out, tangent_map(*directions))
     names = _gpu_kernel_names(tangent_map, *directions)
     assert names == [n for n in HVP_KERNELS[transform] if n.endswith("_tangent")]
     _assert_trees_close(results[True], results[False], 1e-10)
@@ -788,15 +786,15 @@ def test_gpu_kernels_linearize_value_and_grad(transform):
 
 @requires_gpu
 @pytest.mark.parametrize("transform", [1, 2])
-def test_gpu_kernels_vmap_hvp_one_launch(transform):
+def test_triton_vmap_hvp_one_launch(transform):
     """Five HVPs at one point: each tangent kernel launches once with all five
     directions, on one grid axis."""
     shape, dtype, eps, sigma = HVP_CASES[0]
     primals, target = _hvp_problem(transform, shape, dtype, seed=36)
     directions = _hvp_directions(primals, seed=37, n_directions=5)
 
-    def hvp(enable_gpu_kernels):
-        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels)
+    def hvp(enable_triton):
+        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_triton)
         grad = jax.grad(loss, argnums=(0, 1, 2))
         return lambda v: jax.jvp(grad, primals, v)[1]
 
@@ -822,7 +820,7 @@ def test_gpu_kernels_vmap_hvp_one_launch(transform):
 @requires_gpu
 @pytest.mark.parametrize("transform", [1, 2])
 @pytest.mark.parametrize("n_directions, n_chunks", [(None, 1), (12, 1), (13, 2)])
-def test_gpu_kernels_hvp_launch_count(transform, n_directions, n_chunks):
+def test_triton_hvp_launch_count(transform, n_directions, n_chunks):
     """One HVP launches each primal kernel and its tangent kernel once; a batch of
     directions beyond `MAX_JVP_DIRECTIONS` splits into chunks. Values as pure JAX."""
     assert _internal.MAX_JVP_DIRECTIONS == 12
@@ -830,8 +828,8 @@ def test_gpu_kernels_hvp_launch_count(transform, n_directions, n_chunks):
     primals, target = _hvp_problem(transform, shape, dtype, seed=38)
     directions = _hvp_directions(primals, seed=39, n_directions=n_directions)
 
-    def hvp(enable_gpu_kernels):
-        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_gpu_kernels)
+    def hvp(enable_triton):
+        loss = _hvp_loss(transform, shape, eps, sigma, target, enable_triton)
         grad = jax.grad(loss, argnums=(0, 1, 2))
         one = lambda v: jax.jvp(grad, primals, v)[1]
         return one if n_directions is None else jax.vmap(one)
@@ -850,7 +848,7 @@ def test_gpu_kernels_hvp_launch_count(transform, n_directions, n_chunks):
 
 @requires_gpu
 @pytest.mark.parametrize("transform", [1, 2])
-def test_gpu_kernels_hvp_under_vmap(transform):
+def test_triton_hvp_under_vmap(transform):
     """HVPs under a `jax.vmap` over point sets, and over data with the positions
     shared."""
     shape, dtype, eps, sigma = HVP_CASES[0]
@@ -858,8 +856,8 @@ def test_gpu_kernels_hvp_under_vmap(transform):
     positions = _points(shape, 300, seed=41, dtype=dtype, batch=(3,))
     directions = _hvp_directions((positions, *primals[1:]), seed=42)
 
-    def hvps(enable_gpu_kernels):
-        loss = _hvp_loss(transform, shape, eps, sigma, target[0], enable_gpu_kernels)
+    def hvps(enable_triton):
+        loss = _hvp_loss(transform, shape, eps, sigma, target[0], enable_triton)
         grad = jax.grad(loss, argnums=(0, 1, 2))
         hvp = lambda p, v: jax.jvp(grad, p, v)
         point_sets = jax.vmap(hvp, in_axes=((0, 0, None), (0, 0, None)))(
@@ -879,7 +877,7 @@ def test_gpu_kernels_hvp_under_vmap(transform):
 @pytest.mark.parametrize("transform", [1, 2])
 @pytest.mark.parametrize("ndim", [2, 3])
 @pytest.mark.parametrize(
-    "enable_gpu_kernels",
+    "enable_triton",
     [
         False,
         pytest.param({"bwd": True}, marks=requires_gpu),
@@ -887,7 +885,7 @@ def test_gpu_kernels_hvp_under_vmap(transform):
     ],
 )
 def test_gradients_under_shard_map_match_unsharded(
-    transform, ndim, enable_gpu_kernels, spread_method
+    transform, ndim, enable_triton, spread_method
 ):
     """A batch of point sets split over every device, type 1's strengths or type 2's
     grid shared, with `check_vma=True`: the shared inputs' cotangents are summed over
@@ -900,7 +898,7 @@ def test_gradients_under_shard_map_match_unsharded(
     positions = jnp.asarray(rng.uniform(-5, 5, (2 * n_devices, m, ndim)))
     strengths = jnp.asarray(rng.normal(size=m))
     spectrum = jnp.fft.rfftn(jnp.asarray(rng.normal(size=shape)))
-    kwargs = dict(eps=1e-8, enable_gpu_kernels=enable_gpu_kernels)
+    kwargs = dict(eps=1e-8, enable_triton=enable_triton)
 
     def loss(shared, positions):
         def one(p):
@@ -959,7 +957,7 @@ def _spread_problem(fine_shape, dtype, eps, clustered, batch=(), num=5000, seed=
     return (
         jnp.asarray(u, dtype),
         jnp.asarray(c, dtype),
-        gpu_kernels.make_kernel_key(kernel),
+        triton.make_kernel_key(kernel),
     )
 
 
@@ -980,7 +978,7 @@ def test_subprob_spread_matches_nupts_driven(
 ):
     u, c, key = _spread_problem(fine_shape, dtype, eps, clustered)
     expected, actual = _nupts_driven_and_subprob(
-        monkeypatch, gpu_kernels._spread, u, c, fine_shape, key
+        monkeypatch, triton._spread, u, c, fine_shape, key
     )
     assert actual.shape == expected.shape and actual.dtype == expected.dtype
     assert _relative_error(actual, expected) <= (1e-5 if dtype == np.float32 else 1e-12)
@@ -992,7 +990,7 @@ def test_subprob_spread_under_vmap(monkeypatch, in_axes):
     fine_shape = (18, 16, 20)
     batch = (2, 3) if in_axes == "nested" else (3,)
     u, c, key = _spread_problem(fine_shape, np.float64, 1e-6, False, batch, num=700)
-    fn = partial(gpu_kernels._spread, fine_shape=fine_shape, kernel_key=key)
+    fn = partial(triton._spread, fine_shape=fine_shape, kernel_key=key)
     if in_axes == "nested":
         fn = jax.vmap(jax.vmap(fn))
     else:
@@ -1007,7 +1005,7 @@ def test_subprob_spread_under_empty_vmap(monkeypatch):
     _use_spread_method(monkeypatch, "subprob")
     fine_shape = (18, 16, 20)
     u, c, key = _spread_problem(fine_shape, np.float64, 1e-6, False, (0,), num=700)
-    fn = partial(gpu_kernels._spread, fine_shape=fine_shape, kernel_key=key)
+    fn = partial(triton._spread, fine_shape=fine_shape, kernel_key=key)
     assert jax.vmap(fn)(u, c).shape == (0, c.shape[1], *fine_shape)
 
 
@@ -1023,7 +1021,7 @@ def _tangent_problem(fine_shape, dtype, eps, clustered, batch=(), num=5000, seed
 def _tangent(u, c, tu, tc, fine_shape, kernel_key):
     nonzero = (tu is not None, tc is not None)
     tangents = tuple(t for t in (tu, tc) if t is not None)
-    return gpu_kernels._spread_tangent(u, c, tangents, nonzero, fine_shape, kernel_key)
+    return triton._spread_tangent(u, c, tangents, nonzero, fine_shape, kernel_key)
 
 
 @requires_gpu
@@ -1079,7 +1077,7 @@ def test_subprob_hvp_runs_no_nupts_driven_spread(monkeypatch):
 
     def loss(positions, strengths):
         spectrum = im.dispatch_nufft1(
-            positions, strengths, shape, pixel_size=PIXEL_SIZE, enable_gpu_kernels=True
+            positions, strengths, shape, pixel_size=PIXEL_SIZE, enable_triton=True
         )
         return jnp.sum(jnp.abs(spectrum) ** 2)
 
@@ -1127,7 +1125,7 @@ def test_subprob_nufft_is_finufft_approximation(monkeypatch, shape, dtype, eps, 
     approx, _ = _finufft_half_grid(positions, strengths, shape, **finufft_kwargs)
     approx_values = _finufft_values(positions, spectrum, shape, **finufft_kwargs)
     kwargs = dict(
-        pixel_size=PIXEL_SIZE, eps=eps, upsample_factor=sigma, enable_gpu_kernels=True
+        pixel_size=PIXEL_SIZE, eps=eps, upsample_factor=sigma, enable_triton=True
     )
     native = im.dispatch_nufft1(
         jnp.asarray(positions), jnp.asarray(strengths), shape, **kwargs
@@ -1178,7 +1176,7 @@ def test_subprob_derivatives_match_jax_finufft(monkeypatch, shape, transform):
         jnp.ones_like(data),
     )
     kwargs = dict(
-        pixel_size=PIXEL_SIZE, eps=1e-12, upsample_factor=2.0, enable_gpu_kernels=True
+        pixel_size=PIXEL_SIZE, eps=1e-12, upsample_factor=2.0, enable_triton=True
     )
 
     def loss(positions, data):
