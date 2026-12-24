@@ -14,35 +14,35 @@ if hasattr(typing, "GENERATING_DOCUMENTATION"):
 
     class BoolLike:  # pyright: ignore[reportRedeclaration]
         """A type hint for a python `bool` or a
-        JAX/numpy boolean scalar.
+        JAX/numpy boolean array.
         """
 
         pass
 
     class ComplexLike:  # pyright: ignore[reportRedeclaration]
         """A type hint for a python `complex` or a
-        JAX/numpy complex scalar.
+        JAX/numpy complex array.
         """
 
         pass
 
     class FloatLike:  # pyright: ignore[reportRedeclaration]
         """A type hint for a python `float` or a
-        JAX/numpy float scalar.
+        JAX/numpy float array.
         """
 
         pass
 
     class InexactLike:  # pyright: ignore[reportRedeclaration]
         """A type hint for a python `float` / `complex`, or a
-        JAX/numpy float / complex scalar.
+        JAX/numpy float / complex array.
         """
 
         pass
 
     class IntLike:  # pyright: ignore[reportRedeclaration]
         """A type hint for a python `int`, or a
-        JAX/numpy integer scalar.
+        JAX/numpy integer array.
         """
 
         pass

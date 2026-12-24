@@ -52,12 +52,12 @@ class AbstractVolumeParametrization(eqx.Module, strict=True):
     "Volumes" and "scattering potentials" in cryoJAX are synonymous.
 
     !!! info
-        In, `cryojax`, potentials should be built in units of *inverse length squared*,
+        In `cryojax`, potentials should be built in units of *inverse length squared*,
         $[L]^{-2}$. This rescaled potential is defined to be
 
         $$U(\\mathbf{r}) = \\frac{m_0 e}{2 \\pi \\hbar^2} V(\\mathbf{r}),$$
 
-        where $V$ is the electrostatic potential energy, $\\mathbf{r}$ is a positional
+        where $V$ is the electrostatic potential, $\\mathbf{r}$ is a positional
         coordinate, $m_0$ is the electron rest mass, and $e$ is the electron charge.
 
         For a single atom, this rescaled potential has the advantage that under usual
@@ -100,7 +100,7 @@ class AbstractVolumeParametrization(eqx.Module, strict=True):
         [`cryojax.simulator.AbstractVolumeRepresentation`][] for imaging.
 
         Users looking to create custom volumes often won't implement this function
-        directly, but rather will implement the
+        directly, but rather will implement
         a [`cryojax.simulator.AbstractVolumeRepresentation`][] subclass.
         Implementing a [`cryojax.simulator.AbstractVolumeParametrization`][]
         is useful when there is a distinction between how exactly to parametrize
@@ -150,6 +150,7 @@ class AbstractAtomVolume(AbstractVolumeRepresentation, strict=True):
 
     @abc.abstractmethod
     def translate_to_pose(self, pose: AbstractPose) -> Self:
+        """Return a new volume with the atoms translated by the pose's offsets."""
         raise NotImplementedError
 
 
@@ -158,23 +159,25 @@ class AbstractVoxelVolume(AbstractVolumeRepresentation, strict=True):
 
     !!! info
 
-        If you are using a `volume` in a voxel representation
-        pass, the voxel size *must* be passed as the
+        If you are using a `volume` in a voxel representation,
+        the voxel size *must* be passed as the
         `pixel_size` argument, e.g.
 
         ```python
         import cryojax.simulator as cxs
         from cryojax.io import read_array_from_mrc
 
-        real_voxel_grid, voxel_size = read_array_from_mrc("example.mrc")
+        real_voxel_grid, voxel_size = read_array_from_mrc(
+            "example.mrc", loads_grid_spacing=True
+        )
         volume = cxs.FourierVoxelGridVolume.from_real_voxel_grid(real_voxel_grid)
         ...
         config = cxs.BasicImageConfig(shape, pixel_size=voxel_size, ...)
         ```
 
         If this is not done, the resulting
-        image will be incorrect and *not* rescaled to the specified
-        to the different pixel size.
+        image will be incorrect and *not* rescaled to the
+        different pixel size.
     """
 
     values: eqx.AbstractVar[Inexact[Array, "..."]]

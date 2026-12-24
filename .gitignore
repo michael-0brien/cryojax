@@ -1,5 +1,7 @@
 # generate-starfile-and-mrcs tutorial generated data
 docs/examples/outputs/
+# downloaded by the example notebooks
+docs/examples/data/5w0s.pdb
 .coverage
 tests/outputs/
 .venv/
@@ -14,5 +16,7 @@ tests/outputs/
 build/
 dist/
 site/
+.cache/
+docs/superpowers/
 __pycache__
 *.lock

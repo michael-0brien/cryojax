@@ -266,7 +266,7 @@ def make_image_model(
     - [`cryojax.simulator.ProjectionImageModel`][] if no `transfer_theory`
     is specified.
     - [`cryojax.simulator.LinearImageModel`][] if a `transfer_theory`
-    is specified and `quantity_mode = None`.
+    is specified and `quantity_mode = 'none'`.
     - [`cryojax.simulator.ContrastImageModel`][],
     [`cryojax.simulator.IntensityImageModel`][], or
     [`cryojax.simulator.ElectronCountsImageModel`][] depending on
@@ -446,7 +446,7 @@ def load_tabulated_volume(
 
     **Returns:**
 
-    A [`cryojax.simulator.AbstractVoxelVolume`][] with exact type
+    A [`cryojax.simulator.AbstractAtomVolume`][] with exact type
     equal to `output_type`.
     """  # noqa: E501
     if isinstance(path_or_mmdf, (str, pathlib.Path)):
@@ -576,7 +576,7 @@ def suggest_n_spread(
         anyway (you already need to know the volume's type to call this):
 
         ```python
-        import jax
+        import equinox as eqx
         import cryojax.simulator as cxs
 
         volume = cxs.load_tabulated_volume(
@@ -585,7 +585,7 @@ def suggest_n_spread(
         n_spread = cxs.suggest_n_spread(volume, pixel_size)
         integrator = cxs.GaussianMixtureProjection(n_spread=n_spread)
 
-        image_model = jax.jit(make_image_model)(
+        image_model = eqx.filter_jit(cxs.make_image_model)(
             volume=volume, volume_integrator=integrator, ...
         )
         ```
@@ -691,7 +691,7 @@ def render_voxel_volume(
         [`cryojax.simulator.GaussianFourierVolume`][].
     - `render_fn`:
         A [`cryojax.simulator.AbstractVolumeRenderFn`][] that
-        accepts `atom_volume` as input. Choose
+        accepts `atom_volume` as input, with a cubic `shape`. Choose
         [`cryojax.simulator.AutoVolumeRenderFn`][] to
         auto-select a method from existing cryoJAX
         implementations.

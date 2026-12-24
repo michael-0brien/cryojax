@@ -7,10 +7,18 @@ from ..jax_util import NDArrayLike
 def convert_quaternion_to_euler_angles(
     wxyz: Float[NDArrayLike, "4"], convention: str = "zyz", extrinsic: bool = True
 ) -> Float[Array, "3"]:
-    """Convert a quaternion to a sequence of euler angles about an extrinsic
-    coordinate system.
+    """Convert a quaternion to a sequence of euler angles, in degrees, about an
+    extrinsic or intrinsic coordinate system.
 
     Adapted from https://github.com/chrisflesher/jax-scipy-spatial/.
+
+    **Arguments:**
+
+    - `wxyz`: The quaternion, scalar first.
+    - `convention`: A proper euler convention such as `"zyz"`, whose first and
+        last axes are equal.
+    - `extrinsic`: If `True`, rotations are about the fixed axes; otherwise
+        about the rotating axes.
     """
     if len(convention) != 3 or not all([axis in ["x", "y", "z"] for axis in convention]):
         raise ValueError(
