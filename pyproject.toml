@@ -34,7 +34,7 @@ dev = [
     "pre-commit"
 ]
 triton-kernels = [
-    "jax-triton>=0.5.0; sys_platform == 'linux'"
+    "jax-triton>=0.5.0; sys_platform == 'linux' and python_version >= '3.12'"
 ]
 jax-finufft = [
     "jax-finufft>=1.2.0"

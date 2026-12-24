@@ -40,7 +40,7 @@ Also, note that [`cryojax.jax_util.maybe_error_if`][] is public API so that deve
 
 ## How do I use cryoJAX's GPU kernels?
 
-On NVIDIA GPUs, cryoJAX can spread gaussians ([`cryojax.simulator.GaussianMixtureProjection`][] with `n_spread`) and run non-uniform FFTs ([`cryojax.simulator.GaussianFourierProjection`][]) with its own GPU kernels, written in [Triton](https://triton-lang.org). These mostly cut the memory and run time of gradients. Install them on Linux with `pip install "cryojax[triton-kernels]"`, then enable them per class with `enable_gpu_kernels`,
+On NVIDIA GPUs, cryoJAX can spread gaussians ([`cryojax.simulator.GaussianMixtureProjection`][] with `n_spread`) and run non-uniform FFTs ([`cryojax.simulator.GaussianFourierProjection`][]) with its own GPU kernels, written in [Triton](https://triton-lang.org). These mostly cut the memory and run time of gradients. Install them on Linux with Python 3.12 or later with `pip install "cryojax[triton-kernels]"`, then enable them per class with `enable_gpu_kernels`,
 
 ```python
 volume_integrator = cxs.GaussianMixtureProjection(
