@@ -769,16 +769,11 @@ class ElectronCountsImageModel(AbstractPhysicalImageModel, strict=True):
             if self.translate_mode == "fft":
                 fourier_intensity = self._phase_shift_translate(fourier_intensity)
             # ... now measure the detector readout
-            fourier_detector_readout = self.detector.sample_counts(
+            return self.detector.sample_counts(
                 keys[2],
                 fourier_intensity,
                 self.image_config,
-            )
-
-            return (
-                jnp.fft.irfftn(fourier_detector_readout, s=self.image_config.padded_shape)
-                if outputs_real_space
-                else fourier_detector_readout
+                outputs_real_space=outputs_real_space,
             )
 
 
