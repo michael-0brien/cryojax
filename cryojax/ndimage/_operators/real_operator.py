@@ -16,9 +16,18 @@ from ...jax_util import FloatLike, NDArrayLike
 
 
 class AbstractRealOperator(eqx.Module, strict=True):
-    """Base class for functions of position, in units of inverse area up to a
-    scale factor. Operators compose with `+`, `-` and `*`. Subclasses define their
-    parameters as fields and implement `__call__`.
+    """
+    The base class for all real operators.
+
+    By convention, operators should be defined to
+    have units of inverse area (up to a scale factor).
+    Operators compose with `+`, `-` and `*`.
+
+    To create a subclass,
+
+    1. Include the necessary parameters in
+       the class definition.
+    2. Overwrite the `__call__` method.
     """
 
     spatial_dims: eqx.AbstractClassVar[list[int]]
@@ -111,7 +120,7 @@ class _ProductRealOperator(AbstractRealOperator, strict=True):
 
 
 class RealGaussian(AbstractRealOperator, strict=True):
-    """A normalized gaussian in real space,
+    """This operator is a normalized gaussian in real space
 
     $$g(\\mathbf{r}) = \\frac{\\kappa}{(2\\pi \\sigma^2)^{d/2}}
     \\exp(- |\\mathbf{r} - \\mathbf{r}_0|^2 / 2 \\sigma^2),$$

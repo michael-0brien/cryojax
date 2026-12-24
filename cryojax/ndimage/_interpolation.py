@@ -131,8 +131,11 @@ def map_frequencies(
     """Interpolate the fourier transform of a *real* 2D image or 3D volume, at
     arbitrary frequencies.
 
-    Values at negative `q_x`, which the half-space transform does not store, are
-    recovered by Friedel symmetry.
+    A real signal's fourier transform is only stored in the half space, since the
+    other half is redundant. Negative `q_x` is therefore not stored --- but its
+    value is still exactly known, from the transform's symmetries, and this
+    function recovers it. That matters: roughly a fifth of the frequencies of a
+    rotated grid are negative in `q_x`.
 
     **Arguments:**
 

@@ -10,7 +10,11 @@ from .transfer_function import AbstractCTF
 
 
 class AbstractTransferTheory(eqx.Module, strict=True):
-    """Applies a CTF to propagate to the detector plane."""
+    """A transfer theory. This class
+    propagates the fourier spectrum of the object from a plane directly below it to
+    the plane of the detector. In the weak-phase approximation, it computes a
+    noiseless cryo-EM image from a 2D projection.
+    """
 
     ctf: eqx.AbstractVar[AbstractCTF]
 
@@ -39,7 +43,7 @@ class ContrastTransferTheory(AbstractTransferTheory, strict=True):
         - `ctf`: The contrast transfer function model.
         - `envelope`: The envelope function of the optics model.
         - `amplitude_contrast_ratio`: The amplitude contrast ratio, in `[0, 1)`.
-        - `phase_shift`: An additional constant phase shift, in degrees.
+        - `phase_shift`: The additional phase shift, in degrees.
         """
 
         self.ctf = ctf

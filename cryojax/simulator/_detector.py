@@ -30,8 +30,8 @@ class AbstractDetector(Module, strict=True):
         Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]
         | Float[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim}"]
     ):
-        """Compute the expected electron counts: the intensity normalized by its
-        zero-frequency mode and scaled by the dose.
+        """Compute the expected electron counts from the detector: the intensity
+        normalized by its zero-frequency mode and scaled by the dose.
 
         **Arguments:**
 
@@ -65,7 +65,7 @@ class AbstractDetector(Module, strict=True):
         *,
         outputs_real_space: bool = True,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]:
-        """Sample the electron counts.
+        """Measure the electron counts from the detector.
 
         **Arguments:**
 

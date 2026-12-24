@@ -1,6 +1,6 @@
 # Contrast transfer functions
 
-A CTF returns its array on an image configuration's frequency grid:
+Applying a contrast transfer function (CTF) to an image in `cryojax` is layered into two classes. The most important class is the `AstigmaticCTF`, which is a function that takes in an image configuration and returns a JAX array of the CTF on its frequency grid.
 
 ```python
 import cryojax.simulator as cxs
@@ -15,7 +15,7 @@ ctf = cxs.AstigmaticCTF(
 ctf_array = ctf(image_config, amplitude_contrast_ratio=0.07)
 ```
 
-A transfer theory applies a CTF to a projection, returning the contrast at the detector plane:
+Further, the `ContrastTransferTheory` is a class that takes in a projection image in a plane below the object and returns the contrast in the plane of the detector.
 
 ```python
 projection_image_in_fourier_domain = ...
@@ -26,7 +26,7 @@ contrast_in_fourier_domain = transfer_theory.propagate_object(
 )
 ```
 
-Much of the code and theory are adapted from the Grigorieff Lab's CTFFIND4.
+This documentation describes the elements of transfer theory in `cryojax`. More features are included than described above, such as the ability to include a user-specified envelope function to the `ContrastTransferTheory`. Much of the code and theory have been adapted from the Grigorieff Lab's CTFFIND4 program.
 
 *References*
 

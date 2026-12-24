@@ -9,8 +9,14 @@ from ..jax_util import NDArrayLike
 def b_factor_to_variance(
     b_factor: Float[NDArrayLike, "..."] | float,
 ) -> Float[Array, "..."]:
-    """Convert the B-factor of a gaussian to its variance,
-    $\\sigma^2 = B / (8 \\pi^2)$.
+    """From the B-factor of a gaussian, return the corresponding
+    value of the variance of the gaussian. This simply does the
+    conversion
+
+    $$\\sigma^2 = B / (8 \\pi^2)$$
+
+    The purpose of this function is to make it easy to convert
+    between conventions when defining gaussians.
 
     **Arguments:**
 
@@ -27,8 +33,14 @@ def b_factor_to_variance(
 def variance_to_b_factor(
     variance: Float[NDArrayLike, "..."] | float,
 ) -> Float[Array, "..."]:
-    """Convert the variance of a gaussian to its B-factor,
-    $B = 8 \\pi^2 \\sigma^2$.
+    """From the variance of a gaussian, return the corresponding
+    value of the B-factor of the gaussian. This simply does the
+    conversion
+
+    $$B = 8 \\pi^2 \\sigma^2$$
+
+    The purpose of this function is to make it easy to convert
+    between conventions when defining gaussians.
 
     **Arguments:**
 

@@ -74,7 +74,8 @@ def interaction_constant_from_kilovolts(
 
         $$U(x, y, z) = \\frac{m_0 e}{2 \\pi \\hbar^2} V(x, y, z).$$
 
-        With this rescaling, the phase shifts are
+        With this rescaling of the potential, the phase shifts are defined
+        as with the equation
 
         $$\\eta(x, y) = \\sigma_e \\int dz \\ U(x, y, z)$$
 
@@ -95,6 +96,8 @@ def interaction_constant_from_kilovolts(
         Chapter 69, Page 2012, Equation 69.34b from *Hawkes, Peter W., and Erwin Kasper.
         Principles of Electron Optics, Volume 4: Advanced Wave Optics. Academic Press,
         2022.*
+
+    See the documentation on atom-based scattering potentials for more information.
 
     **Arguments:**
 

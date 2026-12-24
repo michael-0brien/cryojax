@@ -29,7 +29,7 @@ class AbstractNoiseModel(eqx.Module, strict=True):
         **Arguments:**
 
         - `rng_key`:
-            A random number generator key.
+            The RNG key used to sample the noise model.
         - `outputs_real_space`:
             If `True`, return the image in real space.
         - `mask`:
@@ -67,7 +67,7 @@ class AbstractLikelihoodNoiseModel(AbstractNoiseModel, strict=True):
 
         **Arguments:**
 
-        - `observed`: The observed image.
+        - `observed`: The observed data.
         - `mask`:
             A mask applied to the simulated image.
         - `filter`:

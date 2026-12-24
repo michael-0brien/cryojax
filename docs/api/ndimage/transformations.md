@@ -1,5 +1,7 @@
 # Filters, masks, and transformations
 
+`cryojax.ndimage` implements routines for image and volume arrays, such as coordinate creation, downsampling, filters, and masks. This is a key submodule for supporting `cryojax.simulator`.
+
 Transformations are applied to an image, in real or Fourier space.
 
 ??? abstract "`cryojax.ndimage.AbstractImageTransform`"

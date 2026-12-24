@@ -25,9 +25,18 @@ from ...jax_util import FloatLike, NDArrayLike
 
 
 class AbstractFourierOperator(eqx.Module, strict=True):
-    """Base class for functions of frequency, dimensionless up to a scale factor.
-    Operators compose with `+`, `-` and `*`. Subclasses define their parameters
-    as fields and implement `__call__`.
+    """
+    The base class for all fourier-based operators.
+
+    By convention, operators should be defined to
+    be dimensionless (up to a scale factor). Operators
+    compose with `+`, `-` and `*`.
+
+    To create a subclass,
+
+    1. Include the necessary parameters in
+       the class definition.
+    2. Overwrite the `__call__` method.
     """
 
     spatial_dims: eqx.AbstractClassVar[list[int]]
@@ -176,11 +185,14 @@ class FourierConstant(AbstractFourierOperator, strict=True):
 
 
 class FourierGaussian(AbstractFourierOperator, strict=True):
-    r"""A gaussian in Fourier space,
+    r"""This operator represents a simple gaussian.
+    Specifically, this is
 
     $$P(k) = \kappa \exp(- \beta k^2 / 4),$$
 
-    where $k = |\mathbf{k}|$ and $\beta$ has dimensions of length squared.
+    where $k$ is the length of the
+    wave vector. Here, $\beta$ has dimensions of length
+    squared.
     """
 
     amplitude: Float[NDArrayLike, "..."]
@@ -212,11 +224,12 @@ class FourierGaussian(AbstractFourierOperator, strict=True):
 
 
 class PeakedFourierGaussian(AbstractFourierOperator, strict=True):
-    r"""A gaussian peaked at the frequency shell $k_0$,
+    r"""This operator represents a gaussian with a peak
+    at a given frequency shell $k_0$,
 
     $$P(k) = \kappa \exp(- \beta (k - k_0)^2 / 4),$$
 
-    where $k = |\mathbf{k}|$.
+    where $k$ is the length of the wave vector.
     """
 
     amplitude: Float[NDArrayLike, "..."]
@@ -304,7 +317,7 @@ class FourierSinc(AbstractFourierOperator, strict=True):
 
 
 class FourierPhaseShifts(AbstractFourierOperator):
-    """Phase shifts that translate in real space."""
+    """Apply a phase shift in the Fourier domain."""
 
     shift: Float[NDArrayLike, " _"]
 
@@ -317,8 +330,9 @@ class FourierPhaseShifts(AbstractFourierOperator):
         """**Arguments:**
 
         - `shift`:
-            The real-space translation, in the inverse units of the
-            `frequencies` passed at runtime.
+            The real-space shift to apply in the Fourier domain. The units of
+            this should be the inverse of the units of the `frequencies` passed
+            at runtime.
         """
         # Convert to an array leaf, preserving backend, and ensure at least 1D
         # without forcing a device transfer.

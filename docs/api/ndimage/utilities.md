@@ -2,6 +2,8 @@
 
 ## Coordinate grids
 
+This documentation is a collection of functions used to work with coordinate systems in `cryojax`'s conventions. The most important functions are `make_coordinate_grid` and `make_frequency_grid`.
+
 ::: cryojax.ndimage.make_coordinate_grid
 
 ---

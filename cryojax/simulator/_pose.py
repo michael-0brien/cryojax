@@ -215,7 +215,7 @@ class EulerAnglePose(AbstractPose, strict=True):
     r"""An `AbstractPose` represented by Euler angles.
     Angles are given in degrees, and the sequence of rotations is a
     zyz *extrinsic* rotation, with `phi_angle` as the first euler angle,
-    `theta_angle` the second and `psi_angle` the third.
+    `theta_angle` as the second, and `psi_angle` as the third.
 
     !!! info "Converting to RELION and FREALIGN convention"
 
@@ -413,8 +413,8 @@ class AxisAnglePose(AbstractPose, strict=True):
         - `offset_x_in_angstroms`: In-plane translation in x direction.
         - `offset_y_in_angstroms`: In-plane translation in y direction.
         - `euler_vector`:
-            The euler vector $\\boldsymbol{\\omega}$, whose magnitude is the
-            angle in degrees.
+            The axis-angle parameterization, represented with the euler
+            vector $\\boldsymbol{\\omega}$, whose magnitude is the angle in degrees.
         - `offset_xy_in_angstroms`:
             In-plane translation $(t_x, t_y)$, in place of `offset_x_in_angstroms`
             and `offset_y_in_angstroms`; passing both is an error.

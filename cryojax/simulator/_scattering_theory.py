@@ -105,7 +105,9 @@ class AbstractWaveScatteringTheory(AbstractScatteringTheory, strict=True):
 
 
 class WeakPhaseScatteringTheory(AbstractScatteringTheory, strict=True):
-    """The weak-phase approximation: a CTF applied to the projected potential."""
+    """Base linear image formation theory. The weak-phase approximation: a CTF
+    applied to the projected potential.
+    """
 
     volume_integrator: AbstractVolumeIntegrator
     transfer_theory: ContrastTransferTheory

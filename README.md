@@ -10,11 +10,11 @@ CryoJAX is a library that simulates cryo-electron microscopy (cryo-EM) images in
 
 ## Documentation
 
-See the documentation at [https://michael-0brien.github.io/cryojax/](https://michael-0brien.github.io/cryojax/).
+See the documentation at [https://michael-0brien.github.io/cryojax/](https://michael-0brien.github.io/cryojax/). It is a work-in-progress, so thank you for your patience!
 
 ## Installation
 
-Create a virtual environment, e.g. with [`uv`](https://docs.astral.sh/uv/pip/environments/#creating-a-virtual-environment):
+Installing `cryojax` is simple. To start, I recommend creating a new virtual environment. For example, you could do this with [`uv`](https://docs.astral.sh/uv/pip/environments/#creating-a-virtual-environment).
 
 ```bash
 uv venv --python=3.11 ~/path/to/venv/
@@ -39,7 +39,7 @@ uv run pre-commit install
 
 ## Quick example
 
-`make_image_model` builds an image model, which simulates images:
+Image simulation in cryoJAX revolves around the image model, built by `make_image_model`. The following is a basic example for instantiating an `image_model` and simulating an image:
 
 ```python
 import jax

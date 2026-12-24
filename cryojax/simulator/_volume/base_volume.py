@@ -47,8 +47,9 @@ VoxelArray = (
 
 
 class AbstractVolumeParametrization(eqx.Module, strict=True):
-    """Abstract interface for a parametrization of a volume, i.e. a scattering
-    potential.
+    """Abstract interface for a parametrization of a volume. Specifically,
+    the cryo-EM image formation process typically starts with a *scattering potential*.
+    "Volumes" and "scattering potentials" in cryoJAX are synonymous.
 
     !!! info
         In `cryojax`, potentials should be built in units of *inverse length squared*,
@@ -98,9 +99,12 @@ class AbstractVolumeParametrization(eqx.Module, strict=True):
         """Core interface for computing the
         [`cryojax.simulator.AbstractVolumeRepresentation`][] for imaging.
 
-        Implement a parametrization when a volume is analysed in different
-        parameters than it is imaged in; otherwise implement a
-        [`cryojax.simulator.AbstractVolumeRepresentation`][].
+        Users looking to create custom volumes often won't implement this function
+        directly, but rather will implement
+        a [`cryojax.simulator.AbstractVolumeRepresentation`][] subclass.
+        Implementing a [`cryojax.simulator.AbstractVolumeParametrization`][]
+        is useful when there is a distinction between how exactly to parametrize
+        the volume for analysis and how to represent it for imaging.
 
         **Arguments:**
 
@@ -155,8 +159,9 @@ class AbstractVoxelVolume(AbstractVolumeRepresentation, strict=True):
 
     !!! info
 
-        Voxel volumes are not resampled: set the image `pixel_size` to the
-        voxel size.
+        If you are using a `volume` in a voxel representation,
+        the voxel size *must* be passed as the
+        `pixel_size` argument, e.g.
 
         ```python
         import cryojax.simulator as cxs
@@ -166,8 +171,13 @@ class AbstractVoxelVolume(AbstractVolumeRepresentation, strict=True):
             "example.mrc", loads_grid_spacing=True
         )
         volume = cxs.FourierVoxelGridVolume.from_real_voxel_grid(real_voxel_grid)
+        ...
         config = cxs.BasicImageConfig(shape, pixel_size=voxel_size, ...)
         ```
+
+        If this is not done, the resulting
+        image will be incorrect and *not* rescaled to the
+        different pixel size.
     """
 
     values: eqx.AbstractVar[Inexact[Array, "..."]]

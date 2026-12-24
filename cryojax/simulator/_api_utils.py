@@ -548,11 +548,15 @@ def suggest_n_spread(
     """Suggest `n_spread` value(s) for real-space gaussian spreading, sized
     to `volume`'s variances via [`cryojax.ndimage.variance_to_nspread`][].
 
-    !!! warning
-        Call outside `jax.jit` and pass the result to
-        `GaussianMixtureProjection` or `GaussianMixtureRenderFn`:
+    !!! warning "Usage"
+        Call this on the concrete `volume`, before it enters `jax.jit`, and
+        pass the result to the matching concrete integrator/render-fn --
+        not `AutoVolumeProjection`/`AutoVolumeRenderFn`, which can't resolve
+        `n_spread` from a traced volume and don't save you anything here
+        anyway (you already need to know the volume's type to call this):
 
         ```python
+        import equinox as eqx
         import cryojax.simulator as cxs
 
         volume = cxs.load_tabulated_volume(
@@ -560,6 +564,10 @@ def suggest_n_spread(
         )
         n_spread = cxs.suggest_n_spread(volume, pixel_size)
         integrator = cxs.GaussianMixtureProjection(n_spread=n_spread)
+
+        image_model = eqx.filter_jit(cxs.make_image_model)(
+            volume=volume, volume_integrator=integrator, ...
+        )
         ```
 
     **Arguments:**
@@ -674,7 +682,8 @@ def render_voxel_volume(
         fourier-space representation, or
         [`cryojax.simulator.RealVoxelGridVolume`][] for real-space.
     - `options`:
-        Keyword arguments for `output_type.from_real_voxel_grid`.
+        Options passed to the class constructor. See
+        `from_real_voxel_grid` for documentation.
 
 
     **Returns:**

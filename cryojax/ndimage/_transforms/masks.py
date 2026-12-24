@@ -157,8 +157,8 @@ class SquareCosineMask(AbstractMask, strict=True):
 
 class Cylindrical2DCosineMask(AbstractMask, strict=True):
     """Apply a cylindrical mask to an image with a cosine
-    soft-edge: an in-plane cylinder, infinite unless `length` is given,
-    rotated at a given angle.
+    soft-edge. This implements an in-plane cylinder, infinite unless
+    `length` is given, rotated at a given angle.
     """
 
     array: Float[Array, "y_dim x_dim"]

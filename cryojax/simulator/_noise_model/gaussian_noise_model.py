@@ -224,8 +224,11 @@ class GaussianWhiteNoiseModel(AbstractGaussianNoiseModel, strict=True):
 
         !!! info
 
-            `filter` and `mask` are applied only to the simulated image;
-            preprocess `observed` the same way.
+            When computing the likelihood, the observed image is assumed to have already
+            been preprocessed with `filter` and `mask`. In other words,
+            if `filter` or `mask` are not `None`, these
+            will *not* be applied to `observed`. The user must do this
+            manually if desired.
 
         **Arguments:**
 
@@ -253,10 +256,11 @@ class GaussianWhiteNoiseModel(AbstractGaussianNoiseModel, strict=True):
 
 
 class GaussianColoredNoiseModel(AbstractGaussianNoiseModel, strict=True):
-    r"""A gaussian noise model with independent frequencies (colored noise).
+    r"""A gaussian noise model, where pixels are correlated, but each
+    frequency is independent (colored noise).
 
-    The likelihood is computed in Fourier space, with variance given by a
-    noise power spectrum.
+    This computes the likelihood in Fourier space,
+    so that the variance can be an arbitrary noise power spectrum.
     """
 
     image_model: AbstractImageModel
@@ -346,8 +350,11 @@ class GaussianColoredNoiseModel(AbstractGaussianNoiseModel, strict=True):
 
         !!! info
 
-            `filter` and `mask` are applied only to the simulated image;
-            preprocess `observed` the same way.
+            When computing the likelihood, the observed image is assumed to have already
+            been preprocessed with `filter` and `mask`. In other words,
+            if `filter` or `mask` are not `None`, these
+            will *not* be applied to `observed`. The user must do this
+            manually if desired.
 
         **Arguments:**
 

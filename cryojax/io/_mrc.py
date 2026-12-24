@@ -51,15 +51,15 @@ def read_array_from_mrc(
 
     **Arguments:**
 
-    - `filename`: Path to the MRC file.
-    - `loads_grid_spacing`: If `True`, also return the pixel or voxel size.
-    - `mmap`: If `True`, open the data as a `numpy.memmap` array.
+    - `filename`: Path to data.
+    - `mmap`: Whether or not to open the data as a `numpy.memmap` array.
+    - `loads_grid_spacing`: If `True`, load the pixel or voxel size of the array.
     - `permissive`: As in `mrcfile.open`.
 
     **Returns:**
 
-    The array, as `float64` unless `mmap = True`, or `(array, grid_spacing)`
-    if `loads_grid_spacing = True`.
+    The array stored in the Mrcfile, as `float64` unless `mmap = True`, or
+    `(array, grid_spacing)` if `loads_grid_spacing = True`.
     """
     # Validate filename as MRC path
     _ = _validate_filename_and_return_suffix(filename)

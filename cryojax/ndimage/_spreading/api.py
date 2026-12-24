@@ -60,21 +60,61 @@ def spread_gaussians_2d(
     - `pixel_size`:
         The pixel size of the output grid, in the same units as `x`, `y`.
     - `n_spread`:
-        The kernel width in grid points, per axis. Too small truncates the
-        gaussian and biases the result; see
-        [`cryojax.ndimage.variance_to_nspread`][]. At most the smallest
-        dimension of `shape`.
+        The width (number of grid points, per axis) of the kernel used to
+        spread each point. Controls speed / accuracy tradeoff: larger
+        `n_spread` is more accurate but slower. Must be chosen relative to
+        `variance` and the pixel/voxel size — too small truncates the
+        Gaussian and silently biases the result. See
+        [`cryojax.ndimage.variance_to_nspread`][] to pick a value for a given
+        `variance`. Must not exceed the smallest dimension of `shape`
+        (otherwise a single point's kernel support would wrap around the
+        grid more than once, aliasing the result).
     - `use_erf`:
-        If `True` (default), spread the average of the gaussian over a pixel;
-        otherwise its value at a point.
+        If `True` (default), spread the exact average of the Gaussian over
+        a pixel (used to sample the average value within a pixel, rather
+        than its value at a point). If `False`, spread a point-sampled
+        Gaussian instead.
     - `enable_pallas`:
-        Use the Pallas/Triton GPU backend instead of pure JAX. `True`/`False`
-        sets both passes; a dict with `"fwd"`/`"bwd"` keys sets them separately.
-        `None` (default) reads `CRYOJAX_ENABLE_PALLAS` (`False` if unset).
-        Requires a CUDA GPU. `{"bwd": True}` is usually fastest; `True` keeps
-        memory flat under `jax.vmap`. The best choice depends on hardware and
-        scale, so benchmark your workload. `CRYOJAX_PALLAS_BLOCK_SIZE` sets the
-        points per grid program (default 128).
+        Whether to use the Pallas/Triton GPU kernel backend instead of the
+        pure-JAX (`segment_sum`-based) backend, for the forward and backward
+        pass independently. Requires a CUDA GPU; raises if requested
+        without one.
+
+        There is no single best choice for every case -- extensive
+        benchmarking found:
+
+        - The pure-JAX **forward** pass usually wins outright (the Pallas
+          forward kernel needs an atomic scatter, which contends under
+          realistic atom density). Leave `"fwd"` `False` (the default) in
+          most cases.
+        - The Pallas **backward** pass is a real, consistent win in both
+          memory (~10-37x less) and speed (1.25x-8.3x faster) than the
+          pure-JAX analytic backward, because it's a pure gather with no
+          atomic contention. `{"bwd": True}` -- pure-JAX forward, Pallas
+          backward -- is the sensible starting point if you want to opt
+          into anything.
+        - `enable_pallas=True` (both directions) trades some speed for a
+          flat, `M`-independent memory profile that also survives
+          `jax.vmap`-ing this computation over a batch of particles
+          (pure-JAX's memory scales with batch size; Pallas's doesn't) --
+          worth it specifically when even `{"bwd": True}`'s memory isn't
+          low enough, e.g. multi-particle refinement with many particles
+          vmapped together.
+        - The right choice is also hardware- and scale-dependent (e.g. on
+          Hopper, plain pure-JAX can outperform `{"bwd": True}` at moderate
+          `M`, with the crossover shifting by architecture) -- benchmark
+          your own workload if this matters.
+
+        `True`/`False` applies to both the forward and backward pass; a
+        dict with `"fwd"`/`"bwd"` keys sets them independently (e.g.
+        `{"fwd": True}` uses Pallas only for the forward pass). `None`
+        (default) defers to the `CRYOJAX_ENABLE_PALLAS` environment
+        variable (`False` if unset). The number of points each Pallas grid
+        program handles is not configurable here; it defaults to a flat
+        128 (empirically the best overall choice across Ampere, Hopper,
+        and Blackwell, in both 2D and 3D), overridable only via the
+        `CRYOJAX_PALLAS_BLOCK_SIZE` environment variable if you've
+        benchmarked a better value for your own (GPU, `M`, `n_spread`).
 
     **Returns:**
 
@@ -140,21 +180,61 @@ def spread_gaussians_3d(
         The voxel size of the output grid, in the same units as `x`, `y`,
         `z`.
     - `n_spread`:
-        The kernel width in grid points, per axis. Too small truncates the
-        gaussian and biases the result; see
-        [`cryojax.ndimage.variance_to_nspread`][]. At most the smallest
-        dimension of `shape`.
+        The width (number of grid points, per axis) of the kernel used to
+        spread each point. Controls speed / accuracy tradeoff: larger
+        `n_spread` is more accurate but slower. Must be chosen relative to
+        `variance` and the pixel/voxel size — too small truncates the
+        Gaussian and silently biases the result. See
+        [`cryojax.ndimage.variance_to_nspread`][] to pick a value for a given
+        `variance`. Must not exceed the smallest dimension of `shape`
+        (otherwise a single point's kernel support would wrap around the
+        grid more than once, aliasing the result).
     - `use_erf`:
-        If `True` (default), spread the average of the gaussian over a voxel;
-        otherwise its value at a point.
+        If `True` (default), spread the exact average of the Gaussian over
+        a voxel (used to sample the average value within a voxel, rather
+        than its value at a point). If `False`, spread a point-sampled
+        Gaussian instead.
     - `enable_pallas`:
-        Use the Pallas/Triton GPU backend instead of pure JAX. `True`/`False`
-        sets both passes; a dict with `"fwd"`/`"bwd"` keys sets them separately.
-        `None` (default) reads `CRYOJAX_ENABLE_PALLAS` (`False` if unset).
-        Requires a CUDA GPU. `{"bwd": True}` is usually fastest; `True` keeps
-        memory flat under `jax.vmap`. The best choice depends on hardware and
-        scale, so benchmark your workload. `CRYOJAX_PALLAS_BLOCK_SIZE` sets the
-        points per grid program (default 128).
+        Whether to use the Pallas/Triton GPU kernel backend instead of the
+        pure-JAX (`segment_sum`-based) backend, for the forward and backward
+        pass independently. Requires a CUDA GPU; raises if requested
+        without one.
+
+        There is no single best choice for every case -- extensive
+        benchmarking found:
+
+        - The pure-JAX **forward** pass usually wins outright (the Pallas
+          forward kernel needs an atomic scatter, which contends under
+          realistic atom density). Leave `"fwd"` `False` (the default) in
+          most cases.
+        - The Pallas **backward** pass is a real, consistent win in both
+          memory (~10-37x less) and speed (1.25x-8.3x faster) than the
+          pure-JAX analytic backward, because it's a pure gather with no
+          atomic contention. `{"bwd": True}` -- pure-JAX forward, Pallas
+          backward -- is the sensible starting point if you want to opt
+          into anything.
+        - `enable_pallas=True` (both directions) trades some speed for a
+          flat, `M`-independent memory profile that also survives
+          `jax.vmap`-ing this computation over a batch of particles
+          (pure-JAX's memory scales with batch size; Pallas's doesn't) --
+          worth it specifically when even `{"bwd": True}`'s memory isn't
+          low enough, e.g. multi-particle refinement with many particles
+          vmapped together.
+        - The right choice is also hardware- and scale-dependent (e.g. on
+          Hopper, plain pure-JAX can outperform `{"bwd": True}` at moderate
+          `M`, with the crossover shifting by architecture) -- benchmark
+          your own workload if this matters.
+
+        `True`/`False` applies to both the forward and backward pass; a
+        dict with `"fwd"`/`"bwd"` keys sets them independently (e.g.
+        `{"fwd": True}` uses Pallas only for the forward pass). `None`
+        (default) defers to the `CRYOJAX_ENABLE_PALLAS` environment
+        variable (`False` if unset). The number of points each Pallas grid
+        program handles is not configurable here; it defaults to a flat
+        128 (empirically the best overall choice across Ampere, Hopper,
+        and Blackwell, in both 2D and 3D), overridable only via the
+        `CRYOJAX_PALLAS_BLOCK_SIZE` environment variable if you've
+        benchmarked a better value for your own (GPU, `M`, `n_spread`).
 
     **Returns:**
 
@@ -190,8 +270,20 @@ def variance_to_nspread(
 ) -> int:
     """Choose an `n_spread` sufficient to truncate the Gaussian kernel used by
     [`cryojax.ndimage.spread_gaussians_2d`][]/[`cryojax.ndimage.spread_gaussians_3d`][]
-    at `n_sigma` standard deviations. `n_spread` is static, so call this outside
-    `jax.jit` with concrete values.
+    at `n_sigma` standard deviations.
+
+    `n_spread` sets array shapes, so it must be a static value rather than
+    depending on `variance` through tracing; call this ahead of time with
+    concrete values instead of guessing. Too small an `n_spread` silently
+    truncates the Gaussian and biases the result.
+
+    !!! warning
+        Not JIT-compatible, and never invokes JAX — `variance` and
+        `pixel_size` are handled with plain `numpy`/`math`, so passing
+        numpy arrays or python floats never triggers a JAX dispatch or
+        device transfer. Call this once outside of any `jax.jit`-compiled
+        function (e.g. when choosing `n_spread` up front from known/expected
+        variances), not from within a jitted call graph.
 
     **Arguments:**
 

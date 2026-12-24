@@ -169,10 +169,20 @@ def fourier_crop_downsample(
 ):
     """Downsample an array using fourier cropping.
 
-    The array is edge-padded to a multiple of the output shape and phase-shifted
-    to keep its center fixed, so an integer `downsample_factor` is exact. A
-    non-integer one is matched as closely as the output shape allows; get the
-    achieved factor with `outputs_factor=True`.
+    To make `downsample_factor` exact (i.e. so that a caller can rescale a
+    pixel/voxel size by exactly `downsample_factor`, rather than by the ratio
+    implied by naively truncating `shape / downsample_factor`), the array is
+    first padded (by edge replication) so that its shape is an exact multiple
+    of the new, downsampled shape, then a sub-pixel phase shift is applied
+    before cropping in fourier space so that the downsampled array's center
+    stays anchored to the original (unpadded) array's own center.
+
+    This is exact whenever `downsample_factor` is an integer. For a
+    non-integer `downsample_factor`, an exact ratio is generally not
+    achievable with integer-pixel padding; the new shape and padding are
+    instead chosen to make the achieved ratio as close to `downsample_factor`
+    as possible (error shrinking as the output size grows), and this resolved
+    ratio can be recovered with `outputs_factor = True`.
 
     **Arguments:**
 
