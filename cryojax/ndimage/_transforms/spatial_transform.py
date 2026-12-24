@@ -259,10 +259,7 @@ class RotateFFT(AbstractImageTransform, strict=True):
 def _rotation_matrix(angle):
     """The in-plane rotation matrix for `angle` degrees, in the 'object'
     convention: the rotation is with respect to the object in the image."""
-    angle = jnp.deg2rad(-angle)
-    c, s = jnp.cos(angle), jnp.sin(angle)
-    rotation = SO2([c, s])
-    return rotation.as_matrix()
+    return SO2.from_radians(jnp.deg2rad(angle)).as_matrix()
 
 
 def _is_square_rfft_shape(shape):

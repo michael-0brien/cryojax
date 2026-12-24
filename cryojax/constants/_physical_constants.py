@@ -12,10 +12,8 @@ def wavelength_from_kilovolts(voltage_in_kilovolts: FloatLike) -> Float[Array, "
 
     $$\\lambda = \\frac{h c}{\\sqrt{e V (2 m_0 c^2 + e V)}},$$
 
-    with the CODATA constants of `scipy.constants`. This is Equation 2.5 in Section
-    2.1 of *Spence, John CH. High-resolution electron microscopy. OUP Oxford, 2013.*,
-    whose rounded form `12.2639 / sqrt(V + 0.97845e-6 V^2)` (V in volts; also
-    cisTEM's) is shorter by about 3e-5.
+    with the constants of `scipy.constants`. See Equation 2.5 in Section 2.1
+    of *Spence, John CH. High-resolution electron microscopy. OUP Oxford, 2013.*
 
     **Arguments:**
 

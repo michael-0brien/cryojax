@@ -2122,3 +2122,33 @@ def test_fft_is_point_only(make):
     for kwargs in ({"sampling_mode": "average"}, {"upsample_factor": 2}):
         with pytest.raises(TypeError):
             make(**kwargs)
+
+
+def test_load_fourier_volume_b_factors(sample_pdb_path: str):
+    import mmdf
+    from cryojax.io import mmdf_to_atoms
+
+    positions, atomic_numbers = mmdf_to_atoms(
+        mmdf.read(sample_pdb_path), loads_properties=False
+    )
+    positions_by_id, atom_ids = split_atoms_by_element(atomic_numbers, positions)
+    parameters = PengScatteringFactorParameters(atom_ids)
+
+    def load(**kwargs):
+        return cxs.load_tabulated_volume(
+            sample_pdb_path, output_type=cxs.GaussianFourierVolume, **kwargs
+        )
+
+    # `include_b_factors=False` (the default) ignores PDB B-factors
+    expected = cxs.GaussianFourierVolume.from_tabulated_parameters(
+        positions_by_id, parameters
+    )
+    assert eqx.tree_equal(load(), expected, rtol=1e-6, atol=1e-6)
+    # `b_factor_fn` gets each element's own atomic number
+    expected = cxs.GaussianFourierVolume.from_tabulated_parameters(
+        positions_by_id,
+        parameters,
+        b_factor_by_element=tuple(float(z) for z in atom_ids),
+    )
+    volume = load(include_b_factors=True, b_factor_fn=lambda b, z: 1.0 * z)
+    assert eqx.tree_equal(volume, expected, rtol=1e-6, atol=1e-6)

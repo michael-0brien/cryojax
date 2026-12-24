@@ -78,7 +78,6 @@ class ContrastTransferTheory(AbstractTransferTheory, strict=True):
         ),
         image_config: AbstractImageConfig,
         *,
-        offset_z_in_angstroms: FloatLike | None = None,
         is_ewald_sphere: bool = False,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim//2+1}"]:
         """Apply the CTF directly to the phase shifts in the exit plane.
@@ -96,9 +95,6 @@ class ContrastTransferTheory(AbstractTransferTheory, strict=True):
             array. If `True`, `object_spectrum` is extracted from the ewald sphere, a
             complex-valued array, and holds the `rfftn` of its real and imaginary
             parts, stacked.
-        - `offset_z_in_angstroms`:
-            An optional offset in Angstroms of the specimen along z, added to the
-            defocus at runtime, e.g. the `offset_z_in_angstroms` of an `AbstractPose`.
         """
         amplitude_contrast_ratio = error_if_not_fractional(
             jnp.asarray(self.amplitude_contrast_ratio)
@@ -112,7 +108,6 @@ class ContrastTransferTheory(AbstractTransferTheory, strict=True):
             phase_shift=phase_shift,
             amplitude_contrast_ratio=amplitude_contrast_ratio,
             outputs_exp=False,
-            offset_z_in_angstroms=offset_z_in_angstroms,
         )
         if not is_ewald_sphere:
             # ... compute the contrast as the CTF multiplied by the exit plane
@@ -130,7 +125,6 @@ class ContrastTransferTheory(AbstractTransferTheory, strict=True):
                 phase_shift=phase_shift - 90.0,
                 amplitude_contrast_ratio=amplitude_contrast_ratio,
                 outputs_exp=False,
-                offset_z_in_angstroms=offset_z_in_angstroms,
             )
             contrast_spectrum = (
                 ctf_array * real_spectrum - imaginary_ctf_array * imaginary_spectrum
@@ -164,8 +158,6 @@ class WaveTransferTheory(AbstractTransferTheory, strict=True):
             "{image_config.padded_y_dim} {image_config.padded_x_dim}",
         ],
         image_config: AbstractImageConfig,
-        *,
-        offset_z_in_angstroms: FloatLike | None = None,
     ) -> Complex[Array, "{image_config.padded_y_dim} {image_config.padded_x_dim}"]:
         """Apply the wave transfer function to the wavefunction in the exit plane.
 
@@ -175,9 +167,6 @@ class WaveTransferTheory(AbstractTransferTheory, strict=True):
             The fourier spectrum of the wavefunction in the exit plane.
         - `image_config`:
             The configuration of the resulting image.
-        - `offset_z_in_angstroms`:
-            An optional offset in Angstroms of the specimen along z, added to the
-            defocus at runtime, e.g. the `offset_z_in_angstroms` of an `AbstractPose`.
         """
         # Compute the wave transfer function
         ctf_array = self.ctf(
@@ -185,7 +174,6 @@ class WaveTransferTheory(AbstractTransferTheory, strict=True):
             padding=True,
             full=True,
             outputs_exp=True,
-            offset_z_in_angstroms=offset_z_in_angstroms,
         )
         # ... compute the contrast as the CTF multiplied by the exit plane
         # phase shifts

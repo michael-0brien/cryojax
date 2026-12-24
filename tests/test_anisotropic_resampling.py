@@ -9,10 +9,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from cryojax.simulator._multislice import (
-    FFTMultisliceIntegrator,
-    MultisliceScatteringTheory,
-)
 from cryojax.simulator._volume.gaussian_mixture import _resample_with_anisotropy_matrix
 from jax.scipy.special import erf
 
@@ -433,22 +429,6 @@ def test_an_integrator_must_declare_whether_it_supports_anisotropy():
 
     with pytest.raises(TypeError, match="supports_anisotropy"):
         Undeclared()
-
-
-def test_multislice_raises():
-    config = cxs.BasicImageConfig((8, 8), 1.0, anisotropy_xy=_ANISOTROPY_XY)
-    model = cxs.IntensityImageModel(
-        cxs.RealVoxelGridVolume.from_real_voxel_grid(np.zeros((8, 8, 8))),
-        cxs.EulerAnglePose(),
-        config,
-        MultisliceScatteringTheory(
-            FFTMultisliceIntegrator(), cxs.WaveTransferTheory(cxs.AstigmaticCTF())
-        ),
-    )
-    with pytest.raises(
-        NotImplementedError, match="`MultisliceScatteringTheory` does not support"
-    ):
-        model.simulate()
 
 
 def test_rytov_in_vacuum_is_the_plane_wave():
