@@ -187,14 +187,16 @@ def test_offset_xy_argument(cls):
         cls(offset_y_in_angstroms=2.0).offset_xy_in_angstroms, (0, 2)
     )
     np.testing.assert_allclose(cls().offset_xy_in_angstroms, (0, 0))
-    for default in ((0.0, 0.0), [0, 0]):
-        pose = cls(1.0, offset_xy_in_angstroms=default)
-        np.testing.assert_allclose(pose.offset_xy_in_angstroms, (1, 0))
-    for both in ((3.0, -2.0), jnp.zeros(2), np.zeros(2)):
-        with pytest.raises(ValueError, match="must be left at its default"):
-            cls(1.0, offset_xy_in_angstroms=both)
-    with pytest.raises(ValueError, match="must be left at its default"):
-        jax.jit(lambda xy: cls(1.0, offset_xy_in_angstroms=xy))(jnp.zeros(2))
+    for default in (0.0, 0):
+        pose = cls(default, offset_xy_in_angstroms=(1.0, -2.0))
+        np.testing.assert_allclose(pose.offset_xy_in_angstroms, (1, -2))
+    for xy in ((3.0, -2.0), jnp.zeros(2), np.zeros(2)):
+        with pytest.raises(ValueError, match="must be left at their default"):
+            cls(1.0, offset_xy_in_angstroms=xy)
+    with pytest.raises(ValueError, match="must be left at their default"):
+        cls(jnp.asarray(0.0), offset_xy_in_angstroms=(1.0, -2.0))
+    with pytest.raises(ValueError, match="must be left at their default"):
+        jax.jit(lambda x: cls(x, offset_xy_in_angstroms=(1.0, -2.0)))(0.0)
     with pytest.raises(ValueError, match="Expected a trailing dimension of length 2"):
         cls(offset_xy_in_angstroms=(1.0, -2.0, 3.0))
 

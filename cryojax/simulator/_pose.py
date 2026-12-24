@@ -235,16 +235,15 @@ class EulerAnglePose(AbstractPose, strict=True):
 
     def __init__(
         self,
-        offset_x_in_angstroms: FloatLike | None = None,
-        offset_y_in_angstroms: FloatLike | None = None,
+        offset_x_in_angstroms: FloatLike = 0.0,
+        offset_y_in_angstroms: FloatLike = 0.0,
         phi_angle: FloatLike = 0.0,
         theta_angle: FloatLike = 0.0,
         psi_angle: FloatLike = 0.0,
         *,
-        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"] | Sequence[float] = (
-            0.0,
-            0.0,
-        ),
+        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"]
+        | Sequence[float]
+        | None = None,
         offset_z_in_angstroms: FloatLike | None = None,
     ):
         """**Arguments:**
@@ -322,14 +321,13 @@ class QuaternionPose(AbstractPose, strict=True):
 
     def __init__(
         self,
-        offset_x_in_angstroms: FloatLike | None = None,
-        offset_y_in_angstroms: FloatLike | None = None,
+        offset_x_in_angstroms: FloatLike = 0.0,
+        offset_y_in_angstroms: FloatLike = 0.0,
         wxyz: Sequence[float] | Float[NDArrayLike, "... 4"] = (1.0, 0.0, 0.0, 0.0),
         *,
-        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"] | Sequence[float] = (
-            0.0,
-            0.0,
-        ),
+        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"]
+        | Sequence[float]
+        | None = None,
         offset_z_in_angstroms: FloatLike | None = None,
     ):
         """**Arguments:**
@@ -398,14 +396,13 @@ class AxisAnglePose(AbstractPose, strict=True):
 
     def __init__(
         self,
-        offset_x_in_angstroms: FloatLike | None = None,
-        offset_y_in_angstroms: FloatLike | None = None,
+        offset_x_in_angstroms: FloatLike = 0.0,
+        offset_y_in_angstroms: FloatLike = 0.0,
         euler_vector: Sequence[float] | Float[NDArrayLike, "... 3"] = (0.0, 0.0, 0.0),
         *,
-        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"] | Sequence[float] = (
-            0.0,
-            0.0,
-        ),
+        offset_xy_in_angstroms: Float[NDArrayLike, "... 2"]
+        | Sequence[float]
+        | None = None,
         offset_z_in_angstroms: FloatLike | None = None,
     ):
         """**Arguments:**
@@ -464,28 +461,16 @@ def _negate_angle(angle):
 
 
 def _make_offsets(name, offset_x, offset_y, offset_xy, offset_z):
-    if offset_x is not None or offset_y is not None:
+    if offset_xy is None:
+        offset_xy = leaf_stack((offset_x, offset_y), dtype=float)
+    else:
         # Checked without reading array values, so it also fails under `jax.jit`.
-        if not (
-            isinstance(offset_xy, (tuple, list))
-            and len(offset_xy) == 2
-            and all(isinstance(v, (int, float)) and v == 0 for v in offset_xy)
-        ):
-            got = "an array" if hasattr(offset_xy, "shape") else f"`{offset_xy}`"
+        if not all(isinstance(v, (int, float)) and v == 0 for v in (offset_x, offset_y)):
             raise ValueError(
                 f"Found invalid value for `{name}(..., offset_xy_in_angstroms=...)`. "
-                "It must be left at its default `(0.0, 0.0)` when "
-                "`offset_x_in_angstroms` or `offset_y_in_angstroms` is passed, but got "
-                f"{got}."
+                "`offset_x_in_angstroms` and `offset_y_in_angstroms` must be left at "
+                "their default `0.0` when it is passed."
             )
-        offset_xy = leaf_stack(
-            (
-                0.0 if offset_x is None else offset_x,
-                0.0 if offset_y is None else offset_y,
-            ),
-            dtype=float,
-        )
-    else:
         offset_xy = leaf_asarray(offset_xy, dtype=float)
         if offset_xy.shape[-1] != 2:
             raise ValueError(
