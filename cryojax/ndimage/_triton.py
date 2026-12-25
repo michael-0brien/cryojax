@@ -31,9 +31,10 @@ from width 7. It spreads by nupts-driven when no tile fits shared memory, or whe
 fails to compile a probe kernel (`_probe_gluon`), once per process. Below 256 cells it
 also spreads by nupts-driven when the call's footprints (times its directions) cover
 the grid fewer than `_SPARSE_COVERAGE` times: binning then visits mostly empty bins.
-Gaussian spreading takes output-driven in place of subproblem-driven: an atom's
-gaussians share its position, and subproblem-driven's shared-memory atomics collide on
-them (1.3-2.5x slower with five per position, output-driven unchanged).
+Subproblem-driven visits a bin's points in hashed order (`_bin_points`): points that
+neighbour each other in the input, an atom's gaussians or a molecule's atoms, would
+otherwise share a warp and collide in its shared-memory atomics (up to 2x slower, on
+molecules as read, than in hashed order; output-driven is unaffected).
 """
 
 import ctypes
@@ -516,17 +517,13 @@ _SPARSE_COVERAGE = 3
 _TESTED = "Tested: triton 3.8–3.10 (pip install 'triton>=3.8,<3.11')"
 
 
-def choose_spread_method(
-    setting, fine_shape, width, dtype, cells=None, *, coincident=False
-):
+def choose_spread_method(setting, fine_shape, width, dtype, cells=None):
     """The method of `SUBPROBLEM_METHODS` to spread by for `CRYOJAX_SCATTER_METHOD`
     `setting`, or `None` for nupts-driven. `"auto"`: output-driven when a point's
     footprint `width ** d` fills a block, else subproblem-driven, or nupts-driven when
     the call's footprints, `cells` (points times `width ** d` times directions), cover
     the grid fewer than `_SPARSE_COVERAGE` times; nupts-driven when its tile does not fit
-    shared memory or Gluon fails to compile, there with a warning once. Output-driven
-    in place of subproblem-driven for `coincident` points (several gaussians per atom):
-    subproblem-driven's shared-memory atomics collide on them."""
+    shared memory or Gluon fails to compile, there with a warning once."""
     if setting == "nupts-driven":
         return None
     ndim, auto = len(fine_shape), setting == "auto"
@@ -537,7 +534,7 @@ def choose_spread_method(
         elif cells is not None and cells < _SPARSE_COVERAGE * math.prod(fine_shape):
             return None
         else:
-            method = "output-driven" if coincident else "subproblem-driven"
+            method = "subproblem-driven"
     itemsize = np.dtype(dtype).itemsize
     if _bin_shape(fine_shape, width, itemsize, method) is None:
         if auto:
@@ -681,14 +678,14 @@ def _spread_by_subproblems(u, operands, fine_shape, segments, num_grids, num_dir
     for count, width, model, method in segments:
         bins = _bin_shape(fine_shape, width, itemsize, method)
         num_bins = tuple(-(-n // b) for n, b in zip(fine_shape, bins))
-        plans.append((count, bins, num_bins))
+        plans.append((count, bins, num_bins, method))
     sizes = jnp.asarray(fine_shape[::-1], dtype)
     folded = u - sizes * jnp.floor(u / sizes)
     folded = jnp.where(folded >= sizes, folded - sizes, folded)
     perm, *subproblems = jax.vmap(lambda f: _bin_points(f, plans))(folded)
     shared = [jnp.swapaxes(folded, 1, 2), *(x.astype(dtype) for x in operands), perm]
     launches = []
-    for (_, width, model, method), (_, bins, num_bins), sub in zip(
+    for (_, width, model, method), (_, bins, num_bins, _), sub in zip(
         segments, plans, subproblems
     ):
         warps = _num_warps(width, len(fine_shape), method)
@@ -794,26 +791,39 @@ def _device_attribute(attribute):
 
 
 def _bin_points(folded, plans):
-    """The points sorted by bin, then per run of `plans`, `(count, bins, num_bins)`:
-    `(sub_bin, sub_start, sub_n)`, each subproblem's bin (of its run's bins), first
-    sorted point and point count (0 past the run's last). The runs' bins are numbered
-    one after another, so one sort serves them all."""
+    """The points sorted by bin, then per run of `plans`, `(count, bins, num_bins,
+    method)`: `(sub_bin, sub_start, sub_n)`, each subproblem's bin (of its run's bins),
+    first sorted point and point count (0 past the run's last). The runs' bins are
+    numbered one after another, so one sort serves them all. Within a bin,
+    subproblem-driven runs' points come in hashed order, output-driven's as given: a
+    warp's points then rarely neighbour each other in the input (an atom's gaussians,
+    a molecule's atoms), whose shared-memory atomics would collide (cuFINUFFT's bin
+    sort orders them by arrival)."""
     num_points = folded.shape[0]
+    total_bins = sum(math.prod(plan[2]) for plan in plans)
+    # the hash's high bits below each bin index, in one int32 key
+    bits = 31 - max(1, (total_bins - 1).bit_length())
+    hashed = (jnp.arange(num_points, dtype=jnp.uint32) * jnp.uint32(2654435761)) >> (
+        32 - max(bits, 1)
+    )
     index, first, offset, bin_offsets = [], 0, 0, []
-    for count, bins, num_bins in plans:
+    for count, bins, num_bins, method in plans:
         run, stride = jnp.full(count, offset, jnp.int32), 1
         # bins are numbered x fastest
         for a, (b, nb) in enumerate(zip(bins[::-1], num_bins[::-1])):
             i = jnp.floor(folded[first : first + count, a]).astype(jnp.int32) // b
             run = run + jnp.clip(i, 0, nb - 1) * stride
             stride *= nb
+        if bits > 0:
+            low = hashed[first : first + count].astype(jnp.int32)
+            run = run << bits | (low if method == "subproblem-driven" else 0)
         index.append(run)
         bin_offsets.append(offset)
         first, offset = first + count, offset + math.prod(num_bins)
-    total_bins = offset
-    sorted_index, perm = jax.lax.sort_key_val(
+    key, perm = jax.lax.sort_key_val(
         jnp.concatenate(index), jnp.arange(num_points, dtype=jnp.int32)
     )
+    sorted_index = key >> bits if bits > 0 else key
     # Bin bounds by search, not a scatter-add: duplicate-index scatters are slow
     bounds = jnp.searchsorted(
         sorted_index, jnp.arange(total_bins + 1, dtype=jnp.int32), method="scan_unrolled"
@@ -823,7 +833,7 @@ def _bin_points(folded, plans):
     inclusive = jnp.cumsum(per_bin)
     # Each run's subproblems are consecutive: at most `num_subproblems` slots each
     slots, first_bin, last_bin, ends = [], [], [], []
-    for (count, _, num_bins), o in zip(plans, bin_offsets):
+    for (count, _, num_bins, _), o in zip(plans, bin_offsets):
         n = -(-count // MAX_SUBPROBLEM_SIZE) + math.prod(num_bins)
         base = inclusive[o - 1] if o > 0 else 0
         slots.append(base + jnp.arange(n, dtype=jnp.int32))

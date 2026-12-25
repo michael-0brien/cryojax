@@ -1485,8 +1485,8 @@ def test_auto_gather_tangent_counts_directions(monkeypatch, ndim):
 @pytest.mark.parametrize("ndim", [2, 3])
 def test_auto_spreads_sparse_points_nupts_driven(monkeypatch, ndim):
     """Under "auto", 100 points of width 5 cover the grid fewer than three times: they
-    spread nupts-driven; their tangent in two directions covers it more, output-driven
-    (gaussians may share positions)."""
+    spread nupts-driven; their tangent in two directions covers it more, by
+    subproblems."""
     _use_spread_method(monkeypatch, "auto")
     shape, primals = _subproblem_problem(ndim, np.float32, num=100)
     g = jnp.ones(shape, np.float32)
@@ -1499,8 +1499,8 @@ def test_auto_spreads_sparse_points_nupts_driven(monkeypatch, ndim):
 
     tangents = tuple(jnp.stack([p] * 2) for p in primals)
     names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(jax.vmap(hvp), tangents)}
-    assert {"spread", "spread_tangent_output_driven"} <= names
-    assert not names & {"spread_output_driven", "spread_tangent"}
+    assert {"spread", "spread_tangent_subproblem_driven"} <= names
+    assert not names & {"spread_subproblem_driven", "spread_tangent"}
 
 
 # ── Runs of widths in one call (`spread_gaussians_by_widths`) ─────────────────
@@ -1630,6 +1630,22 @@ def test_runs_share_one_binning(monkeypatch, method, ndim):
     assert len(_gpu_kernel_eqns(forward, *primals)) == 3
 
 
+@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+def test_binning_order_within_a_bin(method):
+    """Subproblem-driven visits a bin's points in hashed order, so neighbours in the
+    input (an atom's gaussians, a molecule's atoms) rarely share a warp's shared-memory
+    atomics; output-driven keeps the input order."""
+    folded = jnp.concatenate([jnp.full((40, 2), 1.5), jnp.full((24, 2), 40.5)])
+    perm, (sub_bin, _, sub_n) = _triton._bin_points(
+        folded, [(64, (32, 32), (2, 2), method)]
+    )
+    perm = np.asarray(perm)
+    np.testing.assert_array_equal(np.sort(perm[:40]), np.arange(40))
+    np.testing.assert_array_equal(np.sort(perm[40:]), np.arange(40, 64))
+    np.testing.assert_array_equal(np.asarray(sub_n)[np.asarray(sub_bin) == 3][0], 24)
+    assert np.array_equal(perm, np.arange(64)) == (method == "output-driven")
+
+
 # ── Choosing the method (`CRYOJAX_SCATTER_METHOD="auto"`) ───────────────────────
 
 
@@ -1675,23 +1691,6 @@ def test_auto_spread_method_of_sparse_points(gluon, shape, width, cells, expecte
     """Nupts-driven (`None`) while the footprints' `cells` cover the grid fewer than
     three times, unless one footprint fills a block."""
     method = _triton.choose_spread_method("auto", shape, width, "float32", cells)
-    assert method == expected
-
-
-@pytest.mark.parametrize(
-    "shape, width, cells, expected",
-    [
-        ((64, 64), 6, 3 * 64**2, "output-driven"),
-        ((64, 64), 6, 3 * 64**2 - 1, None),
-        ((16, 16, 16), 33, 10**9, None),
-    ],
-)
-def test_auto_spread_method_of_coincident_points(gluon, shape, width, cells, expected):
-    """Points that share positions (several Gaussians per atom) spread output-driven
-    in place of subproblem-driven, whose shared-memory atomics collide on them."""
-    method = _triton.choose_spread_method(
-        "auto", shape, width, "float32", cells, coincident=True
-    )
     assert method == expected
 
 
