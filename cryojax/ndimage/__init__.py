@@ -55,7 +55,11 @@ from ._normalize import (
     standardize_fft as standardize_fft,
     standardize_image as standardize_image,
 )
-from ._nufft import dispatch_nufft1 as dispatch_nufft1
+from ._nufft import (
+    dispatch_nufft1 as dispatch_nufft1,
+    dispatch_nufft2 as dispatch_nufft2,
+    nufft_accuracy_limits as nufft_accuracy_limits,
+)
 from ._operators import (
     AbstractFourierOperator as AbstractFourierOperator,
     AbstractRealOperator as AbstractRealOperator,
@@ -76,6 +80,7 @@ from ._rescale_pixel_size import (
     rescale_pixel_size as rescale_pixel_size,
 )
 from ._spreading import (
+    compute_spread_order as compute_spread_order,
     spread_gaussians_2d as spread_gaussians_2d,
     spread_gaussians_3d as spread_gaussians_3d,
     variance_to_nspread as variance_to_nspread,

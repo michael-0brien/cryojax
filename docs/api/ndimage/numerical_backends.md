@@ -16,9 +16,15 @@ The numerical methods the simulator is built on.
 
 ::: cryojax.ndimage.variance_to_nspread
 
+::: cryojax.ndimage.compute_spread_order
+
 ## Non-uniform FFTs
 
 ::: cryojax.ndimage.dispatch_nufft1
+
+::: cryojax.ndimage.dispatch_nufft2
+
+::: cryojax.ndimage.nufft_accuracy_limits
 
 ## Fourier projection-slice extraction
 

@@ -21,7 +21,6 @@ dependencies = [
     "jax<0.12.2",
     "equinox>=0.11.0",
     "jaxtyping>=0.2.23",
-    "nufftax>=0.6.0",
     "mrcfile",
     "scipy",
     "pandas",
@@ -52,6 +51,7 @@ docs = [
 tests = [
     "pytest",
     "pytest-cov",
+    "finufft",
     "typeguard==2.13.3"
 ]
 

@@ -5,8 +5,11 @@ AbstractVolumeIntegrators (GaussianMixtureProjection, GaussianFourierProjection)
 and AbstractVolumeRenderFns (GaussianMixtureRenderFn, GaussianFourierRenderFn).
 
 Tests demand precise numerical agreement between implementations and between
-the two NUFFT backends (nufftax and jax-finufft).
+the two NUFFT backends (native and jax-finufft).
 """
+
+import contextlib
+import warnings
 
 import cryojax.ndimage as im
 import cryojax.simulator as cxs
@@ -18,9 +21,11 @@ import pytest
 from cryojax.atom_util import split_atoms_by_element
 from cryojax.constants import (
     PengScatteringFactorParameters,
+    b_factor_to_variance,
     check_atomic_numbers_supported,
 )
-from cryojax.ndimage import _nufft, make_coordinate_grid
+from cryojax.ndimage import make_coordinate_grid
+from cryojax.ndimage._nufft import api as _nufft
 from cryojax.simulator._volume.internal import make_frequencies_1d
 from jaxtyping import Array
 
@@ -40,7 +45,7 @@ _skip_without_jax_finufft = pytest.mark.skipif(
     jnufft is None, reason="jax-finufft not installed"
 )
 _backends = pytest.mark.parametrize(
-    "backend", ["nufftax", pytest.param("jax-finufft", marks=_skip_without_jax_finufft)]
+    "backend", ["native", pytest.param("jax-finufft", marks=_skip_without_jax_finufft)]
 )
 
 
@@ -143,6 +148,63 @@ def test_load_atom_volume(tabulation, sample_pdb_path: str):
         tabulation=tabulation,
     )
     assert isinstance(atom_volume, cxs.GaussianFourierVolume)
+
+
+@pytest.fixture
+def partially_occupied_atom_data(sample_pdb_path):
+    import pathlib
+
+    import mmdf
+
+    atom_data = mmdf.read(pathlib.Path(sample_pdb_path))
+    atom_data["occupancy"] = np.random.default_rng(0).uniform(size=len(atom_data))
+    return atom_data
+
+
+def test_load_tabulated_volume_ignores_occupancies_by_default(
+    pdb_info, partially_occupied_atom_data
+):
+    _, atomic_numbers, _ = pdb_info
+    volume = cxs.load_tabulated_volume(
+        partially_occupied_atom_data, output_type=cxs.GaussianMixtureVolume
+    )
+    np.testing.assert_allclose(
+        volume.amplitudes, PengScatteringFactorParameters(atomic_numbers).a
+    )
+
+
+def test_load_tabulated_volume_weights_by_occupancy_when_asked(
+    pdb_info, partially_occupied_atom_data
+):
+    _, atomic_numbers, _ = pdb_info
+    occupancies = partially_occupied_atom_data["occupancy"].to_numpy()
+    volume = cxs.load_tabulated_volume(
+        partially_occupied_atom_data,
+        output_type=cxs.GaussianMixtureVolume,
+        include_occupancies=True,
+    )
+    np.testing.assert_allclose(
+        volume.amplitudes,
+        PengScatteringFactorParameters(atomic_numbers).a * occupancies[:, None],
+    )
+
+
+def test_load_tabulated_volume_rejects_all_zero_occupancies(sample_waterbox_pdb):
+    with pytest.raises(ValueError, match="occupancies"):
+        cxs.load_tabulated_volume(
+            sample_waterbox_pdb,
+            output_type=cxs.GaussianMixtureVolume,
+            include_occupancies=True,
+        )
+
+
+def test_load_tabulated_volume_fourier_rejects_occupancies(sample_pdb_path):
+    with pytest.raises(ValueError, match="include_occupancies"):
+        cxs.load_tabulated_volume(
+            sample_pdb_path,
+            output_type=cxs.GaussianFourierVolume,
+            include_occupancies=True,
+        )
 
 
 # ── scattering factor parameters ──────────────────────────────────────────────
@@ -725,6 +787,13 @@ def test_fft_atom_amplitudes_bad_instantiation(amplitudes):
         )
 
 
+@pytest.mark.parametrize("shape", ((3, 4), (2, 5), (1, 4)))
+def test_fft_atom_per_term_amplitudes_bad_instantiation(shape):
+    kernel = im.FourierGaussian(amplitude=np.ones(2), b_factor=np.array([10.0, 20.0]))
+    with pytest.raises(ValueError, match="amplitudes"):
+        cxs.GaussianFourierVolume(np.zeros((4, 3)), kernel, np.ones(shape))
+
+
 # ── GaussianFourierProjection: each backend vs GaussianMixtureProjection ─────
 
 
@@ -758,7 +827,71 @@ def test_fft_atom_projection_exact(monkeypatch, pdb_info, pixel_size, shape, bac
     gaussian_volume, gaussian_integrator, atom_volume, image_config = (
         _make_fft_projection_exact_volumes(pdb_info)
     )
-    atom_integrator = cxs.GaussianFourierProjection(eps=1e-10)
+    atom_integrator = cxs.GaussianFourierProjection(eps=1e-9)
+    proj_by_gaussians = compute_projection(
+        gaussian_volume, gaussian_integrator, image_config
+    )
+    proj_by_atom = compute_projection(atom_volume, atom_integrator, image_config)
+    np.testing.assert_allclose(proj_by_gaussians, proj_by_atom, atol=1e-8)
+
+
+@pytest.mark.parametrize("anisotropy_xy", ((0.01, 0.0173), (-0.05, 0.03)))
+def test_fft_atom_projection_anisotropic(pdb_info, anisotropy_xy):
+    gaussian_volume, _, atom_volume, image_config = _make_fft_projection_exact_volumes(
+        pdb_info
+    )
+    image_config = cxs.BasicImageConfig(
+        image_config.shape,
+        image_config.pixel_size,
+        padded_shape=image_config.padded_shape,
+        anisotropy_xy=anisotropy_xy,
+    )
+    expected = compute_projection(
+        gaussian_volume,
+        cxs.GaussianMixtureProjection(sampling_mode="point", upsample_factor=2),
+        image_config,
+    )
+    actual = compute_projection(
+        atom_volume, cxs.GaussianFourierProjection(eps=1e-9), image_config
+    )
+    # `GaussianMixtureProjection`'s cubic resampling of the grid twice as fine: measured
+    # 8.1e-6 for both (7.1e-5 and 1.7e-4 at the image's pixels)
+    np.testing.assert_allclose(actual, expected, atol=2e-5 * np.abs(expected).max())
+
+
+def test_fourier_projection_upsample_factor_field():
+    assert cxs.GaussianFourierProjection().upsample_factor == "auto"
+    integrator = cxs.GaussianFourierProjection(upsample_factor=2.0)
+    assert integrator.upsample_factor == 2.0
+    assert cxs.GaussianFourierRenderFn((8, 8, 8), 1.0).upsample_factor == "auto"
+    assert integrator.enable_pallas is None
+    assert cxs.GaussianFourierProjection(enable_pallas=False).enable_pallas is False
+
+
+@pytest.mark.parametrize("upsample_factor", (1.0, 0.5, "fast"))
+def test_fourier_projection_rejects_invalid_upsample_factor(upsample_factor):
+    with pytest.raises(ValueError, match="GaussianFourierProjection.*upsample_factor"):
+        cxs.GaussianFourierProjection(upsample_factor=upsample_factor)
+    with pytest.raises(ValueError, match="GaussianFourierRenderFn.*upsample_factor"):
+        cxs.GaussianFourierRenderFn((8, 8, 8), 1.0, upsample_factor=upsample_factor)
+
+
+@pytest.mark.parametrize("eps", (0.0, -1e-6))
+def test_fourier_projection_rejects_invalid_eps(eps):
+    with pytest.raises(ValueError, match=r"GaussianFourierProjection.*eps.*must be"):
+        cxs.GaussianFourierProjection(eps=eps)
+    with pytest.raises(ValueError, match=r"GaussianFourierRenderFn.*eps.*must be"):
+        cxs.GaussianFourierRenderFn((8, 8, 8), 1.0, eps=eps)
+
+
+@pytest.mark.parametrize("upsample_factor", (1.25, 2.0))
+def test_fft_atom_projection_exact_upsample_factor(pdb_info, upsample_factor):
+    gaussian_volume, gaussian_integrator, atom_volume, image_config = (
+        _make_fft_projection_exact_volumes(pdb_info)
+    )
+    atom_integrator = cxs.GaussianFourierProjection(
+        eps=1e-9, upsample_factor=upsample_factor
+    )
     proj_by_gaussians = compute_projection(
         gaussian_volume, gaussian_integrator, image_config
     )
@@ -774,21 +907,21 @@ def test_fft_atom_projection_exact(monkeypatch, pdb_info, pixel_size, shape, bac
 def test_fft_atom_projection_exact_backends_agree(
     monkeypatch, pdb_info, pixel_size, shape
 ):
-    """nufftax and jax-finufft must produce identical projections."""
+    """native and jax-finufft must produce identical projections."""
     _, _, atom_volume, image_config = _make_fft_projection_exact_volumes(pdb_info)
-    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "nufftax")
-    proj_nufftax = compute_projection(
+    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "native")
+    proj_native = compute_projection(
         atom_volume,
-        cxs.GaussianFourierProjection(eps=1e-10),
+        cxs.GaussianFourierProjection(eps=1e-9),
         image_config,
     )
     monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "jax-finufft")
     proj_jax_finufft = compute_projection(
         atom_volume,
-        cxs.GaussianFourierProjection(eps=1e-10),
+        cxs.GaussianFourierProjection(eps=1e-9),
         image_config,
     )
-    np.testing.assert_allclose(proj_nufftax, proj_jax_finufft, atol=1e-6)
+    np.testing.assert_allclose(proj_native, proj_jax_finufft, atol=1e-6)
 
 
 def _amplitudes_for(n_atoms):
@@ -815,7 +948,7 @@ def test_fft_atom_projection_amplitudes(monkeypatch, pdb_info, backend):
         cxs.GaussianFourierVolume(
             positions, im.FourierGaussian(amplitude=1.0, b_factor=b_factor), amplitudes
         ),
-        cxs.GaussianFourierProjection(eps=1e-10),
+        cxs.GaussianFourierProjection(eps=1e-9),
         image_config,
     )
     np.testing.assert_allclose(actual, expected, atol=1e-8)
@@ -840,7 +973,7 @@ def test_fft_atom_projection_amplitudes_by_type(monkeypatch, pdb_info, backend):
             tuple(im.FourierGaussian(amplitude=1.0, b_factor=b) for b in b_factors),
             (amplitudes[: n_atoms // 2], amplitudes[n_atoms // 2 :]),
         ),
-        cxs.GaussianFourierProjection(eps=1e-10),
+        cxs.GaussianFourierProjection(eps=1e-9),
         image_config,
     )
     np.testing.assert_allclose(actual, expected, atol=1e-8)
@@ -859,7 +992,7 @@ def test_fft_atom_projection_amplitudes_grad_and_hvp(monkeypatch, pdb_info, back
             positions, im.FourierGaussian(amplitude=1.0, b_factor=b_factor), a
         )
         proj = compute_projection(
-            volume, cxs.GaussianFourierProjection(eps=1e-10), image_config
+            volume, cxs.GaussianFourierProjection(eps=1e-9), image_config
         )
         return 0.5 * jnp.sum(proj**2)
 
@@ -885,13 +1018,144 @@ def test_fft_atom_projection_amplitudes_grad_and_hvp(monkeypatch, pdb_info, back
         )
 
 
+# A kernel with a negative term, and (K, M) amplitudes for it
+_term_amplitudes, _term_b_factors = np.array([1.0, -0.3]), np.array([60.0, 150.0])
+
+
+def _per_term_amplitudes_for(n_atoms):
+    return np.random.default_rng(2).uniform(0.5, 1.5, (2, n_atoms))
+
+
+def _volumes_by_term(positions, per_term):
+    return [
+        cxs.GaussianFourierVolume(
+            positions, im.FourierGaussian(amplitude=a, b_factor=b), s
+        )
+        for a, b, s in zip(_term_amplitudes, _term_b_factors, per_term)
+    ]
+
+
+def _per_term_volume(positions, per_term):
+    kernel = im.FourierGaussian(amplitude=_term_amplitudes, b_factor=_term_b_factors)
+    return cxs.GaussianFourierVolume(positions, kernel, per_term)
+
+
+@pytest.mark.parametrize("anisotropy_xy", (None, (-0.05, 0.03)))
+@_backends
+def test_fft_atom_projection_per_term_amplitudes(
+    monkeypatch, pdb_info, anisotropy_xy, backend
+):
+    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", backend)
+    positions = pdb_info[0]
+    per_term = _per_term_amplitudes_for(positions.shape[0])
+    image_config = (
+        cxs.BasicImageConfig(**_amplitudes_image_config)
+        if anisotropy_xy is None
+        else cxs.BasicImageConfig(
+            (64, 64), 0.5, padded_shape=(128, 128), anisotropy_xy=anisotropy_xy
+        )
+    )
+    integrator = cxs.GaussianFourierProjection(eps=1e-9)
+    expected = sum(
+        compute_projection(v, integrator, image_config)
+        for v in _volumes_by_term(positions, per_term)
+    )
+    actual = compute_projection(
+        _per_term_volume(positions, per_term), integrator, image_config
+    )
+    np.testing.assert_allclose(actual, expected, atol=1e-10 * np.abs(expected).max())
+
+
+@_backends
+def test_fft_atom_render_per_term_amplitudes(monkeypatch, pdb_info, backend):
+    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", backend)
+    positions = pdb_info[0]
+    per_term = _per_term_amplitudes_for(positions.shape[0])
+    render_fn = cxs.GaussianFourierRenderFn((64, 64, 64), 0.5, eps=1e-9)
+    expected = sum(render_fn(v) for v in _volumes_by_term(positions, per_term))
+    actual = render_fn(_per_term_volume(positions, per_term))
+    np.testing.assert_allclose(actual, expected, atol=1e-10 * np.abs(expected).max())
+
+
+@pytest.mark.parametrize("per_term", (False, True))
+def test_fft_atom_projection_anisotropic_scalar_kernel_amplitude(pdb_info, per_term):
+    positions = pdb_info[0]
+    amplitudes = _per_term_amplitudes_for(positions.shape[0])
+    if not per_term:
+        amplitudes = amplitudes[0]
+    image_config = cxs.BasicImageConfig(
+        (64, 64), 0.5, padded_shape=(128, 128), anisotropy_xy=(-0.05, 0.03)
+    )
+    integrator = cxs.GaussianFourierProjection(eps=1e-9)
+    expected = compute_projection(
+        cxs.GaussianFourierVolume(
+            positions,
+            im.FourierGaussian(amplitude=np.ones(2), b_factor=_term_b_factors),
+            amplitudes,
+        ),
+        integrator,
+        image_config,
+    )
+    actual = compute_projection(
+        cxs.GaussianFourierVolume(
+            positions, im.FourierGaussian(b_factor=_term_b_factors), amplitudes
+        ),
+        integrator,
+        image_config,
+    )
+    np.testing.assert_allclose(actual, expected, atol=1e-10 * np.abs(expected).max())
+
+
+def test_fft_atom_per_term_amplitudes_equal_shared_ones(pdb_info):
+    positions = pdb_info[0]
+    amplitudes = _amplitudes_for(positions.shape[0])
+    kernel = im.FourierGaussian(amplitude=_term_amplitudes, b_factor=_term_b_factors)
+    image_config = cxs.BasicImageConfig(**_amplitudes_image_config)
+    integrator = cxs.GaussianFourierProjection(eps=1e-9)
+    shared = compute_projection(
+        cxs.GaussianFourierVolume(positions, kernel, amplitudes), integrator, image_config
+    )
+    per_term = compute_projection(
+        _per_term_volume(positions, np.stack([amplitudes, amplitudes])),
+        integrator,
+        image_config,
+    )
+    np.testing.assert_allclose(per_term, shared, atol=1e-10 * np.abs(shared).max())
+
+
+def test_fft_atom_projection_per_term_amplitudes_grad(pdb_info):
+    positions = pdb_info[0]
+    per_term = jnp.asarray(_per_term_amplitudes_for(positions.shape[0]))
+    image_config = cxs.BasicImageConfig(**_amplitudes_image_config)
+    integrator = cxs.GaussianFourierProjection(eps=1e-9)
+
+    def loss(project):
+        return lambda a: 0.5 * jnp.sum(project(a) ** 2)
+
+    per_term_loss = loss(
+        lambda a: compute_projection(
+            _per_term_volume(positions, a), integrator, image_config
+        )
+    )
+    by_term_loss = loss(
+        lambda a: sum(
+            compute_projection(v, integrator, image_config)
+            for v in _volumes_by_term(positions, a)
+        )
+    )
+    expected = jax.grad(by_term_loss)(per_term)
+    np.testing.assert_allclose(
+        jax.grad(per_term_loss)(per_term), expected, atol=1e-10 * np.abs(expected).max()
+    )
+
+
 def _make_peng_volumes(pdb_info):
     atom_positions, atom_ids, _ = pdb_info
     positions_by_id, unique_atom_ids = split_atoms_by_element(atom_ids, atom_positions)
     peng_parameters = PengScatteringFactorParameters(atom_ids)
     peng_parameters_by_id = PengScatteringFactorParameters(unique_atom_ids)
     gaussian_volume = cxs.GaussianMixtureVolume.from_tabulated_parameters(
-        atom_positions, peng_parameters, extra_b_factors=4.0
+        atom_positions, peng_parameters, b_factors=4.0
     )
     atom_volume = cxs.GaussianFourierVolume.from_tabulated_parameters(
         positions_by_id,
@@ -934,27 +1198,27 @@ def test_fft_projection_peng(monkeypatch, pdb_info, pixel_size, shape, eps, back
 @pytest.mark.skipif(jnufft is None, reason="jax-finufft not installed")
 @pytest.mark.parametrize("pixel_size, shape", ((0.25, (134, 134)), (0.25, (133, 133))))
 def test_fft_projection_peng_backends_agree(monkeypatch, pdb_info, pixel_size, shape):
-    """nufftax and jax-finufft must produce identical Peng-tabulated projections."""
+    """native and jax-finufft must produce identical Peng-tabulated projections."""
     _, _, atom_volume = _make_peng_volumes(pdb_info)
     image_config = cxs.BasicImageConfig(shape, pixel_size, voltage_in_kilovolts=300.0)
-    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "nufftax")
-    proj_nufftax = compute_projection(
+    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "native")
+    proj_native = compute_projection(
         atom_volume,
-        cxs.GaussianFourierProjection(eps=1e-10),
+        cxs.GaussianFourierProjection(eps=1e-9),
         image_config,
     )
     monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "jax-finufft")
     proj_jax_finufft = compute_projection(
         atom_volume,
-        cxs.GaussianFourierProjection(eps=1e-10),
+        cxs.GaussianFourierProjection(eps=1e-9),
         image_config,
     )
-    np.testing.assert_allclose(proj_nufftax, proj_jax_finufft, atol=1e-6)
+    np.testing.assert_allclose(proj_native, proj_jax_finufft, atol=1e-6)
 
 
 @pytest.mark.parametrize("upsampfac", (1.25, 2.0))
 def test_fft_atom_projection_custom_upsampfac(upsampfac):
-    """Smoke test: custom upsampfac via options (nufftax) runs without error."""
+    """Smoke test: a custom `upsample_factor` runs without error."""
     positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.5, -0.5]])
     shape, pixel_size = (8, 8), 1.0
     image_config = cxs.BasicImageConfig(shape, pixel_size, voltage_in_kilovolts=300.0)
@@ -964,7 +1228,7 @@ def test_fft_atom_projection_custom_upsampfac(upsampfac):
     )
     atom_integrator = cxs.GaussianFourierProjection(
         eps=1e-6,
-        options={"upsampfac": upsampfac},
+        upsample_factor=upsampfac,
     )
     result = atom_integrator.integrate(
         atom_volume, image_config, outputs_real_space=False
@@ -1042,7 +1306,7 @@ def _sample_gaussians_3d(positions, variance, shape, voxel_size, weights=None):
 def test_fft_atom_render(monkeypatch, pdb_info, width, voxel_size, shape, backend):
     monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", backend)
     _, atom_volume = _make_render_volumes(pdb_info, width)
-    atom_render_fn = cxs.GaussianFourierRenderFn(shape, voxel_size, eps=1e-10)
+    atom_render_fn = cxs.GaussianFourierRenderFn(shape, voxel_size, eps=1e-9)
     # These gaussians have no content past the grid's Nyquist, so their samples are
     # the band-limited voxel grid
     expected = _sample_gaussians_3d(pdb_info[0], width**2, shape, voxel_size)
@@ -1058,17 +1322,15 @@ def test_fft_atom_render(monkeypatch, pdb_info, width, voxel_size, shape, backen
     ),
 )
 def test_fft_atom_render_backends_agree(monkeypatch, pdb_info, width, voxel_size, shape):
-    """nufftax and jax-finufft must produce identical rendered voxel grids."""
+    """native and jax-finufft must produce identical rendered voxel grids."""
     _, atom_volume = _make_render_volumes(pdb_info, width)
-    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "nufftax")
-    voxels_nufftax = cxs.GaussianFourierRenderFn(shape, voxel_size, eps=1e-10)(
-        atom_volume
-    )
+    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "native")
+    voxels_native = cxs.GaussianFourierRenderFn(shape, voxel_size, eps=1e-9)(atom_volume)
     monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "jax-finufft")
-    voxels_jax_finufft = cxs.GaussianFourierRenderFn(shape, voxel_size, eps=1e-10)(
+    voxels_jax_finufft = cxs.GaussianFourierRenderFn(shape, voxel_size, eps=1e-9)(
         atom_volume
     )
-    np.testing.assert_allclose(voxels_nufftax, voxels_jax_finufft, atol=1e-6)
+    np.testing.assert_allclose(voxels_native, voxels_jax_finufft, atol=1e-6)
 
 
 @_backends
@@ -1082,7 +1344,7 @@ def test_fft_atom_render_amplitudes(monkeypatch, pdb_info, backend):
         im.FourierGaussian(amplitude=1.0, b_factor=width**2 * 8 * np.pi**2),
         amplitudes,
     )
-    actual = cxs.GaussianFourierRenderFn(shape, voxel_size, eps=1e-10)(atom_volume)
+    actual = cxs.GaussianFourierRenderFn(shape, voxel_size, eps=1e-9)(atom_volume)
     expected = _sample_gaussians_3d(
         positions, width**2, shape, voxel_size, weights=amplitudes
     )
@@ -1097,15 +1359,12 @@ def test_render_options(pdb_info):
     )
     gaussian_render_fn = cxs.GaussianMixtureRenderFn(shape, voxel_size)
     volumes, render_fns = [gaussian_volume], [gaussian_render_fn]
-    if jnufft is not None:
-        atom_volume = cxs.GaussianFourierVolume(
-            positions=atom_positions,
-            kernel_fns=im.FourierGaussian(
-                amplitude=1.0, b_factor=width**2 * (8 * np.pi**2)
-            ),
-        )
-        volumes.append(atom_volume)  # type: ignore
-        render_fns.append(cxs.GaussianFourierRenderFn(shape, voxel_size, eps=1e-10))  # type: ignore
+    atom_volume = cxs.GaussianFourierVolume(
+        positions=atom_positions,
+        kernel_fns=im.FourierGaussian(amplitude=1.0, b_factor=width**2 * (8 * np.pi**2)),
+    )
+    volumes.append(atom_volume)  # type: ignore
+    render_fns.append(cxs.GaussianFourierRenderFn(shape, voxel_size, eps=1e-9))  # type: ignore
     for volume, render_fn in zip(volumes, render_fns):
         real_voxel_grid = render_fn(volume, outputs_real_space=True)
         assert real_voxel_grid.shape == shape
@@ -1120,7 +1379,7 @@ def test_render_options(pdb_info):
 
 @pytest.mark.parametrize("upsampfac", (1.25, 2.0))
 def test_fft_atom_render_custom_upsampfac(upsampfac):
-    """Smoke test: custom upsampfac via options (nufftax) runs without error."""
+    """Smoke test: a custom `upsample_factor` runs without error."""
     positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.5, -0.5]])
     shape, voxel_size = (8, 8, 8), 1.0
     atom_volume = cxs.GaussianFourierVolume(
@@ -1131,7 +1390,7 @@ def test_fft_atom_render_custom_upsampfac(upsampfac):
         shape,
         voxel_size,
         eps=1e-6,
-        options={"upsampfac": upsampfac},
+        upsample_factor=upsampfac,
     )
     result = render_fn(atom_volume, outputs_real_space=True)
     assert result.shape == shape
@@ -1368,7 +1627,7 @@ def _make_gaussian_volumes(positions, variance):
 
 
 class TestGMMSamplingModes:
-    exact_integrator = cxs.GaussianFourierProjection(eps=1e-10)
+    exact_integrator = cxs.GaussianFourierProjection(eps=1e-9)
 
     @pytest.mark.parametrize("n_spread", (None, 11))
     def test_average_ignores_point_only_args(self, pdb_info, n_spread):
@@ -1520,7 +1779,7 @@ class TestGMMSamplingModes:
             upsample_factor=2,
             blur_variance=_blur_variance(1.0, 2),
         )
-        exact_integrator = cxs.GaussianFourierProjection(eps=1e-10, shape=(2 * n, 2 * n))
+        exact_integrator = cxs.GaussianFourierProjection(eps=1e-9, shape=(2 * n, 2 * n))
         projection = integrator.integrate(gaussian_volume, image_config)
         exact = exact_integrator.integrate(atom_volume, image_config)
         assert projection.shape == (n, n // 2 + 1)
@@ -1747,17 +2006,6 @@ class TestGMMWithCalibration:
 # ── GaussianMixtureRenderFn: sampling modes ───────────────────────────────────
 
 
-def _corner_mask_3d(shape):
-    """False on the rfftn planes where `z` or `y` sits at an even Nyquist. There
-    `fourier_crop_to_shape` keeps `-n/2` and `GaussianFourierRenderFn` the mean of
-    `±n/2`."""
-    n_z, n_y, n_x = shape
-    z_nyquist = (np.arange(n_z) == n_z // 2) & (n_z % 2 == 0)
-    y_nyquist = (np.arange(n_y) == n_y // 2) & (n_y % 2 == 0)
-    mask = ~(z_nyquist[:, None] | y_nyquist[None, :])
-    return np.broadcast_to(mask[:, :, None], (n_z, n_y, n_x // 2 + 1))
-
-
 def _max_shell_relative_error_3d(a, b, shape, voxel_size):
     """`_max_shell_relative_error` for rfftn spectra of voxel grids."""
     n_z, n_y, n_x = shape
@@ -1768,10 +2016,8 @@ def _max_shell_relative_error_3d(a, b, shape, voxel_size):
     n_shells = min(shape) // 2
     shells = np.minimum(np.floor(radius * n_shells), n_shells)
     a, b = np.asarray(a), np.asarray(b)
-    keep = _corner_mask_3d(shape)
     return max(
-        np.linalg.norm((a - b)[keep & (shells == s)])
-        / np.linalg.norm(b[keep & (shells == s)])
+        np.linalg.norm((a - b)[shells == s]) / np.linalg.norm(b[shells == s])
         for s in np.unique(shells)
     )
 
@@ -1837,8 +2083,7 @@ class TestRenderSamplingModes:
 
     @pytest.mark.parametrize("n_spread", (None, 21))
     def test_render_point_even_nyquist_planes_match_analytic(self, n_spread):
-        # `_corner_mask_3d` leaves these planes out of the comparisons with
-        # `GaussianFourierRenderFn`; check them against the spectrum at `-n/2`
+        # Check the even Nyquist planes against the spectrum at `-n/2`
         shape, variance, r = (16, 14, 12), 0.5, 2
         centers = np.random.default_rng(0).uniform(-3.0, 3.0, size=(5, 3))
         volume = cxs.GaussianMixtureVolume(centers, amplitudes=1.0, variances=variance)
@@ -2080,7 +2325,7 @@ class TestRenderWithCalibration:
 def test_fft_point_nests_under_fourier_crop(shape, new_shape):
     positions = np.random.default_rng(0).uniform(-8.0, 8.0, size=(20, 3))
     _, atom_volume = _make_gaussian_volumes(positions, 0.6)
-    integrator = cxs.GaussianFourierProjection(eps=1e-10)
+    integrator = cxs.GaussianFourierProjection(eps=1e-9)
     fine = integrator.integrate(
         atom_volume,
         cxs.BasicImageConfig(shape, 1.0, voltage_in_kilovolts=300.0),
@@ -2119,9 +2364,233 @@ def test_fft_point_nests_under_fourier_crop(shape, new_shape):
 def test_fft_is_point_only(make):
     assert make().sampling_mode == "point"
     assert "sampling_mode='point'" in repr(make())
-    for kwargs in ({"sampling_mode": "average"}, {"upsample_factor": 2}):
-        with pytest.raises(TypeError):
-            make(**kwargs)
+    with pytest.raises(TypeError):
+        make(sampling_mode="average")
+
+
+def _fourier_gaussian_volume(dtype, n_atoms=4):
+    positions = np.zeros((n_atoms, 3), dtype=dtype)
+    return cxs.GaussianFourierVolume(
+        positions=positions, kernel_fns=im.FourierGaussian(b_factor=1.0)
+    )
+
+
+def _projection_config(shape, dtype=np.float32):
+    return cxs.BasicImageConfig(shape, dtype(1.0), voltage_in_kilovolts=300.0)
+
+
+@pytest.mark.parametrize(
+    "integrator, shape, dtype, kwargs, match, forbidden",
+    [
+        pytest.param(
+            cxs.GaussianFourierProjection,
+            (1024, 1024),
+            np.float32,
+            dict(eps=1e-6),
+            r"GaussianFourierProjection\(eps=1e-06\)[\s\S]*1024 x 1024[\s\S]*"
+            r"float32[\s\S]*6\.04e-05[\s\S]*at least 6\.1e-05[\s\S]*jax_enable_x64",
+            (),
+            id="projection-rounding-floor",
+        ),
+        pytest.param(
+            cxs.GaussianFourierProjection,
+            (32, 32),
+            np.float64,
+            dict(eps=1e-10, upsample_factor=1.25),
+            r"upsample_factor=1\.25[\s\S]*at least 1\.27[\s\S]*\"auto\"",
+            (),
+            id="projection-min-upsample-factor",
+        ),
+        pytest.param(
+            cxs.GaussianFourierProjection,
+            (4, 4),
+            np.float32,
+            dict(eps=3e-7),
+            r"4 x 4[\s\S]*float32[\s\S]*up to 2\.5[\s\S]*increase `eps`",
+            (),
+            id="projection-auto-unreachable",
+        ),
+        pytest.param(
+            cxs.GaussianFourierProjection,
+            (4, 4),
+            np.float32,
+            dict(eps=3e-7, upsample_factor=2.0),
+            r"at least 3\.97",
+            ("auto",),
+            id="projection-min-upsample-factor-above-auto-range",
+        ),
+        pytest.param(
+            cxs.GaussianFourierProjection,
+            (2, 2),
+            np.float64,
+            dict(eps=4e-16, upsample_factor=2.0),
+            r"no `upsample_factor`[\s\S]*increase `eps`",
+            ('"auto"',),
+            id="projection-no-upsample-factor-reaches-eps",
+        ),
+        pytest.param(
+            cxs.GaussianFourierRenderFn,
+            (64, 64, 64),
+            np.float32,
+            dict(eps=1e-6),
+            r"GaussianFourierRenderFn\(eps=1e-06\)[\s\S]*64 x 64 x 64[\s\S]*"
+            r"float32[\s\S]*4\.6[0-9]e-06[\s\S]*jax_enable_x64",
+            (),
+            id="render-fn-rounding-floor",
+        ),
+        pytest.param(
+            cxs.GaussianFourierRenderFn,
+            (16, 16, 16),
+            np.float64,
+            dict(eps=1e-10, upsample_factor=1.25),
+            r"upsample_factor=1\.25[\s\S]*kernel width in use, 16[\s\S]*at least "
+            r"1\.28[\s\S]*\"auto\"",
+            (),
+            id="render-fn-min-upsample-factor",
+        ),
+    ],
+)
+def test_fourier_nufft_limits_raise(integrator, shape, dtype, kwargs, match, forbidden):
+    volume = _fourier_gaussian_volume(dtype)
+    with jax.enable_x64(False) if dtype == np.float32 else contextlib.nullcontext():
+        with pytest.raises(ValueError, match=match) as e:
+            if integrator is cxs.GaussianFourierProjection:
+                integrator(**kwargs).integrate(volume, _projection_config(shape, dtype))
+            else:
+                integrator(shape, dtype(1.0), **kwargs)(volume)
+    for text in forbidden:
+        assert text not in str(e.value)
+
+
+@_skip_without_jax_finufft
+def test_fourier_projection_jax_finufft_skips_checks(monkeypatch):
+    from cryojax.simulator._volume import gaussian_fourier
+
+    def fail(*args, **kwargs):
+        raise AssertionError("jax-finufft is not checked by cryoJAX")
+
+    monkeypatch.setattr(_nufft, "CRYOJAX_FINUFFT_BACKEND", "jax-finufft")
+    monkeypatch.setattr(gaussian_fourier, "CRYOJAX_FINUFFT_BACKEND", "jax-finufft")
+    monkeypatch.setattr(_nufft, "nufft_accuracy_limits", fail)
+    monkeypatch.setattr(gaussian_fourier, "nufft_accuracy_limits", fail)
+    volume = _fourier_gaussian_volume(np.float64)
+    # finufft checks `eps` itself: jax-finufft 1.4 refuses one its upsampfac cannot reach
+    integrator = cxs.GaussianFourierProjection(eps=1e-6, upsample_factor=1.25)
+    integrator.integrate(volume, _projection_config((32, 32), np.float64))
+
+
+@pytest.mark.parametrize(
+    "dtype, kwargs, shape, render_shape",
+    [
+        (np.float64, {}, (32, 32), (16, 16, 16)),
+        (np.float32, dict(eps=1e-4), (64, 64), None),
+    ],
+)
+def test_fourier_projection_passing_check_emits_no_warning(
+    dtype, kwargs, shape, render_shape
+):
+    volume = _fourier_gaussian_volume(dtype)
+    with jax.enable_x64(False) if dtype == np.float32 else contextlib.nullcontext():
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            cxs.GaussianFourierProjection(**kwargs).integrate(
+                volume, _projection_config(shape, dtype)
+            )
+            if render_shape is not None:
+                cxs.GaussianFourierRenderFn(render_shape, 1.0)(volume)
+
+
+def test_fourier_projection_advised_numbers_pass():
+    volume = _fourier_gaussian_volume(np.float64)
+    config = _projection_config((32, 32), np.float64)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        cxs.GaussianFourierProjection(eps=1e-10, upsample_factor=1.27).integrate(
+            volume, config
+        )
+
+
+# ── GaussianFourier*: kernels with a negative term ─────────────────────────────
+
+_SIGNED_POSITIONS = np.array([[1.5, -2.0, 0.5], [-3.0, 1.0, -1.0], [0.0, 4.0, 2.0]])
+
+
+def _kernel_volume(amplitude, b_factor):
+    kernel = im.FourierGaussian(
+        amplitude=np.asarray(amplitude), b_factor=np.asarray(b_factor)
+    )
+    return cxs.GaussianFourierVolume(_SIGNED_POSITIONS, kernel)
+
+
+def test_a_negative_kernel_term_projects_as_on_the_unseparated_path():
+    volume = _kernel_volume([1.0, -0.4], [20.0, 60.0])
+    project = lambda config: cxs.GaussianFourierProjection().integrate(volume, config)
+    separated = project(cxs.BasicImageConfig((32, 30), 1.0))
+    unseparated = project(cxs.BasicImageConfig((32, 30), 1.0, anisotropy_xy=(0.0, 0.0)))
+    assert np.all(np.isfinite(separated))
+    np.testing.assert_allclose(
+        separated, unseparated, atol=1e-10 * np.abs(unseparated).max()
+    )
+
+
+def test_a_negative_kernel_term_renders_as_the_difference_of_its_terms():
+    render = cxs.GaussianFourierRenderFn((16, 16, 16), 1.0)
+    both = render(_kernel_volume([1.0, -0.4], [20.0, 60.0]))
+    first = render(_kernel_volume([1.0], [20.0]))
+    second = render(_kernel_volume([0.4], [60.0]))
+    assert np.all(np.isfinite(both))
+    np.testing.assert_allclose(both, first - second, atol=1e-10 * np.abs(first).max())
+
+
+def test_b_factors_default_adds_nothing(pdb_info):
+    atom_positions, atomic_numbers, _ = pdb_info
+    parameters = PengScatteringFactorParameters(atomic_numbers)
+    volume = cxs.GaussianMixtureVolume.from_tabulated_parameters(
+        atom_positions, parameters
+    )
+    np.testing.assert_allclose(volume.variances, b_factor_to_variance(parameters.b))
+
+
+def test_occupancies_none_scales_nothing(pdb_info):
+    atom_positions, atomic_numbers, _ = pdb_info
+    parameters = PengScatteringFactorParameters(atomic_numbers)
+    volume = cxs.GaussianMixtureVolume.from_tabulated_parameters(
+        atom_positions, parameters, occupancies=None
+    )
+    np.testing.assert_allclose(volume.amplitudes, parameters.a)
+
+
+def test_occupancies_scale_amplitudes(pdb_info):
+    atom_positions, atomic_numbers, _ = pdb_info
+    parameters = PengScatteringFactorParameters(atomic_numbers)
+    occupancies = np.random.default_rng(0).uniform(size=len(atomic_numbers))
+    volume = cxs.GaussianMixtureVolume.from_tabulated_parameters(
+        atom_positions, parameters, occupancies=occupancies
+    )
+    np.testing.assert_allclose(volume.amplitudes, parameters.a * occupancies[:, None])
+    np.testing.assert_allclose(volume.variances, b_factor_to_variance(parameters.b))
+
+
+def test_zero_occupancy_projects_like_a_removed_atom(pdb_info):
+    atom_positions, atomic_numbers, _ = pdb_info
+    occupancies = np.ones(len(atomic_numbers))
+    occupancies[::7] = 0.0
+    kept = occupancies > 0
+    image_config = cxs.BasicImageConfig((64, 64), 1.0, voltage_in_kilovolts=300.0)
+    integrator = cxs.GaussianMixtureProjection()
+    weighted = cxs.GaussianMixtureVolume.from_tabulated_parameters(
+        atom_positions,
+        PengScatteringFactorParameters(atomic_numbers),
+        occupancies=occupancies,
+    )
+    removed = cxs.GaussianMixtureVolume.from_tabulated_parameters(
+        atom_positions[kept], PengScatteringFactorParameters(atomic_numbers[kept])
+    )
+    np.testing.assert_allclose(
+        integrator.integrate(weighted, image_config, outputs_real_space=True),
+        integrator.integrate(removed, image_config, outputs_real_space=True),
+        atol=1e-10,
+    )
 
 
 def test_load_fourier_volume_b_factors(sample_pdb_path: str):
