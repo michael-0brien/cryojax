@@ -27,8 +27,8 @@ from ...ndimage import (
     resize_with_crop_or_pad,
     spread_gaussians_2d,
     spread_gaussians_3d,
-    variance_to_nspread,
 )
+from ...ndimage._internal import n_spread_per_variance
 from .._image_config import AbstractImageConfig
 from .._internal import inverse_2x2
 from .._pose import AbstractPose
@@ -396,9 +396,10 @@ class GaussianMixtureProjection(
         volume: GaussianMixtureVolume,
         image_config: AbstractImageConfig,
         *,
-        aliasing_tolerance: float = 1e-2,
-        cutoff_sigma: float = 4.0,
         sampling_mode: Literal["average", "point"] = "average",
+        cutoff_sigma: float = 4.0,
+        max_buckets: int = 5,
+        aliasing_tolerance: float = 1e-2,
         upsample_factor: int = 2,
         shape: tuple[int, int] | None = None,
         n_batches: int = 1,
@@ -406,15 +407,27 @@ class GaussianMixtureProjection(
     ) -> Self:
         """A `GaussianMixtureProjection` with `n_spread` and, for
         `sampling_mode = 'point'`, `blur_variance` chosen for `volume` at
-        `image_config.pixel_size`. Call outside JIT.
+        `image_config.pixel_size`: each gaussian gets its own spread width, rounded
+        up into at most `max_buckets` widths. Call outside JIT.
 
         **Arguments:**
 
+        For both sampling modes:
+
         - `volume`: Its variances, B-factor included, set `n_spread` and the blur.
         - `image_config`: For its pixel size.
+        - `sampling_mode`: As in `GaussianMixtureProjection`.
         - `cutoff_sigma`: `n_spread` covers each gaussian, blur included, to this
             many standard deviations (`n_sigma` of
             [`cryojax.ndimage.variance_to_nspread`][]).
+        - `max_buckets`: The most distinct widths `n_spread` may hold. Each width is
+            one spread pass, and each gaussian is spread at the smallest width that
+            covers it, the widths chosen to minimise the total work. More buckets
+            pad gaussians less but cost a pass and a compiled kernel each: 1 is one
+            width for every gaussian, and the default, 5, is never more work than
+            one width per component of a 5-gaussian scattering factor. Raise it
+            when widths vary widely (3D, fine pixels, broad B-factors); lower it for
+            a large grid and a small volume.
 
         For `sampling_mode = 'point'` only, ignored for `'average'`:
 
@@ -457,10 +470,12 @@ class GaussianMixtureProjection(
                 / (2 * np.pi**2 * r * (r - 1))
             )
             blur_variance = max(0.0, required - float(np.min(volume.variances)))
-        # One per gaussian component
-        n_spread = tuple(
-            variance_to_nspread(v, spread_pixel_size, n_sigma=cutoff_sigma)
-            for v in (np.asarray(volume.variances) + blur_variance).T
+        n_spread = _plan_n_spread(
+            np.asarray(volume.variances) + blur_variance,
+            spread_pixel_size,
+            cutoff_sigma=cutoff_sigma,
+            max_buckets=max_buckets,
+            ndim=2,
         )
         return cls(
             shape=shape,
@@ -739,23 +754,37 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         shape: tuple[int, int, int],
         voxel_size: FloatLike,
         *,
-        aliasing_tolerance: float = 1e-2,
-        cutoff_sigma: float = 4.0,
         sampling_mode: Literal["average", "point"] = "average",
+        cutoff_sigma: float = 4.0,
+        max_buckets: int = 5,
+        aliasing_tolerance: float = 1e-2,
         upsample_factor: int = 2,
         n_batches: int = 1,
         enable_triton: bool | Mapping[str, bool] | None = None,
     ) -> Self:
         """A `GaussianMixtureRenderFn` with `n_spread` and, for
         `sampling_mode = 'point'`, `blur_variance` chosen for `volume` at
-        `voxel_size`. Call outside JIT.
+        `voxel_size`: each gaussian gets its own spread width, rounded up into at
+        most `max_buckets` widths. Call outside JIT.
 
         **Arguments:**
 
+        For both sampling modes:
+
         - `volume`: Its variances, B-factor included, set `n_spread` and the blur.
+        - `shape`, `voxel_size`: As in `GaussianMixtureRenderFn`.
+        - `sampling_mode`: As in `GaussianMixtureRenderFn`.
         - `cutoff_sigma`: `n_spread` covers each gaussian, blur included, to this
             many standard deviations (`n_sigma` of
             [`cryojax.ndimage.variance_to_nspread`][]).
+        - `max_buckets`: The most distinct widths `n_spread` may hold. Each width is
+            one spread pass, and each gaussian is spread at the smallest width that
+            covers it, the widths chosen to minimise the total work. More buckets
+            pad gaussians less but cost a pass and a compiled kernel each: 1 is one
+            width for every gaussian, and the default, 5, is never more work than
+            one width per component of a 5-gaussian scattering factor. Raise it
+            when widths vary widely (3D, fine pixels, broad B-factors); lower it for
+            a large grid and a small volume.
 
         For `sampling_mode = 'point'` only, ignored for `'average'`:
 
@@ -799,10 +828,12 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
                 / (2 * np.pi**2 * r * (r - 1))
             )
             blur_variance = max(0.0, required - float(np.min(volume.variances)))
-        # One per gaussian component
-        n_spread = tuple(
-            variance_to_nspread(v, spread_voxel_size, n_sigma=cutoff_sigma)
-            for v in (np.asarray(volume.variances) + blur_variance).T
+        n_spread = _plan_n_spread(
+            np.asarray(volume.variances) + blur_variance,
+            spread_voxel_size,
+            cutoff_sigma=cutoff_sigma,
+            max_buckets=max_buckets,
+            ndim=3,
         )
         return cls(
             shape,
@@ -1235,6 +1266,61 @@ def _spread_buckets(
             context=context,
         )
     return total
+
+
+def _plan_n_spread(
+    variances: np.ndarray,
+    pixel_size: float,
+    *,
+    cutoff_sigma: float,
+    max_buckets: int,
+    ndim: int,
+) -> dict[int, np.ndarray]:
+    """Each gaussian's width, rounded up into at most `max_buckets` widths that
+    minimise the spreading work, `sum(count * width**ndim)`. With numpy only.
+
+    Rounding up to the nearest chosen width puts contiguous runs of the sorted
+    distinct widths in each bucket, so an exact dynamic program over them finds
+    the optimum.
+    """
+    if not (
+        isinstance(max_buckets, int)
+        and not isinstance(max_buckets, bool)
+        and max_buckets >= 1
+    ):
+        raise ValueError(
+            "`max_buckets` in `with_calibration` must be an integer of at least 1. "
+            f"Got `max_buckets = {max_buckets}`."
+        )
+    widths = n_spread_per_variance(variances, pixel_size, cutoff_sigma).ravel()
+    distinct, inverse, counts = np.unique(widths, return_inverse=True, return_counts=True)
+    u = [int(w) for w in distinct]
+    prefix = np.concatenate([[0], np.cumsum(counts)]).tolist()
+    n_distinct, n_buckets = len(u), min(max_buckets, len(u))
+
+    def work(i, j):
+        # Distinct widths i..j spread at width u[j]
+        return (prefix[j + 1] - prefix[i]) * u[j] ** ndim
+
+    # least[k][j]: the least work for widths 0..j in k + 1 buckets, the last
+    # starting at start[k][j] and ending at j
+    least = [[work(0, j) for j in range(n_distinct)]]
+    start = [[0] * n_distinct]
+    for k in range(1, n_buckets):
+        least.append([None] * n_distinct)
+        start.append([None] * n_distinct)
+        for j in range(k, n_distinct):
+            i = min(range(k, j + 1), key=lambda i: least[k - 1][i - 1] + work(i, j))
+            least[k][j] = least[k - 1][i - 1] + work(i, j)
+            start[k][j] = i
+    ends, j = [], n_distinct - 1
+    for k in reversed(range(n_buckets)):
+        ends.append(j)
+        j = start[k][j] - 1
+    ends = np.array(ends[::-1])
+    # Each gaussian's bucket: the first end at or past its distinct width
+    end = ends[np.searchsorted(ends, np.arange(n_distinct))][inverse.ravel()]
+    return {u[e]: np.flatnonzero(end == e).astype(np.int32) for e in ends}
 
 
 def _check_n_spread_dict(n_spread: dict, context: str) -> None:
