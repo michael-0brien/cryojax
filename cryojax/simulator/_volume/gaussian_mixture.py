@@ -414,7 +414,6 @@ class GaussianMixtureProjection(
         aliasing_tolerance: float = 1e-2,
         upsample_factor: int = 2,
         shape: tuple[int, int] | None = None,
-        n_batches: int = 1,
         enable_triton: bool | Mapping[str, bool] | None = None,
     ) -> Self:
         """A `GaussianMixtureProjection` with `n_spread` and, for
@@ -460,7 +459,6 @@ class GaussianMixtureProjection(
         cls(
             shape=shape,
             sampling_mode=sampling_mode,
-            n_batches=n_batches,
             upsample_factor=upsample_factor,
         )
         if sampling_mode == "point" and upsample_factor < 2:
@@ -492,7 +490,6 @@ class GaussianMixtureProjection(
         return cls(
             shape=shape,
             sampling_mode=sampling_mode,
-            n_batches=n_batches,
             n_spread=n_spread,
             enable_triton=enable_triton,
             upsample_factor=upsample_factor,
@@ -775,7 +772,6 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         max_buckets: int = 5,
         aliasing_tolerance: float = 1e-2,
         upsample_factor: int = 2,
-        n_batches: int = 1,
         enable_triton: bool | Mapping[str, bool] | None = None,
     ) -> Self:
         """A `GaussianMixtureRenderFn` with `n_spread` and, for
@@ -822,7 +818,6 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             shape,
             voxel_size,
             sampling_mode=sampling_mode,
-            n_batches=n_batches,
             upsample_factor=upsample_factor,
         )
         if sampling_mode == "point" and upsample_factor < 2:
@@ -855,7 +850,6 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             shape,
             voxel_size,
             sampling_mode=sampling_mode,
-            n_batches=n_batches,
             n_spread=n_spread,
             enable_triton=enable_triton,
             upsample_factor=upsample_factor,
