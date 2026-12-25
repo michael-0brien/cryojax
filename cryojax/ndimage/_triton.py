@@ -27,7 +27,9 @@ footprint into the tile in turn, a cell per thread: no atomics in shared memory.
 point's footprint, `width ** d` cells, fills a block's 256 threads, else subprob:
 FINUFFT's benchmarks (cuFINUFFT PR #663) favor output-driven in 3D from width 7. It
 spreads by nupts-driven when no tile fits shared memory, or when Gluon fails to compile
-a probe kernel (`_probe_gluon`), once per process.
+a probe kernel (`_probe_gluon`), once per process. Below 256 cells it also spreads by
+nupts-driven when the call's footprints (times its directions) cover the grid fewer
+than `_SPARSE_COVERAGE` times: binning then visits mostly empty bins.
 """
 
 import ctypes
@@ -503,20 +505,31 @@ _OUTPUT_DRIVEN_GROUP = 4
 
 # A block's threads: method 3 when one point's footprint fills them
 _OUTPUT_DRIVEN_CELLS = 256
+# Under "auto", nupts-driven while the footprints cover the grid fewer than this many
+# times: binning then visits mostly empty bins (measured on an RTX PRO 5000, 2D and
+# 3D, gaussian and NUFFT spreading, with and without tangents)
+_SPARSE_COVERAGE = 3
 _TESTED = "Tested: triton 3.8–3.10 (pip install 'triton>=3.8,<3.11')"
 
 
-def choose_spread_method(setting, fine_shape, width, dtype):
+def choose_spread_method(setting, fine_shape, width, dtype, cells=None):
     """The method of `SUBPROBLEM_METHODS` to spread by for `CRYOJAX_SPREAD_METHOD`
     `setting`, or `None` for nupts-driven. `"auto"`: output-driven when a point's
-    footprint `width ** d` fills a block, else subprob; nupts-driven when its tile does
-    not fit shared memory or Gluon fails to compile, there with a warning once."""
+    footprint `width ** d` fills a block, else subprob, or nupts-driven when the call's
+    footprints, `cells` (points times `width ** d` times directions), cover the grid
+    fewer than `_SPARSE_COVERAGE` times; nupts-driven when its tile does not fit
+    shared memory or Gluon fails to compile, there with a warning once."""
     if setting == "nupts-driven":
         return None
     ndim, auto = len(fine_shape), setting == "auto"
     method = setting
     if auto:
-        method = "output-driven" if width**ndim >= _OUTPUT_DRIVEN_CELLS else "subprob"
+        if width**ndim >= _OUTPUT_DRIVEN_CELLS:
+            method = "output-driven"
+        elif cells is not None and cells < _SPARSE_COVERAGE * math.prod(fine_shape):
+            return None
+        else:
+            method = "subprob"
     itemsize = np.dtype(dtype).itemsize
     if _bin_shape(fine_shape, width, itemsize, method) is None:
         if auto:

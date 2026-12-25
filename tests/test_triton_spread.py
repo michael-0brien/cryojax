@@ -99,8 +99,8 @@ def _nupts_driven_by_default(monkeypatch):
     ]
 )
 def spread_method(request, monkeypatch):
-    """The tests run with each spreading method; output-driven also gathers by
-    footprint."""
+    """The tests run with each spreading method; under the subproblem methods their
+    few points also gather by footprint."""
     _use_spread_method(monkeypatch, request.param)
     yield request.param
     jax.clear_caches()
@@ -1335,9 +1335,14 @@ def _assert_grads_match_pure_jax(shape, n_spread, primals, tol, in_axes=None):
 @requires_gpu
 @pytest.mark.parametrize("ndim", [2, 3])
 @pytest.mark.parametrize("method", ["nupts-driven", *SUBPROBLEM_METHODS])
-def test_triton_vjp_dispatches_by_method(monkeypatch, method, ndim):
-    """The gather and its tangent run by footprint exactly under output-driven."""
+@pytest.mark.parametrize("sms", [None, 1])
+def test_triton_vjp_dispatches_by_method(monkeypatch, method, ndim, sms):
+    """The gather and its tangent run by footprint under the subproblem methods while
+    the points leave the GPU idle: 300 points do, unless it has one multiprocessor
+    (128 points); never under nupts-driven."""
     _use_spread_method(monkeypatch, method)
+    if sms is not None:
+        monkeypatch.setattr(triton, "multiprocessor_count", lambda: sms)
     shape, primals = _subproblem_problem(ndim, np.float32, num=300)
     g = jnp.ones(shape, np.float32)
 
@@ -1348,7 +1353,7 @@ def test_triton_vjp_dispatches_by_method(monkeypatch, method, ndim):
         return jax.jvp(jax.grad(loss), (primals,), (primals,))
 
     names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(hvp)}
-    footprint = method == "output-driven"
+    footprint = method != "nupts-driven" and sms is None
     assert ({"spread_vjp_footprint", "spread_vjp_tangent_footprint"} <= names) == (
         footprint
     )
@@ -1433,6 +1438,49 @@ def test_auto_gathers_by_footprint_when_points_leave_the_gpu_idle(monkeypatch, n
         expected = {"spread_vjp_footprint", "spread_vjp_tangent_footprint"}
         assert (expected <= names) == footprint
         assert bool(names & {"spread_vjp", "spread_vjp_tangent"}) == (not footprint)
+
+
+@requires_gpu
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_auto_gather_tangent_counts_directions(monkeypatch, ndim):
+    """Under "auto", with a 512-point limit, 300 points in two directions (600) gather
+    their tangent by the old layout, the gather itself by footprint."""
+    _use_spread_method(monkeypatch, "auto")
+    monkeypatch.setattr(triton, "multiprocessor_count", lambda: 4)
+    shape, primals = _subproblem_problem(ndim, np.float32, num=300)
+    g = jnp.ones(shape, np.float32)
+
+    def loss(p):
+        return _spread_loss(True, shape, 5, g, *p)
+
+    def hvp(t):
+        return jax.jvp(jax.grad(loss), (primals,), (t,))[1]
+
+    tangents = tuple(jnp.stack([p] * 2) for p in primals)
+    names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(jax.vmap(hvp), tangents)}
+    assert {"spread_vjp_footprint", "spread_vjp_tangent"} <= names
+    assert not names & {"spread_vjp", "spread_vjp_tangent_footprint"}
+
+
+@requires_gpu
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_auto_spreads_sparse_points_nupts_driven(monkeypatch, ndim):
+    """Under "auto", 100 points of width 5 cover the grid fewer than three times: they
+    spread nupts-driven; their tangent in two directions covers it more, by subprob."""
+    _use_spread_method(monkeypatch, "auto")
+    shape, primals = _subproblem_problem(ndim, np.float32, num=100)
+    g = jnp.ones(shape, np.float32)
+
+    def loss(p):
+        return _spread_loss(True, shape, 5, g, *p)
+
+    def hvp(t):
+        return jax.jvp(jax.grad(loss), (primals,), (t,))[1]
+
+    tangents = tuple(jnp.stack([p] * 2) for p in primals)
+    names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(jax.vmap(hvp), tangents)}
+    assert {"spread", "spread_tangent_subprob"} <= names
+    assert not names & {"spread_subprob", "spread_tangent"}
 
 
 # ── Runs of widths in one call (`spread_gaussians_by_widths`) ─────────────────
@@ -1593,6 +1641,21 @@ def test_auto_spread_method(gluon, shape, width, dtype, expected):
     """Output-driven from `width ** d >= 256`, nupts-driven (`None`) when no tile
     fits."""
     assert _triton.choose_spread_method("auto", shape, width, dtype) == expected
+
+
+@pytest.mark.parametrize(
+    "shape, width, cells, expected",
+    [
+        ((64, 64), 6, 3 * 64**2 - 1, None),
+        ((64, 64), 6, 3 * 64**2, "subprob"),
+        ((16, 16, 16), 7, 1, "output-driven"),
+    ],
+)
+def test_auto_spread_method_of_sparse_points(gluon, shape, width, cells, expected):
+    """Nupts-driven (`None`) while the footprints' `cells` cover the grid fewer than
+    three times, unless one footprint fills a block."""
+    method = _triton.choose_spread_method("auto", shape, width, "float32", cells)
+    assert method == expected
 
 
 def test_explicit_spread_method_without_a_tile_raises(gluon, monkeypatch):

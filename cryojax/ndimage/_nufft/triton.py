@@ -198,7 +198,10 @@ def _spread(u, c, fine_shape, kernel_key):
     size = math.prod(fine_shape)
     if num_grids == 0 or num_points == 0:
         return jnp.zeros((num_grids, *fine_shape), dtype)
-    method = choose_spread_method(CRYOJAX_SPREAD_METHOD, fine_shape, kernel_key[0], dtype)
+    cells = num_points * kernel_key[0] ** len(fine_shape)
+    method = choose_spread_method(
+        CRYOJAX_SPREAD_METHOD, fine_shape, kernel_key[0], dtype, cells
+    )
     if method is not None:
         model = _Scatter(kernel_key, None)
         (out,) = spread_by_subproblems(
@@ -272,7 +275,10 @@ def _spread_tangent(u, c, tangents, nonzero, fine_shape, kernel_key):
     num_directions = (tc if tu is None else tu).shape[0]
     if num_grids == 0 or num_points == 0:
         return jnp.zeros((num_directions, num_grids, *fine_shape), dtype)
-    method = choose_spread_method(CRYOJAX_SPREAD_METHOD, fine_shape, kernel_key[0], dtype)
+    cells = num_directions * num_points * kernel_key[0] ** ndim
+    method = choose_spread_method(
+        CRYOJAX_SPREAD_METHOD, fine_shape, kernel_key[0], dtype, cells
+    )
     if method is not None:
         # tu as (D, d, M): one axis's components contiguous
         operands = [c, jnp.swapaxes(tu, 1, 2)] if tu is not None else []
