@@ -99,7 +99,8 @@ def _nupts_driven_by_default(monkeypatch):
     ]
 )
 def spread_method(request, monkeypatch):
-    """The scatter tests run with each spreading method; the gathers are the same."""
+    """The tests run with each spreading method; output-driven also gathers by
+    footprint."""
     _use_spread_method(monkeypatch, request.param)
     yield request.param
     jax.clear_caches()
@@ -243,7 +244,9 @@ def test_resolve_enable_triton_invalid_type():
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_triton_bwd_2d_matches_pure_jax(points_2d, use_erf, scalar_variance):
+def test_triton_bwd_2d_matches_pure_jax(
+    spread_method, points_2d, use_erf, scalar_variance
+):
     x, y, amplitude, variance, pixel_size, shape = points_2d
     if scalar_variance:
         variance = variance[0]
@@ -522,7 +525,7 @@ def test_triton_2d_hvp_matches_pure_jax(
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_triton_bwd_2d_jvp_matches_pure_jax(use_erf, scalar_variance):
+def test_triton_bwd_2d_jvp_matches_pure_jax(spread_method, use_erf, scalar_variance):
     """Tangents on both the residuals and the cotangent, so the linear-in-`g` half
     and the second-derivative half of the rule are exercised together."""
     from cryojax.ndimage._spreading import triton
@@ -663,7 +666,7 @@ def test_triton_fwd_3d_jvp_matches_pure_jax(spread_method, use_erf, scalar_varia
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_triton_bwd_3d_jvp_matches_pure_jax(use_erf, scalar_variance):
+def test_triton_bwd_3d_jvp_matches_pure_jax(spread_method, use_erf, scalar_variance):
     from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_3d_bwd
 
@@ -882,7 +885,7 @@ def test_triton_spread_jvp_2d_over_directions_matches_pure_jax(
 @pytest.mark.parametrize("scalar_variance", [False, True])
 @pytest.mark.parametrize("n_directions", [1, 3, 11])
 def test_triton_spread_vjp_jvp_2d_over_directions_matches_pure_jax(
-    use_erf, scalar_variance, n_directions
+    spread_method, use_erf, scalar_variance, n_directions
 ):
     from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_2d_bwd
@@ -1092,7 +1095,9 @@ def test_triton_spread_jvp_3d_over_directions_matches_pure_jax(
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("n_directions", [1, 3, 11])
-def test_triton_spread_vjp_jvp_3d_over_directions_matches_pure_jax(use_erf, n_directions):
+def test_triton_spread_vjp_jvp_3d_over_directions_matches_pure_jax(
+    spread_method, use_erf, n_directions
+):
     from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_3d_bwd
 
@@ -1288,6 +1293,119 @@ def test_subprob_hvp_runs_no_nupts_driven_scatter(monkeypatch, method):
     suffix = "subprob" if method == "subprob" else "output_driven"
     assert {f"spread_{suffix}", f"spread_tangent_{suffix}"} <= names
     assert not names & {"spread", "spread_tangent"}
+
+
+# ── Gathers by footprint (output-driven) ─────────────────────────────────────
+
+
+def _spread_loss(enable_triton, shape, n_spread, g, *primals):
+    """`sum(g * spread(primals))`."""
+    spread = spread_gaussians_2d if len(shape) == 2 else spread_gaussians_3d
+    size = "pixel_size" if len(shape) == 2 else "voxel_size"
+    *coords, amplitude, variance, pixel_size = primals
+    out = spread(
+        *coords,
+        amplitude,
+        variance,
+        shape,
+        **{size: pixel_size},
+        n_spread=n_spread,
+        use_erf=True,
+        enable_triton=enable_triton,
+    )
+    return jnp.sum(g * out)
+
+
+def _spread_grads(enable_triton, shape, n_spread, g, *primals):
+    """The gradient of `_spread_loss` in every primal."""
+    loss = partial(_spread_loss, enable_triton, shape, n_spread, g)
+    return jax.grad(loss, argnums=tuple(range(len(primals))))(*primals)
+
+
+def _assert_grads_match_pure_jax(shape, n_spread, primals, tol, in_axes=None):
+    g = jax.random.normal(jax.random.PRNGKey(7), shape, primals[0].dtype)
+    grads = [partial(_spread_grads, e, shape, n_spread, g) for e in (False, True)]
+    if in_axes is not None:
+        grads = [jax.vmap(f, in_axes=in_axes) for f in grads]
+    expected, actual = (f(*primals) for f in grads)
+    for a, e in zip(actual, expected):
+        assert _relative_error(np.asarray(a), np.asarray(e)) <= tol
+
+
+@requires_gpu
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize("method", ["nupts-driven", *SUBPROBLEM_METHODS])
+def test_triton_vjp_dispatches_by_method(monkeypatch, method, ndim):
+    """The gather and its tangent run by footprint exactly under output-driven."""
+    _use_spread_method(monkeypatch, method)
+    shape, primals = _subproblem_problem(ndim, np.float32, num=300)
+    g = jnp.ones(shape, np.float32)
+
+    def loss(p):
+        return _spread_loss(True, shape, 5, g, *p)
+
+    def hvp():
+        return jax.jvp(jax.grad(loss), (primals,), (primals,))
+
+    names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(hvp)}
+    footprint = method == "output-driven"
+    assert ({"spread_vjp_footprint", "spread_vjp_tangent_footprint"} <= names) == (
+        footprint
+    )
+    assert bool(names & {"spread_vjp", "spread_vjp_tangent"}) == (not footprint)
+
+
+@requires_gpu
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_triton_bwd_few_wide_points(monkeypatch, dtype):
+    """Three points of width 18, fewer than a program's points. Under "auto": the
+    scatter's tile may not fit shared memory (float64), the gather still by footprint."""
+    _use_spread_method(monkeypatch, "auto")
+    rng = np.random.default_rng(3)
+    primals = (
+        *(rng.uniform(-10, 10, 3) for _ in range(3)),
+        rng.normal(size=3),
+        rng.uniform(3.0, 4.0, 3),
+        1.0,
+    )
+    primals = tuple(jnp.asarray(p, dtype) for p in primals)
+    tol = 1e-4 if dtype == np.float32 else 1e-12
+    _assert_grads_match_pure_jax((40, 40, 40), 18, primals, tol)
+
+
+@requires_gpu
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_triton_bwd_footprint_wraps(monkeypatch, ndim):
+    """Points within half a width of the grid edges, one at index 0."""
+    _use_spread_method(monkeypatch, "output-driven")
+    shape = (24, 20) if ndim == 2 else (16, 14, 12)
+    rng = np.random.default_rng(4)
+    num = 40
+    coords = []
+    for n in shape[::-1]:
+        # Grid index `coordinate + n // 2`: near 0 or near n
+        index = np.where(
+            rng.random(num) < 0.5, rng.uniform(0, 3, num), n - 3 + 3 * rng.random(num)
+        )
+        index[0] = 0.0
+        coords.append(index - n // 2)
+    primals = (*coords, rng.normal(size=num), rng.uniform(0.5, 1.5, num), 1.0)
+    primals = tuple(jnp.asarray(p, np.float64) for p in primals)
+    _assert_grads_match_pure_jax(shape, 9, primals, 1e-12)
+
+
+@requires_gpu
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_triton_bwd_vmapped_matches_pure_jax(monkeypatch, ndim):
+    """A batch of three point sets, the pixel size shared."""
+    _use_spread_method(monkeypatch, "output-driven")
+    shape, primals = _subproblem_problem(ndim, np.float64, num=500)
+    rng = np.random.default_rng(5)
+    primals = tuple(
+        p + rng.normal(scale=0.1, size=(3, *jnp.shape(p))) for p in primals[:-1]
+    ) + (primals[-1],)
+    in_axes = (0,) * (len(primals) - 1) + (None,)
+    _assert_grads_match_pure_jax(shape, 7, primals, 1e-12, in_axes)
 
 
 # ── Choosing the method (`CRYOJAX_SPREAD_METHOD="auto"`) ───────────────────────
