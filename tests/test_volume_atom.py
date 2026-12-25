@@ -1489,6 +1489,154 @@ def test_gmm_tuple_n_spread_wrong_length_raises(toy_gaussian_cloud):
         render_fn(gmm_volume)
 
 
+# ── dict `n_spread` ──────────────────────────────────────────────────────────
+#
+# A dict maps each width to the indices, into `amplitudes.reshape(-1)`, of the
+# gaussians spread at that width.
+
+
+def _hetero_volume(positions, n_terms, seed=0):
+    rng = np.random.default_rng(seed)
+    M = len(positions)
+    return cxs.GaussianMixtureVolume(
+        np.asarray(positions),
+        rng.uniform(0.5, 1.5, (M, n_terms)),
+        rng.uniform(0.05, 2.0, (M, n_terms)),
+    )
+
+
+def _make_gmm(kind, n_spread, sampling_mode="average", n_batches=1):
+    point = {"upsample_factor": 2, "blur_variance": 0.1}
+    kwargs = dict(sampling_mode=sampling_mode, n_batches=n_batches, n_spread=n_spread)
+    if sampling_mode == "point":
+        kwargs |= point
+    if kind == "projection":
+        return cxs.GaussianMixtureProjection(**kwargs)
+    return cxs.GaussianMixtureRenderFn((32, 32, 32), 1.0, **kwargs)
+
+
+def _apply_gmm(fn, volume):
+    if isinstance(fn, cxs.GaussianMixtureProjection):
+        image_config = cxs.BasicImageConfig((32, 32), 1.0, voltage_in_kilovolts=300.0)
+        return fn.integrate(volume, image_config, outputs_real_space=True)
+    return fn(volume)
+
+
+def _per_term_dict(widths, n_atoms):
+    # Keys inserted widest first, unlike the terms: a dict is not a tuple of its keys
+    G = len(widths)
+    return {
+        w: np.arange(k, n_atoms * G, G, dtype=np.int32)
+        for k, w in reversed(list(enumerate(widths)))
+    }
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+@pytest.mark.parametrize("sampling_mode", ["average", "point"])
+@pytest.mark.parametrize("n_terms", [1, 5])
+def test_dict_n_spread_one_key_matches_int(pdb_info, kind, sampling_mode, n_terms):
+    volume = _hetero_volume(pdb_info[0], n_terms)
+    N = volume.amplitudes.size
+    as_dict = _make_gmm(kind, {11: np.arange(N, dtype=np.int32)}, sampling_mode)
+    as_int = _make_gmm(kind, 11, sampling_mode)
+    np.testing.assert_allclose(
+        _apply_gmm(as_dict, volume), _apply_gmm(as_int, volume), atol=1e-10
+    )
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+@pytest.mark.parametrize("sampling_mode", ["average", "point"])
+@pytest.mark.parametrize("n_terms", [1, 5])
+def test_dict_n_spread_per_term_matches_tuple(pdb_info, kind, sampling_mode, n_terms):
+    volume = _hetero_volume(pdb_info[0], n_terms)
+    widths = (5, 7, 9, 11, 13)[:n_terms]
+    as_dict = _make_gmm(kind, _per_term_dict(widths, len(pdb_info[0])), sampling_mode)
+    as_tuple = _make_gmm(kind, widths, sampling_mode)
+    np.testing.assert_allclose(
+        _apply_gmm(as_dict, volume), _apply_gmm(as_tuple, volume), atol=1e-10
+    )
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_dict_n_spread_gradients_match_tuple(pdb_info, kind):
+    volume = jax.tree.map(jnp.asarray, _hetero_volume(pdb_info[0], 5))
+    widths = (5, 7, 9, 11, 13)
+    grads = [
+        eqx.filter_grad(lambda v, fn=fn: jnp.sum(_apply_gmm(fn, v) ** 2))(volume)
+        for fn in (
+            _make_gmm(kind, _per_term_dict(widths, len(pdb_info[0]))),
+            _make_gmm(kind, widths),
+        )
+    ]
+    for name in ("positions", "amplitudes", "variances"):
+        np.testing.assert_allclose(
+            getattr(grads[0], name), getattr(grads[1], name), rtol=1e-8, atol=1e-12
+        )
+
+
+_N = 10
+
+
+@pytest.mark.parametrize(
+    "n_spread",
+    [
+        {11: np.array([0, 1, 3])},
+        {7: np.arange(_N), 9: np.array([0])},
+        {0: np.arange(_N)},
+        {True: np.arange(_N)},
+        {"7": np.arange(_N)},
+        {7: np.arange(_N, dtype=float)},
+        {7: np.arange(_N).reshape(2, 5)},
+        {7: list(range(_N))},
+    ],
+)
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_dict_n_spread_validation(kind, n_spread):
+    with pytest.raises(ValueError, match="n_spread"):
+        _make_gmm(kind, n_spread)
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_dict_n_spread_wrong_volume_raises(pdb_info, kind):
+    volume = _hetero_volume(pdb_info[0], 1)
+    fn = _make_gmm(kind, {7: np.arange(volume.amplitudes.size + 5, dtype=np.int32)})
+    with pytest.raises(ValueError, match="n_spread"):
+        _apply_gmm(fn, volume)
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_dict_n_spread_n_batches_larger_than_a_bucket(pdb_info, kind):
+    volume = _hetero_volume(pdb_info[0], 5)
+    N = volume.amplitudes.size
+    n_spread = {7: np.arange(3), 11: np.arange(3, N)}
+    np.testing.assert_allclose(
+        _apply_gmm(_make_gmm(kind, n_spread, n_batches=4), volume),
+        _apply_gmm(_make_gmm(kind, n_spread), volume),
+        atol=1e-10,
+    )
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_dict_n_spread_empty_bucket_is_skipped(pdb_info, kind):
+    volume = _hetero_volume(pdb_info[0], 5)
+    n_spread = _per_term_dict((5, 7, 9, 11, 13), len(pdb_info[0]))
+    with_empty = {3: np.array([], dtype=np.int32), **n_spread}
+    np.testing.assert_allclose(
+        _apply_gmm(_make_gmm(kind, with_empty), volume),
+        _apply_gmm(_make_gmm(kind, n_spread), volume),
+        atol=1e-10,
+    )
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_dict_n_spread_eager_matches_filter_jit(pdb_info, kind):
+    volume = _hetero_volume(pdb_info[0], 5)
+    fn = _make_gmm(kind, _per_term_dict((5, 7, 9, 11, 13), len(pdb_info[0])))
+    np.testing.assert_allclose(
+        _apply_gmm(fn, volume), eqx.filter_jit(_apply_gmm)(fn, volume), atol=1e-10
+    )
+
+
 # ── suggest_n_spread ──────────────────────────────────────────────────────────
 
 
