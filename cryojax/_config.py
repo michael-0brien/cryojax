@@ -62,9 +62,9 @@ CRYOJAX_GPU_BLOCK_SIZE: int | None = _get_optional_int_var("CRYOJAX_GPU_BLOCK_SI
 CRYOJAX_FINUFFT_BACKEND: str = _get_str_var(
     "CRYOJAX_FINUFFT_BACKEND", "native", ("native", "jax-finufft")
 )
-# FINUFFT's `gpu_method` numbers; 0 (auto) is as unset
-_GPU_METHODS = {"0": None, "1": "nupts-driven", "2": "subprob", "3": "output-driven"}
-CRYOJAX_SPREAD_METHOD: str | None = _get_optional_str_var(
-    "CRYOJAX_SPREAD_METHOD", ("nupts-driven", "subprob", "output-driven", *_GPU_METHODS)
+# FINUFFT's `gpu_method` numbers; unset or empty is "auto"
+_GPU_METHODS = {"0": "auto", "1": "nupts-driven", "2": "subprob", "3": "output-driven"}
+_spread_method = _get_optional_str_var(
+    "CRYOJAX_SPREAD_METHOD", (*_GPU_METHODS.values(), *_GPU_METHODS)
 )
-CRYOJAX_SPREAD_METHOD = _GPU_METHODS.get(CRYOJAX_SPREAD_METHOD, CRYOJAX_SPREAD_METHOD)
+CRYOJAX_SPREAD_METHOD: str = _GPU_METHODS.get(_spread_method, _spread_method or "auto")

@@ -20,13 +20,14 @@ compilation cache actually do its job across the `scalar_variance` /
 `enable_triton` parametrizations that share a compiled kernel.
 """
 
+import types
 from functools import partial
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from cryojax.ndimage import spread_gaussians_2d, spread_gaussians_3d
+from cryojax.ndimage import _triton, spread_gaussians_2d, spread_gaussians_3d
 from cryojax.ndimage._internal import resolve_enable_triton
 from cryojax.ndimage._spreading import triton
 from cryojax.ndimage._triton import SUBPROBLEM_METHODS
@@ -85,8 +86,17 @@ def _use_spread_method(monkeypatch, method):
     jax.clear_caches()
 
 
+@pytest.fixture(autouse=True)
+def _nupts_driven_by_default(monkeypatch):
+    """Tests spread nupts-driven unless they choose a method."""
+    monkeypatch.setattr(triton, "CRYOJAX_SPREAD_METHOD", "nupts-driven")
+
+
 @pytest.fixture(
-    params=[None, *(pytest.param(m, marks=requires_gpu) for m in SUBPROBLEM_METHODS)]
+    params=[
+        "nupts-driven",
+        *(pytest.param(m, marks=requires_gpu) for m in SUBPROBLEM_METHODS),
+    ]
 )
 def spread_method(request, monkeypatch):
     """The scatter tests run with each spreading method; the gathers are the same."""
@@ -1179,7 +1189,7 @@ def test_linearized_hvp_3d_matches_pure_jax(spread_method, points_3d, n_directio
 def _nupts_driven_and(method, monkeypatch, fn, *args):
     """`fn(*args)` spread nupts-driven, then by `method`."""
     out = []
-    for each in (None, method):
+    for each in ("nupts-driven", method):
         _use_spread_method(monkeypatch, each)
         out.append(np.asarray(fn(*args)))
     return out
@@ -1278,6 +1288,65 @@ def test_subprob_hvp_runs_no_nupts_driven_scatter(monkeypatch, method):
     suffix = "subprob" if method == "subprob" else "output_driven"
     assert {f"spread_{suffix}", f"spread_tangent_{suffix}"} <= names
     assert not names & {"spread", "spread_tangent"}
+
+
+# ── Choosing the method (`CRYOJAX_SPREAD_METHOD="auto"`) ───────────────────────
+
+
+@pytest.fixture
+def gluon(monkeypatch):
+    """`choose_spread_method` with 99 KB of shared memory per block and the Gluon
+    probe's error `gluon.error`."""
+    if _triton.triton is None:
+        pytest.skip("Triton is not installed")
+    state = types.SimpleNamespace(error=None)
+    monkeypatch.setattr(_triton, "_shared_memory_limit", lambda: 99 * 1024)
+    monkeypatch.setattr(_triton, "_probe_gluon", lambda: state.error)
+    _triton._warn_gluon_failed.cache_clear()
+    yield state
+    _triton._warn_gluon_failed.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "shape, width, dtype, expected",
+    [
+        ((64, 64), 6, "float32", "subprob"),
+        ((64, 64), 17, "float32", "output-driven"),
+        ((16, 16, 16), 6, "float64", "subprob"),
+        ((16, 16, 16), 7, "float32", "output-driven"),
+        ((16, 16, 16), 33, "float32", None),
+    ],
+)
+def test_auto_spread_method(gluon, shape, width, dtype, expected):
+    """Output-driven from `width ** d >= 256`, nupts-driven (`None`) when no tile
+    fits."""
+    assert _triton.choose_spread_method("auto", shape, width, dtype) == expected
+
+
+def test_explicit_spread_method_without_a_tile_raises(gluon, monkeypatch):
+    monkeypatch.setenv("CRYOJAX_SPREAD_METHOD", "3")
+    with pytest.raises(ValueError, match=r'=3 \("output-driven"\) cannot spread a 3D'):
+        _triton.choose_spread_method("output-driven", (16, 16, 16), 33, "float32")
+
+
+def test_gluon_failure_warns_once_under_auto(gluon):
+    gluon.error = AttributeError("no atomic_scatter_add")
+    with pytest.warns(UserWarning, match="AttributeError: no atomic_scatter_add") as w:
+        assert _triton.choose_spread_method("auto", (64, 64), 6, "float32") is None
+        assert _triton.choose_spread_method("auto", (64, 64), 17, "float32") is None
+    assert len(w) == 1
+
+
+def test_gluon_failure_raises_for_explicit_method(gluon):
+    gluon.error = AttributeError("no atomic_scatter_add")
+    with pytest.raises(RuntimeError, match="could not build") as info:
+        _triton.choose_spread_method("subprob", (64, 64), 6, "float32")
+    assert info.value.__cause__ is gluon.error
+
+
+@requires_gpu
+def test_gluon_probe_compiles():
+    assert _triton._probe_gluon() is None
 
 
 # ── Under `shard_map` ────────────────────────────────────────────────────────

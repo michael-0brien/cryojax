@@ -38,8 +38,17 @@ def _use_spread_method(monkeypatch, method):
     jax.clear_caches()
 
 
+@pytest.fixture(autouse=True)
+def _nupts_driven_by_default(monkeypatch):
+    """Tests spread nupts-driven unless they choose a method."""
+    monkeypatch.setattr(triton, "CRYOJAX_SPREAD_METHOD", "nupts-driven")
+
+
 @pytest.fixture(
-    params=[None, *(pytest.param(m, marks=requires_gpu) for m in SUBPROBLEM_METHODS)]
+    params=[
+        "nupts-driven",
+        *(pytest.param(m, marks=requires_gpu) for m in SUBPROBLEM_METHODS),
+    ]
 )
 def spread_method(request, monkeypatch):
     _use_spread_method(monkeypatch, request.param)
@@ -968,7 +977,7 @@ def _spread_problem(fine_shape, dtype, eps, clustered, batch=(), num=5000, seed=
 def _nupts_driven_and(method, monkeypatch, fn, *args):
     """`fn(*args)` spread nupts-driven, then by `method`."""
     out = []
-    for each in (None, method):
+    for each in ("nupts-driven", method):
         _use_spread_method(monkeypatch, each)
         out.append(fn(*args))
     return out
@@ -1161,7 +1170,7 @@ def test_subprob_nufft_is_finufft_approximation(
             approx_values, exact_values
         )
     (spectrum_bar,) = vjp(jnp.asarray(native_values))
-    _use_spread_method(monkeypatch, None)
+    _use_spread_method(monkeypatch, "nupts-driven")
     (expected_bar,) = jax.vjp(
         lambda s: im.dispatch_nufft2(jnp.asarray(positions), s, shape, **kwargs),
         jnp.asarray(spectrum),

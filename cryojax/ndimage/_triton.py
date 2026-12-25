@@ -22,12 +22,20 @@ subproblems: a port of cuFINUFFT's method 3 ("OD", `spread_output_driven`), Juan
 Polanco's scheme from NonuniformFFTs.jl (https://github.com/jipolanco/NonuniformFFTs.jl).
 A program stages a batch of points' taps in shared memory, then adds each point's
 footprint into the tile in turn, a cell per thread: no atomics in shared memory.
+
+`CRYOJAX_SPREAD_METHOD="auto"` (`choose_spread_method`) takes output-driven when a
+point's footprint, `width ** d` cells, fills a block's 256 threads, else subprob:
+FINUFFT's benchmarks (cuFINUFFT PR #663) favor output-driven in 3D from width 7. It
+spreads by nupts-driven when no tile fits shared memory, or when Gluon fails to compile
+a probe kernel (`_probe_gluon`), once per process.
 """
 
 import ctypes
 import itertools
 import linecache
 import math
+import os
+import warnings
 from functools import cache
 
 import jax
@@ -459,6 +467,111 @@ _OUTPUT_DRIVEN_POINTS = 32
 _OUTPUT_DRIVEN_GROUP = 4
 
 
+# A block's threads: method 3 when one point's footprint fills them
+_OUTPUT_DRIVEN_CELLS = 256
+_TESTED = "Tested: triton 3.8–3.10 (pip install 'triton>=3.8,<3.11')"
+
+
+def choose_spread_method(setting, fine_shape, width, dtype):
+    """The method of `SUBPROBLEM_METHODS` to spread by for `CRYOJAX_SPREAD_METHOD`
+    `setting`, or `None` for nupts-driven. `"auto"`: output-driven when a point's
+    footprint `width ** d` fills a block, else subprob; nupts-driven when its tile does
+    not fit shared memory or Gluon fails to compile, there with a warning once."""
+    if setting == "nupts-driven":
+        return None
+    ndim, auto = len(fine_shape), setting == "auto"
+    method = setting
+    if auto:
+        method = "output-driven" if width**ndim >= _OUTPUT_DRIVEN_CELLS else "subprob"
+    itemsize = np.dtype(dtype).itemsize
+    if _bin_shape(fine_shape, width, itemsize, method) is None:
+        if auto:
+            return None
+        need = _shared_memory(1, ndim, width, itemsize, method)
+        raise ValueError(
+            f"{_setting(method)} cannot spread a {ndim}D kernel of width {width}: its"
+            f" tile needs {need // 1024} KB of shared memory, and this GPU has"
+            f" {_shared_memory_limit() // 1024} KB per block.\n"
+            '  To spread it by "nupts-driven" instead: unset CRYOJAX_SPREAD_METHOD'
+        )
+    error = _probe_gluon()
+    if error is None:
+        return method
+    if not auto:
+        raise RuntimeError(
+            f"{_setting(method)}: Triton {triton.__version__} could not build cryoJAX's"
+            " Gluon kernels (error above).\n"
+            f"  {_TESTED}\n"
+            '  To fall back to "nupts-driven" instead: unset CRYOJAX_SPREAD_METHOD'
+        ) from error
+    _warn_gluon_failed()
+    return None
+
+
+def _setting(method):
+    """`CRYOJAX_SPREAD_METHOD` as typed, by number with its name."""
+    value = os.environ.get("CRYOJAX_SPREAD_METHOD", "")
+    if value.isdigit():
+        return f'CRYOJAX_SPREAD_METHOD={value} ("{method}")'
+    return f'CRYOJAX_SPREAD_METHOD="{method}"'
+
+
+@cache
+def _warn_gluon_failed():
+    # the first error raised, past JAX's and Triton's wrappers
+    error = _probe_gluon()
+    while (error.__cause__ or error.__context__) is not None:
+        error = error.__cause__ or error.__context__
+    message = str(error).strip().splitlines()
+    warnings.warn(
+        f'Spreading by "nupts-driven": Triton {triton.__version__} could not build'
+        " cryoJAX's Gluon kernels.\n"
+        f"  Error: {type(error).__name__}: {message[0] if message else ''}\n"
+        f"  {_TESTED}\n"
+        '  Full traceback: set CRYOJAX_SPREAD_METHOD="subprob"',
+        UserWarning,
+        stacklevel=2,
+    )
+
+
+class _ProbeModel:
+    """A scatter whose kernels use every Gluon name the real ones do."""
+
+    name = "gluon_probe"
+    params = ("c",)
+
+    def write(self, axes, dtype, outer_rows):
+        lines = [
+            "cv = gl.load(c + (b * R + r) * M + j, mask=m, other=0.0)",
+            "kx = tl.abs(tl.erf(libdevice.exp(cv[:, None] + zc[None, :])))",
+        ]
+        for a in axes[1:]:
+            if outer_rows:
+                lines += [f"k{a} = kx", f"dk{a} = kx"]
+            else:
+                lines += [f"{k}{a}_{t} = cv" for t in range(2) for k in ("k", "dk")]
+        return [], lines, [("kx", None), ("kx", axes[-1])]
+
+
+@cache
+def _probe_gluon():
+    """The exception from compiling, not running, a 2D scatter by each Gluon method;
+    `None` if both compile."""
+    u = jax.ShapeDtypeStruct((1, 4, 2), jnp.float32)
+    c = jax.ShapeDtypeStruct((1, 1, 4), jnp.float32)
+    try:
+        for method in SUBPROBLEM_METHODS:
+            fn = jax.jit(
+                lambda u, c: spread_by_subproblems(
+                    u, [c], (8, 8), 2, _ProbeModel(), 1, 1, method
+                )
+            )
+            fn.lower(u, c)
+    except Exception as error:
+        return error
+    return None
+
+
 def spread_by_subproblems(
     u, operands, fine_shape, width, model, num_grids, num_directions, method
 ):
@@ -498,7 +611,7 @@ def _spread_by_subproblems(
     if batch * num_points * num_out == 0:
         return jnp.zeros((batch, num_out, *fine_shape), dtype)
     warps = _num_warps(width, len(fine_shape), method)
-    bins = _bin_shape(fine_shape, width, np.dtype(dtype).itemsize, method, warps)
+    bins = _bin_shape(fine_shape, width, np.dtype(dtype).itemsize, method)
     num_bins = tuple(-(-n // b) for n, b in zip(fine_shape, bins))
     sizes = jnp.asarray(fine_shape[::-1], dtype)
     folded = u - sizes * jnp.floor(u / sizes)
@@ -542,25 +655,31 @@ def _tile_size(bins, width, method):
     return tile, _pow2(tile + (method == "output-driven"))
 
 
-def _bin_shape(fine_shape, width, itemsize, method, warps):
+def _bin_shape(fine_shape, width, itemsize, method):
     """FINUFFT's bins: method 2's `MAX_SUBPROBLEM_SIZE ** (1 / d)` per axis, method 3's
     `_OUTPUT_DRIVEN_BIN`, shrunk until the tile and method 3's staged batch fit shared
-    memory."""
+    memory; `None` if none fits."""
     ndim = len(fine_shape)
-    limit = _shared_memory_limit()
     if method == "subprob":
-        edge, staged = int(round(MAX_SUBPROBLEM_SIZE ** (1 / ndim))), 0
+        edge = int(round(MAX_SUBPROBLEM_SIZE ** (1 / ndim)))
     else:
-        # at most a row per axis, a tap and its derivative per outer axis, and starts
-        points, row = _OUTPUT_DRIVEN_POINTS, _pow2(width)
-        staged = points * (itemsize * (ndim * row + 2 * (ndim - 1) * row) + 4 * 4)
         edge = _OUTPUT_DRIVEN_BIN[ndim]
-    while edge > 0:
-        _, alloc = _tile_size((edge,) * ndim, width, method)
-        if alloc * itemsize + staged <= limit:
+    for edge in range(edge, 0, -1):
+        if _shared_memory(edge, ndim, width, itemsize, method) <= _shared_memory_limit():
             return (edge,) * ndim
-        edge -= 1
-    raise ValueError(f"No bin's tile for width {width} fits in shared memory.")
+    return None
+
+
+def _shared_memory(edge, ndim, width, itemsize, method):
+    """Bytes of shared memory for bins of `edge`: the tile, and method 3's staged
+    batch."""
+    _, alloc = _tile_size((edge,) * ndim, width, method)
+    if method == "subprob":
+        return alloc * itemsize
+    # at most a row per axis, a tap and its derivative per outer axis, and starts
+    points, row = _OUTPUT_DRIVEN_POINTS, _pow2(width)
+    staged = points * (itemsize * (ndim * row + 2 * (ndim - 1) * row) + 4 * 4)
+    return alloc * itemsize + staged
 
 
 @cache

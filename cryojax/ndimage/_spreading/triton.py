@@ -8,8 +8,8 @@ n_spread^d)` at once per kernel program, for a total footprint of `O(M)`
 across the whole call.
 
 With `CRYOJAX_SPREAD_METHOD` "subprob" or "output-driven" (cuFINUFFT's `gpu_method`
-2 or 3), the scatter and its tangent spread by subproblems in shared memory
-(`_triton.spread_by_subproblems`).
+2 or 3), or as "auto" chooses (`_triton.choose_spread_method`), the scatter and its
+tangent spread by subproblems in shared memory (`_triton.spread_by_subproblems`).
 
 The primal (`spread_{2,3}d`) scatters, so it needs atomics (only
 available on the Triton backend). Its VJP (`spread_vjp_{2,3}d`) is
@@ -60,7 +60,13 @@ from .._internal import (
     neg,
     tangent_operands,
 )
-from .._triton import SUBPROBLEM_METHODS, Value, Writer, launch, spread_by_subproblems
+from .._triton import (
+    Value,
+    Writer,
+    choose_spread_method,
+    launch,
+    spread_by_subproblems,
+)
 
 
 # ============================================================================
@@ -483,9 +489,12 @@ def _primal_operands(coords, amplitude, variance, pixel_size):
 
 def _spread(shape, coords, amplitude, variance, pixel_size, n_spread, use_erf):
     operands = _primal_operands(coords, amplitude, variance, pixel_size)
-    if CRYOJAX_SPREAD_METHOD in SUBPROBLEM_METHODS:
+    method = choose_spread_method(
+        CRYOJAX_SPREAD_METHOD, shape, n_spread, operands[0].dtype
+    )
+    if method is not None:
         model = _Scatter(n_spread, use_erf, None)
-        return _scatter_by_subproblems(shape, operands, (), model, 1)[0]
+        return _scatter_by_subproblems(shape, operands, (), model, 1, method)[0]
     (out,) = _launch(
         _make_spread_kernel,
         shape,
@@ -499,9 +508,9 @@ def _spread(shape, coords, amplitude, variance, pixel_size, n_spread, use_erf):
     return out.reshape(shape)
 
 
-def _scatter_by_subproblems(shape, operands, tangents, model, n_directions):
+def _scatter_by_subproblems(shape, operands, tangents, model, n_directions, method):
     """`(n_directions, *shape)`, the kernels' `operands` and `tangents` spread by
-    `model`."""
+    `model` and `method`."""
     ndim = len(shape)
     u = jnp.stack(operands[:ndim], axis=-1)
     rest = [x[None] for x in (*operands[ndim:], *tangents)]
@@ -513,7 +522,7 @@ def _scatter_by_subproblems(shape, operands, tangents, model, n_directions):
         model,
         1,
         n_directions,
-        CRYOJAX_SPREAD_METHOD,
+        method,
     )
     return out.reshape(n_directions, *shape)
 
@@ -631,9 +640,14 @@ def _spread_tangent(shape, primals, nonzero_tangents, nonzero, n_spread, use_erf
         [n for n, nz in zip(names, nonzero) if nz],
         operands[0].dtype,
     )
-    if CRYOJAX_SPREAD_METHOD in SUBPROBLEM_METHODS:
+    method = choose_spread_method(
+        CRYOJAX_SPREAD_METHOD, shape, n_spread, operands[0].dtype
+    )
+    if method is not None:
         model = _Scatter(n_spread, use_erf, nonzero)
-        return _scatter_by_subproblems(shape, operands, tangents, model, n_directions)
+        return _scatter_by_subproblems(
+            shape, operands, tangents, model, n_directions, method
+        )
     (out,) = _launch(
         _make_spread_tangent_kernel,
         shape,

@@ -100,7 +100,9 @@ def spread_gaussians_2d(
         - With `CRYOJAX_SPREAD_METHOD` `"subprob"` or `"output-driven"` (or
           `2` or `3`, cuFINUFFT's `gpu_method`), the GPU forward pass and its
           tangents spread in shared memory: in float32, faster than pure JAX on
-          large grids.
+          large grids. The default, `"auto"`, takes output-driven when
+          `n_spread ** d >= 256`, else subprob, and `"nupts-driven"` (global
+          atomics) when neither fits shared memory or Triton cannot build them.
         - The right choice is also hardware- and scale-dependent (e.g. on
           Hopper, plain pure-JAX can outperform `{"bwd": True}` at moderate
           `M`, with the crossover shifting by architecture) -- benchmark
@@ -224,7 +226,9 @@ def spread_gaussians_3d(
         - With `CRYOJAX_SPREAD_METHOD` `"subprob"` or `"output-driven"` (or
           `2` or `3`, cuFINUFFT's `gpu_method`), the GPU forward pass and its
           tangents spread in shared memory: in float32, faster than pure JAX on
-          large grids.
+          large grids. The default, `"auto"`, takes output-driven when
+          `n_spread ** d >= 256`, else subprob, and `"nupts-driven"` (global
+          atomics) when neither fits shared memory or Triton cannot build them.
         - The right choice is also hardware- and scale-dependent (e.g. on
           Hopper, plain pure-JAX can outperform `{"bwd": True}` at moderate
           `M`, with the crossover shifting by architecture) -- benchmark

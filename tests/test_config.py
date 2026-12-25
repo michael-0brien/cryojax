@@ -20,12 +20,13 @@ def test_enable_pallas_warns_and_still_applies(monkeypatch, value, expected):
 @pytest.mark.parametrize(
     "value, expected",
     [
-        (None, None),
-        ("", None),
+        (None, "auto"),
+        ("", "auto"),
+        ("auto", "auto"),
         ("nupts-driven", "nupts-driven"),
         ("subprob", "subprob"),
         ("output-driven", "output-driven"),
-        ("0", None),
+        ("0", "auto"),
         ("1", "nupts-driven"),
         ("2", "subprob"),
         ("3", "output-driven"),

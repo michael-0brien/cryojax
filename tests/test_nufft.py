@@ -1285,7 +1285,7 @@ def test_jax_finufft_branch_agrees(monkeypatch, shape, fft_ordered):
 @pytest.mark.skipif(jax_finufft is None, reason="jax-finufft not installed")
 @pytest.mark.parametrize(
     "method, gpu_method",
-    [(None, 0), ("nupts-driven", 1), ("subprob", 2), ("output-driven", 3)],
+    [("auto", 0), ("nupts-driven", 1), ("subprob", 2), ("output-driven", 3)],
 )
 def test_spread_method_sets_jax_finufft_gpu_method(monkeypatch, method, gpu_method):
     """cuFINUFFT's methods on the passes that spread, type 1's forward and type 2's
@@ -1299,7 +1299,7 @@ def test_spread_method_sets_jax_finufft_gpu_method(monkeypatch, method, gpu_meth
                 pass_opts = getattr(opts, direction, opts)
                 expected = gpu_method if direction == spreads else 0
                 assert pass_opts.gpu_method == expected
-                assert pass_opts.modeord == (method is None)
+                assert pass_opts.modeord == (method == "auto")
 
 
 @pytest.mark.skipif(jax_finufft is None, reason="jax-finufft not installed")

@@ -63,9 +63,11 @@ def dispatch_nufft1(
     set by the `CRYOJAX_SPREAD_METHOD` environment variable, cuFINUFFT's `gpu_method` by
     name or number: `"nupts-driven"` (1), `"subprob"` (2; by subproblems in shared
     memory, faster for large float32 problems) or `"output-driven"` (3; by subproblems,
-    a thread per cell of each point's footprint); unset, empty or 0, the backend's
-    default (`"nupts-driven"` for the native GPU kernels). It sets the spreading only:
-    type 2 interpolates as the backend's default.
+    a thread per cell of each point's footprint); `"auto"` (unset, empty or 0), the
+    backend's choice: for the native GPU kernels, output-driven when a point's
+    footprint has at least 256 cells (`width ** d`), else subprob, and nupts-driven
+    when neither fits shared memory or Triton cannot build them. It sets the spreading
+    only: type 2 interpolates as the backend's default.
     Differentiable in reverse mode, including forward-over-reverse (HVPs); on the native
     backend, `jax.jvp` and `jax.jacfwd` are not supported.
 
@@ -590,12 +592,12 @@ def _is_fft_ordered(opts, finufft_type):
 
 def _make_jax_finufft_opts(upsample_factor, finufft_type):
     """`CRYOJAX_SPREAD_METHOD` on the pass that spreads: type 1's forward (and its
-    JVP), type 2's backward; interpolation keeps cuFINUFFT's default."""
+    JVP), type 2's backward; interpolation, and `"auto"`, keep cuFINUFFT's default."""
     assert Opts is not None and NestedOpts is not None
     kwargs = {}
     if upsample_factor != "auto":
         kwargs.update(upsampfac=upsample_factor, gpu_upsampfac=upsample_factor)
-    if CRYOJAX_SPREAD_METHOD is None:
+    if CRYOJAX_SPREAD_METHOD == "auto":
         return Opts(modeord=True, **kwargs)
     # Not FFT-ordered: jax-finufft 1.4's point derivatives take `NestedOpts`' `modeord`
     # as 0
