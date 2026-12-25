@@ -587,7 +587,9 @@ def _make_spread_vjp_tangent_footprint_kernel(
         def load(value, flat):
             if value == "g":
                 return w.let(f"tl.load(g + {flat.name})")
-            return w.let(f"tl.load(t_g + {d.name} * {n_pixels} + {flat.name})")
+            # int64: directions times pixels may pass 2^31
+            row = f"{d.name}.to(tl.int64) * {n_pixels}"
+            return w.let(f"tl.load(t_g + {row} + {flat.name})")
 
         out = f.outputs(terms, load)
         zero = w.zeros("i")
