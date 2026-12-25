@@ -65,6 +65,7 @@ from .._triton import (
     Writer,
     choose_spread_method,
     launch,
+    prefers_output_driven,
     spread_by_subproblems,
 )
 
@@ -284,6 +285,294 @@ def _make_spread_vjp_kernel(shape, n_spread, use_erf, block_size, m_total, dtype
     return w.compile()
 
 
+# Cells of a footprint gather's per-program tensors, `points * pow2(width) ** 2`, and
+# its warps: measured best on an RTX PRO 5000 over 2D/3D, widths 7-23, 64-66,640 points
+_FOOTPRINT_CELLS = 256
+_FOOTPRINT_WARPS = 1
+
+
+def _footprint_points(n_spread):
+    """The points per program of a footprint gather."""
+    taps = 1 << (n_spread - 1).bit_length()
+    return max(1, _FOOTPRINT_CELLS // taps**2)
+
+
+def _gathers_by_footprint(shape, n_spread):
+    """Whether the gathers run by footprint: under "output-driven", and under "auto"
+    as the scatter's rule would choose it. Not the scatter's resolved method: a
+    footprint gather needs no shared memory, and the widest kernels, whose scatter
+    falls back to nupts-driven, gain the most from it."""
+    if CRYOJAX_SPREAD_METHOD == "auto":
+        return prefers_output_driven(n_spread, len(shape))
+    return CRYOJAX_SPREAD_METHOD == "output-driven"
+
+
+# A footprint gather's outputs are sums over each point's cells of a gathered value
+# (`"g"`, or `("tg", d)`, the tangent of `g` in direction `d`) times one factor per
+# grid axis: the weight or one of its derivatives, `("p", k)` (`k` indexing
+# `_kernel_weight_and_grads`' outputs), or their tangent in direction `d`,
+# `("t", d, k)`. A term is `(output, coefficient, value, sign, factors)`, the
+# coefficient a per-point `Value` or `None` (one), applied once to the sum.
+_W, _DW, _VW, _HW = (("p", k) for k in range(4))
+
+
+def _family(ndim, kind):
+    """The primal factors of a gradient, as `(sign, factors)`: of the amplitude
+    (`kind` "amp"), of the coordinate of grid axis `a` (`("coord", a)`), of the
+    variance ("var") or of the pixel size ("pix")."""
+    if kind == "amp":
+        return [(1, (_W,) * ndim)]
+    if kind == "var" or kind == "pix":
+        k = _VW if kind == "var" else _HW
+        return [(1, tuple(k if b == a else _W for b in range(ndim))) for a in range(ndim)]
+    a = kind[1]
+    return [(-1, tuple(_DW if b == a else _W for b in range(ndim)))]
+
+
+def _tangent_family(family, d, has_tangent):
+    """`family`'s tangent in direction `d` by the product rule, over the axes
+    `has_tangent(a)` whose factors have one."""
+    return [
+        (sign, factors[:a] + (("t", d, factors[a][1]),) + factors[a + 1 :])
+        for sign, factors in family
+        for a in range(len(factors))
+        if has_tangent(a)
+    ]
+
+
+class _Footprint:
+    """Writes a footprint gather: each program's points with their footprints across
+    lanes. Per grid axis, the factors at every tap are `(points, taps)` rows, `taps`
+    the power of two at or above `n_spread` (zero past it), evaluated once per point
+    and axis; the `(y, x)` plane is gathered whole, `(points, taps, taps)`, summed
+    against the `x` rows then the `y` rows, and in 3D once per `z` tap.
+
+    `tangents(axis)` gives, per direction, the tangents `(coordinate, variance,
+    pixel size)` (each `None` if zero) the factors of grid axis `axis` see, as
+    per-point `Value`s."""
+
+    def __init__(self, w, shape, n_spread, use_erf, dtype, tangents=None):
+        ndim = len(shape)
+        self.w, self.shape, self.n_spread, self.dtype = w, shape, n_spread, dtype
+        self.amp, self.variance, self.pixel_size, self.per_axis, self.starts = _setup(
+            w, ndim, n_spread
+        )
+        self.weight_and_grads = partial(_kernel_weight_and_grads, use_erf=use_erf)
+        self.tangents = tangents or (lambda axis: [])
+        taps = 1 << (n_spread - 1).bit_length()
+        self.taps = w.let(f"tl.arange(0, {taps})")
+        self.inside = (
+            w.let(f"{self.taps.name}[None, :] < {n_spread}") if taps != n_spread else None
+        )
+
+    def has_tangent(self, axis, d):
+        return any(t is not None for t in self.tangents(axis)[d])
+
+    def factors(self, axis, z, column):
+        """The factors of grid axis `axis` at offsets `z`: `{key: Value}`. `column`
+        broadcasts a per-point `Value` against `z`."""
+        w, dtype = self.w, self.dtype
+        variance = column(self.variance)
+        out = dict(
+            zip(
+                (_W, _DW, _VW, _HW),
+                w.apply(self.weight_and_grads, (z, variance, self.pixel_size), dtype),
+            )
+        )
+        for d, (tcoord, tvar, tpix) in enumerate(self.tangents(axis)):
+            present = (tcoord is not None, tvar is not None, tpix is not None)
+            if not any(present):
+                continue
+            # `z = index - coord`: the coordinate's tangent enters negated
+            args = [
+                None if tcoord is None else -column(tcoord),
+                None if tvar is None else column(tvar),
+                tpix,
+            ]
+
+            def fn(z, variance, pixel_size, *nonzero, present=present):
+                it = iter(nonzero)
+                full = [next(it) if p else None for p in present]
+                weights = self.weight_and_grads
+                return jvp_over_nonzero(weights, (z, variance, pixel_size), full)[1]
+
+            values = w.apply(
+                fn,
+                (z, variance, self.pixel_size, *(a for a in args if a is not None)),
+                dtype,
+            )
+            out.update({("t", d, k): v for k, v in enumerate(values)})
+        return out
+
+    def rows(self, axis):
+        """The factors of grid axis `axis` at every tap, and the taps' indices."""
+        w = self.w
+        tap = w.let(f"{self.starts[axis].name}[:, None] + {self.taps.name}[None, :]")
+        z = w.cast(tap, self.dtype) - w.let(f"{self.per_axis[axis].name}[:, None]")
+        factors = self.factors(axis, z, lambda v: w.let(f"{v.name}[:, None]"))
+        if self.inside is not None:
+            factors = {k: w.where(self.inside.name, v, 0.0) for k, v in factors.items()}
+        return factors, tap % self.shape[axis]
+
+    def sums(self, terms, load):
+        """Per `(output, coefficient)` of `terms`, the sum of its terms, as
+        `(output, coefficient, Value)`. `load(value, flat)` gathers `value` at the
+        flat indices `flat`."""
+        w, shape, ndim = self.w, self.shape, len(self.shape)
+        keys, groups = {}, []
+        for out, coefficient, value, sign, factors in terms:
+            key = (out, id(coefficient))
+            if key not in keys:
+                keys[key] = len(groups)
+                groups.append((out, coefficient, []))
+            groups[keys[key]][2].append((value, sign, factors))
+        (y_rows, y_index), (x_rows, x_index) = self.rows(ndim - 2), self.rows(ndim - 1)
+        plane = w.let(
+            f"{y_index.name}[:, :, None] * {shape[-1]} + {x_index.name}[:, None, :]"
+        )
+
+        def plane_sums(offset):
+            """`{(value, y factor, x factor): (points,)}` over the plane at `offset`."""
+            gathered, x_sums, out = {}, {}, {}
+            for _, _, members in groups:
+                for value, _, factors in members:
+                    fy, fx = factors[-2], factors[-1]
+                    if (value, fy, fx) in out:
+                        continue
+                    if value not in gathered:
+                        flat = (
+                            plane if offset is None else w.let(f"{offset} + {plane.name}")
+                        )
+                        gathered[value] = load(value, flat)
+                    if (value, fx) not in x_sums:
+                        x_sums[value, fx] = w.let(
+                            f"tl.sum({gathered[value].name}"
+                            f" * {x_rows[fx].name}[:, None, :], axis=2)"
+                        )
+                    out[value, fy, fx] = w.let(
+                        f"tl.sum({y_rows[fy].name} * {x_sums[value, fx].name}, axis=1)"
+                    )
+            return out
+
+        def accumulate(acc, sums, z_factors):
+            new = []
+            for k, (_, _, members) in enumerate(groups):
+                parts = []
+                for value, sign, factors in members:
+                    s = sums[value, factors[-2], factors[-1]].name
+                    if z_factors is not None:
+                        s = f"{z_factors[factors[0]].name} * {s}"
+                    parts.append(f"{'-' if sign < 0 else '+'} {s}")
+                start = "" if acc is None else acc[k].name + " "
+                new.append(w.let((start + " ".join(parts)).lstrip("+ ")))
+            return new
+
+        if ndim == 2:
+            acc = accumulate(None, plane_sums(None), None)
+        else:
+            zero = w.zeros("i")
+
+            def body(t, acc):
+                z = w.cast(self.starts[0] + t, self.dtype) - self.per_axis[0]
+                z_factors = self.factors(0, z, lambda v: v)
+                index = (self.starts[0] + t) % shape[0]
+                offset = w.let(f"{index.name}[:, None, None] * {shape[1] * shape[2]}")
+                return accumulate(acc, plane_sums(offset.name), z_factors)
+
+            acc = w.fori_loop(0, self.n_spread, body, [zero] * len(groups))
+        return [(out, coefficient, a) for (out, coefficient, _), a in zip(groups, acc)]
+
+    def outputs(self, terms, load):
+        """`{output: Value}` of `terms`, coefficients applied."""
+        out = {}
+        for name, coefficient, total in self.sums(terms, load):
+            value = total if coefficient is None else coefficient * total
+            out[name] = value if name not in out else out[name] + value
+        return out
+
+
+@cache
+def _make_spread_vjp_footprint_kernel(
+    shape, n_spread, use_erf, points, m_total, dtype, batch
+):
+    """`_make_spread_vjp_kernel` by footprint (`_Footprint`). No atomics: each
+    program writes its own points."""
+    ndim = len(shape)
+    coordinates = _COORDINATES[:ndim]
+    params = [*coordinates, "amp", "var", "pix", "g"]
+    params += [f"d{c}" for c in coordinates] + ["damp", "dvar", "dpix"]
+    w = Writer("spread_vjp_footprint", params, points, m_total, batch)
+    f = _Footprint(w, shape, n_spread, use_erf, dtype)
+    terms = [("amp", None, "g", s, fs) for s, fs in _family(ndim, "amp")]
+    for kind in [*(("coord", a) for a in range(ndim)), "var", "pix"]:
+        terms += [(kind, f.amp, "g", s, fs) for s, fs in _family(ndim, kind)]
+    out = f.outputs(terms, lambda value, flat: w.let(f"tl.load(g + {flat.name})"))
+    # Grid axis `a` is coordinate `ndim - 1 - a`
+    for a, c in enumerate(coordinates[::-1]):
+        w.store_point(f"d{c}", out["coord", a])
+    for name in ("amp", "var", "pix"):
+        w.store_point(f"d{name}", out[name])
+    return w.compile()
+
+
+@cache
+def _make_spread_vjp_tangent_footprint_kernel(
+    shape, n_spread, use_erf, points, m_total, dtype, nonzero, n_directions, batch
+):
+    """`_make_spread_vjp_tangent_kernel` by footprint (`_Footprint`): each output's
+    product-rule terms, `_family` and `_tangent_family`, summed separably."""
+    ndim = len(shape)
+    coordinates = _COORDINATES[:ndim]
+    names = (*coordinates, "amp", "var", "pix", "g")
+    nonzero_of = dict(zip(names, nonzero))
+    n_pixels = math.prod(shape)
+    params = [*coordinates, "amp", "var", "pix", "g", *_tangent_params(names, nonzero)]
+    params += [f"od{c}" for c in coordinates] + ["odamp", "odvar", "odpix"]
+    w = Writer("spread_vjp_tangent_footprint", params, points, m_total, batch)
+    T = _read_directions(w, nonzero, names, n_directions, m_total)
+    # Grid axis `a` is coordinate `ndim - 1 - a`
+    per_axis_names = coordinates[::-1]
+    f = _Footprint(
+        w,
+        shape,
+        n_spread,
+        use_erf,
+        dtype,
+        lambda a: [(t[per_axis_names[a]], t["var"], t["pix"]) for t in T],
+    )
+    kinds = ["amp", *(("coord", a) for a in range(ndim)), "var", "pix"]
+    terms = []
+    for d in range(n_directions):
+        tg = ("tg", d) if nonzero_of["g"] else None
+        tamp = T[d]["amp"]
+        for kind in kinds:
+            family = _family(ndim, kind)
+            tangent = _tangent_family(family, d, lambda a, d=d: f.has_tangent(a, d))
+            # The gradient is `amp * sum(g * family)`, the amplitude's own `sum(g *
+            # family)`
+            amp = None if kind == "amp" else f.amp
+            out = (kind, d)
+            if tg is not None:
+                terms += [(out, amp, tg, s, fs) for s, fs in family]
+            if tamp is not None and kind != "amp":
+                terms += [(out, tamp, "g", s, fs) for s, fs in family]
+            terms += [(out, amp, "g", s, fs) for s, fs in tangent]
+
+    def load(value, flat):
+        if value == "g":
+            return w.let(f"tl.load(g + {flat.name})")
+        return w.let(f"tl.load(t_g + {value[1] * n_pixels} + {flat.name})")
+
+    out = f.outputs(terms, load)
+    zero = w.zeros("i")
+    for d in range(n_directions):
+        for a, c in enumerate(per_axis_names):
+            w.store_point(f"od{c}", out.get((("coord", a), d), zero), d, m_total)
+        for name in ("amp", "var", "pix"):
+            w.store_point(f"od{name}", out.get((name, d), zero), d, m_total)
+    return w.compile()
+
+
 def _weight_tangent(dw_dz, dw_dvar, dw_dpix, tcoord, tvar, tpix):
     """Total differential of one separable weight. `z = index - coord`, so the
     coordinate tangent enters with `-dw/dz`."""
@@ -457,10 +746,21 @@ def _make_spread_vjp_tangent_kernel(
 
 
 def _launch(
-    make, shape, operands, out_shapes, accumulate, n_spread, use_erf, name, *extra
+    make,
+    shape,
+    operands,
+    out_shapes,
+    accumulate,
+    n_spread,
+    use_erf,
+    name,
+    *extra,
+    block_size=None,
+    num_warps=None,
 ):
     m_total, dtype = operands[0].shape[0], operands[0].dtype
-    block_size = choose_block_size(n_spread, ndim=len(shape))
+    if block_size is None:
+        block_size = choose_block_size(n_spread, ndim=len(shape))
     build = partial(
         make, shape, n_spread, use_erf, block_size, m_total, dtype.name, *extra
     )
@@ -472,6 +772,7 @@ def _launch(
         math.ceil(m_total / block_size),
         dtype,
         name,
+        num_warps=num_warps,
     )
 
 
@@ -611,15 +912,18 @@ def _spread_vjp(shape, res, g, n_spread, use_erf):
     *coords, amplitude, variance, pixel_size = res
     operands = _primal_operands(coords, amplitude, variance, pixel_size)
     dtype, m_total = operands[0].dtype, operands[0].shape[0]
+    footprint = _gathers_by_footprint(shape, n_spread)
     out = _launch(
-        _make_spread_vjp_kernel,
+        _make_spread_vjp_footprint_kernel if footprint else _make_spread_vjp_kernel,
         shape,
         [*operands, g.astype(dtype).reshape(-1)],
         [(m_total,)] * (len(shape) + 3),
         False,
         n_spread,
         use_erf,
-        "spread_vjp",
+        "spread_vjp_footprint" if footprint else "spread_vjp",
+        block_size=_footprint_points(n_spread) if footprint else None,
+        num_warps=_FOOTPRINT_WARPS if footprint else None,
     )
     *dcoords, damplitude, dvariance_pp, dpixel_size_pp = out
     dvariance = jnp.sum(dvariance_pp) if jnp.ndim(variance) == 0 else dvariance_pp
@@ -679,17 +983,24 @@ def _spread_vjp_tangent(shape, res, g, nonzero_tangents, nonzero, n_spread, use_
         [n for n, nz in zip(names, nonzero) if nz],
         dtype,
     )
+    footprint = _gathers_by_footprint(shape, n_spread)
     out = _launch(
-        _make_spread_vjp_tangent_kernel,
+        (
+            _make_spread_vjp_tangent_footprint_kernel
+            if footprint
+            else _make_spread_vjp_tangent_kernel
+        ),
         shape,
         [*operands, *tangents],
         [(n_directions, m_total)] * (len(shape) + 3),
         False,
         n_spread,
         use_erf,
-        "spread_vjp_tangent",
+        "spread_vjp_tangent_footprint" if footprint else "spread_vjp_tangent",
         nonzero,
         n_directions,
+        block_size=_footprint_points(n_spread) if footprint else None,
+        num_warps=_FOOTPRINT_WARPS if footprint else None,
     )
     *odcoords, odamplitude, odvariance_pp, odpixel_size_pp = out
     return (

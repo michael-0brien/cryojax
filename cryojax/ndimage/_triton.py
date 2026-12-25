@@ -357,12 +357,24 @@ def _compile(name, text, jit, namespace):
     return jit(namespace[name])
 
 
-def launch(build, operands, out_shapes, accumulate, grid_size, dtype, name, levels=()):
+def launch(
+    build,
+    operands,
+    out_shapes,
+    accumulate,
+    grid_size,
+    dtype,
+    name,
+    levels=(),
+    num_warps=None,
+):
     """Run the kernel `build(batch)` on `grid_size` programs: `out_shapes` plain outputs,
     or with `accumulate` one zeros buffer it atomically adds into. Under `jax.vmap`, one
     launch with grid axis 1 over the batch; `levels`
-    are the enclosing vmaps, outermost first, as `(size, batched per operand)`."""
+    are the enclosing vmaps, outermost first, as `(size, batched per operand)`;
+    `num_warps` per program, else Triton's default."""
     sizes = tuple(size for size, _ in levels)
+    warps = {} if num_warps is None else {"num_warps": num_warps}
     if grid_size == 0:
         return _vary_like(
             operands, [jnp.zeros((*sizes, *shape), dtype) for shape in out_shapes]
@@ -386,10 +398,16 @@ def launch(build, operands, out_shapes, accumulate, grid_size, dtype, name, leve
         grid = (grid_size, math.prod(sizes)) if levels else (grid_size,)
         if accumulate:
             (shape,) = shapes
-            return [_add_into_zeros(operands, shape, dtype, kernel, grid, name)]
+            return [_add_into_zeros(operands, shape, dtype, kernel, grid, name, **warps)]
         out_type = [jax.ShapeDtypeStruct(shape, dtype) for shape in shapes]
         outs = jt.triton_call(
-            *operands, kernel=kernel, out_type=out_type, grid=grid, name=name, **_OPTIONS
+            *operands,
+            kernel=kernel,
+            out_type=out_type,
+            grid=grid,
+            name=name,
+            **warps,
+            **_OPTIONS,
         )
         return _vary_like(operands, list(outs))
 
@@ -407,6 +425,7 @@ def launch(build, operands, out_shapes, accumulate, grid_size, dtype, name, leve
             dtype,
             name,
             ((axis_size, flags), *levels),
+            num_warps,
         )
         return out, [True] * len(out)
 
@@ -472,6 +491,11 @@ _OUTPUT_DRIVEN_CELLS = 256
 _TESTED = "Tested: triton 3.8–3.10 (pip install 'triton>=3.8,<3.11')"
 
 
+def prefers_output_driven(width, ndim):
+    """`"auto"`'s choice of output-driven over subprob, by the footprint alone."""
+    return width**ndim >= _OUTPUT_DRIVEN_CELLS
+
+
 def choose_spread_method(setting, fine_shape, width, dtype):
     """The method of `SUBPROBLEM_METHODS` to spread by for `CRYOJAX_SPREAD_METHOD`
     `setting`, or `None` for nupts-driven. `"auto"`: output-driven when a point's
@@ -482,7 +506,7 @@ def choose_spread_method(setting, fine_shape, width, dtype):
     ndim, auto = len(fine_shape), setting == "auto"
     method = setting
     if auto:
-        method = "output-driven" if width**ndim >= _OUTPUT_DRIVEN_CELLS else "subprob"
+        method = "output-driven" if prefers_output_driven(width, ndim) else "subprob"
     itemsize = np.dtype(dtype).itemsize
     if _bin_shape(fine_shape, width, itemsize, method) is None:
         if auto:
