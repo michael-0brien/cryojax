@@ -1,4 +1,5 @@
 import pathlib
+import warnings
 from collections.abc import Callable, Mapping
 from typing import Any, Literal, overload
 
@@ -571,6 +572,13 @@ def suggest_n_spread(
     """Suggest `n_spread` value(s) for real-space gaussian spreading, sized
     to `volume`'s variances via [`cryojax.ndimage.variance_to_nspread`][].
 
+    !!! warning "Deprecated"
+        `suggest_n_spread` will be removed in cryoJAX 0.7.0. Use
+        [`GaussianMixtureProjection.with_calibration`][cryojax.simulator.GaussianMixtureProjection.with_calibration]
+        or [`GaussianMixtureRenderFn.with_calibration`][cryojax.simulator.GaussianMixtureRenderFn.with_calibration],
+        which give each gaussian its own width. `suggest_n_spread` sizes windows on
+        the grid without blur, i.e. for `sampling_mode = 'average'`.
+
     !!! warning "Usage"
         Call this on the concrete `volume`, before it enters `jax.jit`, and
         pass the result to the matching concrete integrator/render-fn --
@@ -609,7 +617,14 @@ def suggest_n_spread(
 
     An `int` (`mode="global"`) or `tuple[int, ...]`, one per gaussian
     component (`mode="termwise"`).
-    """
+    """  # noqa: E501
+    warnings.warn(
+        "`suggest_n_spread` is deprecated and will be removed in cryoJAX 0.7.0. Use "
+        "`GaussianMixtureProjection.with_calibration` or "
+        "`GaussianMixtureRenderFn.with_calibration` instead.",
+        FutureWarning,
+        stacklevel=2,
+    )
     if mode not in ("global", "termwise"):
         raise ValueError(
             f"`cryojax.simulator.suggest_n_spread(..., mode=...)` must be 'global' or "

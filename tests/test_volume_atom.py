@@ -1773,59 +1773,72 @@ def test_with_calibration_is_host_only(pdb_info, kind):
 # ── suggest_n_spread ──────────────────────────────────────────────────────────
 
 
+def test_suggest_n_spread_is_deprecated(toy_gaussian_cloud):
+    atom_positions, ff_a, ff_b, _, voxel_size = toy_gaussian_cloud
+    volume = cxs.GaussianMixtureVolume(atom_positions, ff_a, ff_b / (8.0 * jnp.pi**2))
+    with pytest.warns(FutureWarning, match="with_calibration"):
+        cxs.suggest_n_spread(volume, voxel_size)
+
+
 def test_suggest_n_spread_gmm_global_and_termwise(toy_gaussian_cloud):
     atom_positions, ff_a, ff_b, _, voxel_size = toy_gaussian_cloud
     variances = ff_b / (8.0 * jnp.pi**2)
     n_gaussians = ff_a.shape[-1]
     volume = cxs.GaussianMixtureVolume(atom_positions, ff_a, variances)
+    with pytest.warns(FutureWarning, match="with_calibration"):
+        global_n_spread = cxs.suggest_n_spread(volume, voxel_size, mode="global")
+        termwise_n_spread = cxs.suggest_n_spread(volume, voxel_size, mode="termwise")
 
-    global_n_spread = cxs.suggest_n_spread(volume, voxel_size, mode="global")
-    termwise_n_spread = cxs.suggest_n_spread(volume, voxel_size, mode="termwise")
-
-    assert isinstance(global_n_spread, int)
-    assert isinstance(termwise_n_spread, tuple)
-    assert len(termwise_n_spread) == n_gaussians
-    assert all(isinstance(n, int) for n in termwise_n_spread)
-    # The global value must be at least as large as every termwise value
-    # (it's sized to the single widest component across all of them).
-    assert global_n_spread >= max(termwise_n_spread)
-    # Each termwise entry must match calling `variance_to_nspread` directly
-    # on that component's own column of variances.
-    for i, n_i in enumerate(termwise_n_spread):
-        expected = im.variance_to_nspread(variances[:, i], voxel_size)
-        assert n_i == expected
+        assert isinstance(global_n_spread, int)
+        assert isinstance(termwise_n_spread, tuple)
+        assert len(termwise_n_spread) == n_gaussians
+        assert all(isinstance(n, int) for n in termwise_n_spread)
+        # The global value must be at least as large as every termwise value
+        # (it's sized to the single widest component across all of them).
+        assert global_n_spread >= max(termwise_n_spread)
+        # Each termwise entry must match calling `variance_to_nspread` directly
+        # on that component's own column of variances.
+        for i, n_i in enumerate(termwise_n_spread):
+            expected = im.variance_to_nspread(variances[:, i], voxel_size)
+            assert n_i == expected
 
 
 def test_suggest_n_spread_clamping(toy_gaussian_cloud):
     atom_positions, ff_a, ff_b, _, voxel_size = toy_gaussian_cloud
     volume = cxs.GaussianMixtureVolume(atom_positions, ff_a, ff_b / (8.0 * jnp.pi**2))
+    with pytest.warns(FutureWarning, match="with_calibration"):
+        unclamped = cxs.suggest_n_spread(volume, voxel_size, mode="termwise")
+        clamped_min = cxs.suggest_n_spread(
+            volume, voxel_size, mode="termwise", min_n_spread=1000
+        )
+        clamped_max = cxs.suggest_n_spread(
+            volume, voxel_size, mode="termwise", max_n_spread=1
+        )
+        assert all(n == 1000 for n in clamped_min)
+        assert all(n == 1 for n in clamped_max)
+        assert unclamped != clamped_min
 
-    unclamped = cxs.suggest_n_spread(volume, voxel_size, mode="termwise")
-    clamped_min = cxs.suggest_n_spread(
-        volume, voxel_size, mode="termwise", min_n_spread=1000
-    )
-    clamped_max = cxs.suggest_n_spread(
-        volume, voxel_size, mode="termwise", max_n_spread=1
-    )
-    assert all(n == 1000 for n in clamped_min)
-    assert all(n == 1 for n in clamped_max)
-    assert unclamped != clamped_min
-
-    global_clamped = cxs.suggest_n_spread(
-        volume, voxel_size, mode="global", min_n_spread=1000
-    )
-    assert global_clamped == 1000
+        global_clamped = cxs.suggest_n_spread(
+            volume, voxel_size, mode="global", min_n_spread=1000
+        )
+        assert global_clamped == 1000
 
 
 def test_suggest_n_spread_unsupported_volume_type_raises():
-    with pytest.raises(ValueError, match="suggest_n_spread"):
+    with (
+        pytest.warns(FutureWarning, match="with_calibration"),
+        pytest.raises(ValueError, match="suggest_n_spread"),
+    ):
         cxs.suggest_n_spread(object(), 1.0)  # type: ignore[arg-type]
 
 
 def test_suggest_n_spread_invalid_mode_raises(toy_gaussian_cloud):
     atom_positions, ff_a, ff_b, _, voxel_size = toy_gaussian_cloud
     volume = cxs.GaussianMixtureVolume(atom_positions, ff_a, ff_b / (8.0 * jnp.pi**2))
-    with pytest.raises(ValueError, match="mode"):
+    with (
+        pytest.warns(FutureWarning, match="with_calibration"),
+        pytest.raises(ValueError, match="mode"),
+    ):
         cxs.suggest_n_spread(volume, voxel_size, mode="bogus")  # type: ignore[arg-type]
 
 
@@ -1842,8 +1855,9 @@ def test_suggest_n_spread_output_is_plain_python_not_jax():
         amplitudes=jnp.array([[1.0, 0.5]]),
         variances=jnp.array([[0.1, 0.05]]),
     )
-    global_n_spread = cxs.suggest_n_spread(volume, 1.0, mode="global")
-    termwise_n_spread = cxs.suggest_n_spread(volume, 1.0, mode="termwise")
+    with pytest.warns(FutureWarning, match="with_calibration"):
+        global_n_spread = cxs.suggest_n_spread(volume, 1.0, mode="global")
+        termwise_n_spread = cxs.suggest_n_spread(volume, 1.0, mode="termwise")
     assert type(global_n_spread) is int
     assert all(type(n) is int for n in termwise_n_spread)
 

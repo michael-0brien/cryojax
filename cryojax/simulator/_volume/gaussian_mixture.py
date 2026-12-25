@@ -270,6 +270,18 @@ class GaussianMixtureProjection(
     interpolation, whose error grows towards Nyquist; `GaussianFourierProjection`
     samples the spectrum at `Dᵀk` directly.
 
+    !!! example "Spread gaussians instead of dense integrals"
+        ```python
+        volume_integrator = cxs.GaussianMixtureProjection.with_calibration(
+            volume, image_config
+        )
+        ```
+
+        Spreading is periodic: the grid must hold the volume and its windows, as
+        dense integrals (`n_spread = None`) are not periodic. An integrator whose
+        `n_spread` is a `dict` holds index arrays, so give it `None` in
+        `eqx.filter_vmap`'s `in_axes` rather than mapping it by default.
+
     !!! example "Speed up gradients with GPU kernels"
         ```python
         volume_integrator = cxs.GaussianMixtureProjection(
@@ -623,9 +635,13 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
 
     !!! example
         ```python
-        n_spread = cxs.suggest_n_spread(volume, voxel_size)
-        render_fn = cxs.GaussianMixtureRenderFn(shape, voxel_size, n_spread=n_spread)
+        render_fn = cxs.GaussianMixtureRenderFn.with_calibration(volume, shape, voxel_size)
         ```
+
+        Spreading is periodic: the grid must hold the volume and its windows, as
+        dense integrals (`n_spread = None`) are not periodic. An integrator whose
+        `n_spread` is a `dict` holds index arrays, so give it `None` in
+        `eqx.filter_vmap`'s `in_axes` rather than mapping it by default.
 
     !!! info "Rendering with `GaussianFourierVolume`"
         [`GaussianFourierRenderFn`][cryojax.simulator.GaussianFourierRenderFn] renders
