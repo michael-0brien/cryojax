@@ -20,7 +20,7 @@ import numpy as np
 from jax.custom_batching import custom_vmap
 from jaxtyping import Array, Float
 
-from ..._config import CRYOJAX_SPREAD_METHOD
+from ..._config import CRYOJAX_SCATTER_METHOD
 from .._internal import add, batchable, choose_block_size, is_zero, mul
 from .._triton import (
     Value,
@@ -200,7 +200,7 @@ def _spread(u, c, fine_shape, kernel_key):
         return jnp.zeros((num_grids, *fine_shape), dtype)
     cells = num_points * kernel_key[0] ** len(fine_shape)
     method = choose_spread_method(
-        CRYOJAX_SPREAD_METHOD, fine_shape, kernel_key[0], dtype, cells
+        CRYOJAX_SCATTER_METHOD, fine_shape, kernel_key[0], dtype, cells
     )
     if method is not None:
         model = _Scatter(kernel_key, None)
@@ -277,7 +277,7 @@ def _spread_tangent(u, c, tangents, nonzero, fine_shape, kernel_key):
         return jnp.zeros((num_directions, num_grids, *fine_shape), dtype)
     cells = num_directions * num_points * kernel_key[0] ** ndim
     method = choose_spread_method(
-        CRYOJAX_SPREAD_METHOD, fine_shape, kernel_key[0], dtype, cells
+        CRYOJAX_SCATTER_METHOD, fine_shape, kernel_key[0], dtype, cells
     )
     if method is not None:
         # tu as (D, d, M): one axis's components contiguous
@@ -761,8 +761,8 @@ def _make_interp_tangent_kernel(
 
 
 #
-# Spreading by subproblems (`CRYOJAX_SPREAD_METHOD` "subprob" or "output-driven", or
-# "auto")
+# Spreading by subproblems (`CRYOJAX_SCATTER_METHOD` "subproblem-driven" or
+# "output-driven", or "auto")
 #
 @dataclasses.dataclass(frozen=True)
 class _Scatter:

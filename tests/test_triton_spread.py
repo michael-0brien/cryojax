@@ -80,16 +80,21 @@ def points_3d():
     return x, y, z, amplitude, variance, voxel_size, (nz, ny, nx)
 
 
-def _use_spread_method(monkeypatch, method):
-    """Set the scatter's spreading method, retracing compiled functions."""
-    monkeypatch.setattr(triton, "CRYOJAX_SPREAD_METHOD", method)
+def _use_spread_method(monkeypatch, method, gather=None):
+    """Set the scatter's method, and the gather's (nupts-driven with a nupts-driven
+    scatter, else "auto", unless given), retracing compiled functions."""
+    if gather is None:
+        gather = "nupts-driven" if method == "nupts-driven" else "auto"
+    monkeypatch.setattr(triton, "CRYOJAX_SCATTER_METHOD", method)
+    monkeypatch.setattr(triton, "CRYOJAX_GATHER_METHOD", gather)
     jax.clear_caches()
 
 
 @pytest.fixture(autouse=True)
 def _nupts_driven_by_default(monkeypatch):
-    """Tests spread nupts-driven unless they choose a method."""
-    monkeypatch.setattr(triton, "CRYOJAX_SPREAD_METHOD", "nupts-driven")
+    """Tests scatter and gather nupts-driven unless they choose a method."""
+    monkeypatch.setattr(triton, "CRYOJAX_SCATTER_METHOD", "nupts-driven")
+    monkeypatch.setattr(triton, "CRYOJAX_GATHER_METHOD", "nupts-driven")
 
 
 @pytest.fixture(
@@ -1185,7 +1190,7 @@ def test_linearized_hvp_3d_matches_pure_jax(spread_method, points_3d, n_directio
         assert jnp.allclose(q, r, atol=1e-3, rtol=1e-3)
 
 
-# ── Spreading by subproblems (`CRYOJAX_SPREAD_METHOD` "subprob", "output-driven") ──
+# ── Spreading by subproblems (`CRYOJAX_SCATTER_METHOD` "subproblem-driven" etc.) ──
 #
 # The tests above run the scatter with each method against pure JAX; these compare
 # the methods directly, over every nonzero pattern and under `jax.vmap`.
@@ -1232,7 +1237,7 @@ _NONZERO_PATTERNS = {
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("ndim", [2, 3])
 @pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
-def test_subprob_spread_matches_nupts_driven(
+def test_subproblem_spread_matches_nupts_driven(
     monkeypatch, method, ndim, dtype, pattern, clustered
 ):
     """The scatter (`pattern` `None`) and its tangent in three directions."""
@@ -1257,7 +1262,7 @@ def test_subprob_spread_matches_nupts_driven(
 @pytest.mark.parametrize("jvp", [False, True])
 @pytest.mark.parametrize("shared_widths", [False, True])
 @pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
-def test_subprob_spread_under_vmap(monkeypatch, method, shared_widths, jvp):
+def test_subproblem_spread_under_vmap(monkeypatch, method, shared_widths, jvp):
     """Three point sets, the variance and pixel size batched or shared."""
     shape, primals = _subproblem_problem(2, np.float64, num=700)
     rng = np.random.default_rng(2)
@@ -1281,7 +1286,7 @@ def test_subprob_spread_under_vmap(monkeypatch, method, shared_widths, jvp):
 
 @requires_gpu
 @pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
-def test_subprob_hvp_runs_no_nupts_driven_scatter(monkeypatch, method):
+def test_subproblem_hvp_runs_no_nupts_driven_scatter(monkeypatch, method):
     """By subproblems, an HVP scatters, primal and tangent, only so."""
     _use_spread_method(monkeypatch, method)
     loss, primals = _hvp_loss_2d(True, True)
@@ -1290,7 +1295,7 @@ def test_subprob_hvp_runs_no_nupts_driven_scatter(monkeypatch, method):
         return jax.jvp(jax.grad(loss), (primals,), (primals,))
 
     names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(hvp)}
-    suffix = "subprob" if method == "subprob" else "output_driven"
+    suffix = method.replace("-", "_")
     assert {f"spread_{suffix}", f"spread_tangent_{suffix}"} <= names
     assert not names & {"spread", "spread_tangent"}
 
@@ -1334,13 +1339,14 @@ def _assert_grads_match_pure_jax(shape, n_spread, primals, tol, in_axes=None):
 
 @requires_gpu
 @pytest.mark.parametrize("ndim", [2, 3])
-@pytest.mark.parametrize("method", ["nupts-driven", *SUBPROBLEM_METHODS])
+@pytest.mark.parametrize("scatter", ["nupts-driven", "subproblem-driven"])
+@pytest.mark.parametrize("method", ["auto", "nupts-driven", "footprint-driven"])
 @pytest.mark.parametrize("sms", [None, 1])
-def test_triton_vjp_dispatches_by_method(monkeypatch, method, ndim, sms):
-    """The gather and its tangent run by footprint under the subproblem methods while
-    the points leave the GPU idle: 300 points do, unless it has one multiprocessor
-    (128 points); never under nupts-driven."""
-    _use_spread_method(monkeypatch, method)
+def test_triton_vjp_dispatches_by_gather_method(monkeypatch, method, scatter, ndim, sms):
+    """The gather and its tangent follow `CRYOJAX_GATHER_METHOD` whatever the
+    scatter's: "auto" by footprint while the points leave the GPU idle, as 300 points
+    do unless it has one multiprocessor (128 points)."""
+    _use_spread_method(monkeypatch, scatter, gather=method)
     if sms is not None:
         monkeypatch.setattr(triton, "multiprocessor_count", lambda: sms)
     shape, primals = _subproblem_problem(ndim, np.float32, num=300)
@@ -1353,7 +1359,7 @@ def test_triton_vjp_dispatches_by_method(monkeypatch, method, ndim, sms):
         return jax.jvp(jax.grad(loss), (primals,), (primals,))
 
     names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(hvp)}
-    footprint = method != "nupts-driven" and sms is None
+    footprint = method == "footprint-driven" or (method == "auto" and sms is None)
     assert ({"spread_vjp_footprint", "spread_vjp_tangent_footprint"} <= names) == (
         footprint
     )
@@ -1624,7 +1630,7 @@ def test_runs_share_one_binning(monkeypatch, method, ndim):
     assert len(_gpu_kernel_eqns(forward, *primals)) == 3
 
 
-# ── Choosing the method (`CRYOJAX_SPREAD_METHOD="auto"`) ───────────────────────
+# ── Choosing the method (`CRYOJAX_SCATTER_METHOD="auto"`) ───────────────────────
 
 
 @pytest.fixture
@@ -1644,9 +1650,9 @@ def gluon(monkeypatch):
 @pytest.mark.parametrize(
     "shape, width, dtype, expected",
     [
-        ((64, 64), 6, "float32", "subprob"),
+        ((64, 64), 6, "float32", "subproblem-driven"),
         ((64, 64), 17, "float32", "output-driven"),
-        ((16, 16, 16), 6, "float64", "subprob"),
+        ((16, 16, 16), 6, "float64", "subproblem-driven"),
         ((16, 16, 16), 7, "float32", "output-driven"),
         ((16, 16, 16), 33, "float32", None),
     ],
@@ -1661,7 +1667,7 @@ def test_auto_spread_method(gluon, shape, width, dtype, expected):
     "shape, width, cells, expected",
     [
         ((64, 64), 6, 3 * 64**2 - 1, None),
-        ((64, 64), 6, 3 * 64**2, "subprob"),
+        ((64, 64), 6, 3 * 64**2, "subproblem-driven"),
         ((16, 16, 16), 7, 1, "output-driven"),
     ],
 )
@@ -1682,7 +1688,7 @@ def test_auto_spread_method_of_sparse_points(gluon, shape, width, cells, expecte
 )
 def test_auto_spread_method_of_coincident_points(gluon, shape, width, cells, expected):
     """Points that share positions (several Gaussians per atom) spread output-driven
-    in place of subprob, whose shared-memory atomics collide on them."""
+    in place of subproblem-driven, whose shared-memory atomics collide on them."""
     method = _triton.choose_spread_method(
         "auto", shape, width, "float32", cells, coincident=True
     )
@@ -1690,7 +1696,7 @@ def test_auto_spread_method_of_coincident_points(gluon, shape, width, cells, exp
 
 
 def test_explicit_spread_method_without_a_tile_raises(gluon, monkeypatch):
-    monkeypatch.setenv("CRYOJAX_SPREAD_METHOD", "3")
+    monkeypatch.setenv("CRYOJAX_SCATTER_METHOD", "3")
     with pytest.raises(ValueError, match=r'=3 \("output-driven"\) cannot spread a 3D'):
         _triton.choose_spread_method("output-driven", (16, 16, 16), 33, "float32")
 
@@ -1706,7 +1712,7 @@ def test_gluon_failure_warns_once_under_auto(gluon):
 def test_gluon_failure_raises_for_explicit_method(gluon):
     gluon.error = AttributeError("no atomic_scatter_add")
     with pytest.raises(RuntimeError, match="could not build") as info:
-        _triton.choose_spread_method("subprob", (64, 64), 6, "float32")
+        _triton.choose_spread_method("subproblem-driven", (64, 64), 6, "float32")
     assert info.value.__cause__ is gluon.error
 
 

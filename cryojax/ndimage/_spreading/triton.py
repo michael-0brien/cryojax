@@ -7,13 +7,13 @@ via `segment_sum`), this backend never holds more than `O(block_size *
 n_spread^d)` at once per kernel program, for a total footprint of `O(M)`
 across the whole call.
 
-With `CRYOJAX_SPREAD_METHOD` "subprob" or "output-driven" (cuFINUFFT's `gpu_method`
-2 or 3), or as "auto" chooses (`_triton.choose_spread_method`), the scatter and its
-tangent spread by subproblems in shared memory (`_triton.spread_by_subproblems`).
-Unless "nupts-driven", while the points (times the directions and the vmapped batch)
-leave the GPU idle (`_gathers_by_footprint`), the gathers run by footprint
-(`_Footprint`): a point's weights once per axis, its `(y, x)` plane across lanes.
-They use no shared memory, so a tile too large for it does not change them.
+With `CRYOJAX_SCATTER_METHOD` "subproblem-driven" or "output-driven" (cuFINUFFT's
+`gpu_method` 2 or 3), or as "auto" chooses (`_triton.choose_spread_method`), the
+scatter and its tangent spread by subproblems in shared memory
+(`_triton.spread_by_subproblems`). With `CRYOJAX_GATHER_METHOD` "footprint-driven",
+or under "auto" while the points (times the directions and the vmapped batch) leave
+the GPU idle (`_gathers_by_footprint`), the gathers run by footprint (`_Footprint`): a
+point's weights once per axis, its `(y, x)` plane across lanes; else a point per lane.
 
 The primal (`spread_{2,3}d`) scatters, so it needs atomics (only
 available on the Triton backend). Its VJP (`spread_vjp_{2,3}d`) is
@@ -55,7 +55,7 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array
 
-from ..._config import CRYOJAX_SPREAD_METHOD
+from ..._config import CRYOJAX_GATHER_METHOD, CRYOJAX_SCATTER_METHOD
 from .._internal import (
     add,
     batchable,
@@ -145,8 +145,9 @@ def _kernel_weight_and_grads(
 # first, the coordinates are passed `(i, j, k)` = `(x, y, z)`
 # ============================================================================
 #
-# With `CRYOJAX_SPREAD_METHOD` "subprob" or "output-driven", the scatter and its
-# tangent spread by subproblems instead (`_Scatter`, below); the gathers are these.
+# With `CRYOJAX_SCATTER_METHOD` "subproblem-driven" or "output-driven", the scatter
+# and its tangent spread by subproblems instead (`_Scatter`, below); the gathers are
+# these, or by footprint (`_Footprint`).
 
 _COORDINATES = ("i", "j", "k")
 
@@ -308,7 +309,7 @@ def _footprint_points(n_spread):
     return max(1, _FOOTPRINT_CELLS // taps**2)
 
 
-# Unless "nupts-driven", a gather runs by footprint when its points, times its
+# Under "auto", a gather runs by footprint when its points, times its
 # directions and the vmapped batch, give fewer than this many per streaming
 # multiprocessor: lanes over points leave the GPU idle (measured on an RTX PRO 5000,
 # 2D and 3D, widths 4-24)
@@ -317,11 +318,11 @@ _FOOTPRINT_POINTS_PER_SM = 128
 
 def _gathers_by_footprint(shape, n_spread, num_points):
     """Whether a gather of `num_points` (times its directions) runs by footprint, as
-    a function of the vmapped batch size: unless "nupts-driven", when the points
-    leave the GPU idle. Not the scatter's method: a footprint gather needs no shared
-    memory."""
-    if CRYOJAX_SPREAD_METHOD == "nupts-driven":
-        return lambda batch: False
+    a function of the vmapped batch size: by `CRYOJAX_GATHER_METHOD`, under "auto"
+    when the points leave the GPU idle."""
+    if CRYOJAX_GATHER_METHOD != "auto":
+        footprint = CRYOJAX_GATHER_METHOD == "footprint-driven"
+        return lambda batch: footprint
     limit = _FOOTPRINT_POINTS_PER_SM * multiprocessor_count()
     return lambda batch: num_points * batch < limit
 
@@ -857,7 +858,7 @@ def _spread(shape, coords, amplitude, variance, pixel_size, n_spread, use_erf):
     operands = _primal_operands(coords, amplitude, variance, pixel_size)
     cells = operands[0].shape[0] * n_spread ** len(shape)
     method = choose_spread_method(
-        CRYOJAX_SPREAD_METHOD, shape, n_spread, operands[0].dtype, cells, coincident=True
+        CRYOJAX_SCATTER_METHOD, shape, n_spread, operands[0].dtype, cells, coincident=True
     )
     if method is not None:
         model = _Scatter(n_spread, use_erf, None)
@@ -1017,7 +1018,7 @@ def _spread_tangent(shape, primals, nonzero_tangents, nonzero, n_spread, use_erf
     )
     cells = n_directions * operands[0].shape[0] * n_spread ** len(shape)
     method = choose_spread_method(
-        CRYOJAX_SPREAD_METHOD, shape, n_spread, operands[0].dtype, cells, coincident=True
+        CRYOJAX_SCATTER_METHOD, shape, n_spread, operands[0].dtype, cells, coincident=True
     )
     if method is not None:
         model = _Scatter(n_spread, use_erf, nonzero)
@@ -1096,7 +1097,7 @@ def _scatter_segments(shape, primals, nonzero_tangents, nonzero, segments, use_e
     cells = n * sum(count * w**ndim for w, count in segments)
     methods = [
         choose_spread_method(
-            CRYOJAX_SPREAD_METHOD, shape, w, dtype, cells, coincident=True
+            CRYOJAX_SCATTER_METHOD, shape, w, dtype, cells, coincident=True
         )
         for w, _ in segments
     ]

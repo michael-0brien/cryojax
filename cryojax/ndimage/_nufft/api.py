@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Complex, Float
 
-from ..._config import CRYOJAX_FINUFFT_BACKEND, CRYOJAX_SPREAD_METHOD
+from ..._config import CRYOJAX_FINUFFT_BACKEND, CRYOJAX_SCATTER_METHOD
 from ..._internal import match_varying_axes
 from ...jax_util import FloatLike
 from .._internal import resolve_enable_triton
@@ -60,14 +60,15 @@ def dispatch_nufft1(
     `0 .. n_x // 2` on the last, so a point on the grid gives the `rfftn` of a unit delta
     at that pixel. The backend is set by the `CRYOJAX_FINUFFT_BACKEND` environment
     variable: `"native"` (default) or `"jax-finufft"`. On a GPU, the spreading method is
-    set by the `CRYOJAX_SPREAD_METHOD` environment variable, cuFINUFFT's `gpu_method` by
-    name or number: `"nupts-driven"` (1), `"subprob"` (2; by subproblems in shared
-    memory, faster for large float32 problems) or `"output-driven"` (3; by subproblems,
-    a thread per cell of each point's footprint); `"auto"` (unset, empty or 0), the
-    backend's choice: for the native GPU kernels, output-driven when a point's
-    footprint has at least 256 cells (`width ** d`), else subprob, and nupts-driven
-    when neither fits shared memory or Triton cannot build them. It sets the spreading
-    only: type 2 interpolates as the backend's default.
+    set by the `CRYOJAX_SCATTER_METHOD` environment variable, cuFINUFFT's `gpu_method`
+    by name or number: `"nupts-driven"` (1), `"subproblem-driven"` (2; by subproblems
+    in shared memory, faster for large float32 problems) or `"output-driven"` (3; by
+    subproblems, a thread per cell of each point's footprint); `"auto"` (unset, empty
+    or 0), the backend's choice: for the native GPU kernels, output-driven when a
+    point's footprint has at least 256 cells (`width ** d`), else subproblem-driven,
+    and nupts-driven when neither fits shared memory or Triton cannot build them. It
+    sets the spreading only: the native kernels interpolate nupts-driven
+    (`CRYOJAX_GATHER_METHOD` does not apply), jax-finufft as its default.
     Differentiable in reverse mode, including forward-over-reverse (HVPs); on the native
     backend, `jax.jvp` and `jax.jacfwd` are not supported.
 
@@ -591,17 +592,18 @@ def _is_fft_ordered(opts, finufft_type):
 
 
 def _make_jax_finufft_opts(upsample_factor, finufft_type):
-    """`CRYOJAX_SPREAD_METHOD` on the pass that spreads: type 1's forward (and its
+    """`CRYOJAX_SCATTER_METHOD` on the pass that spreads: type 1's forward (and its
     JVP), type 2's backward; interpolation, and `"auto"`, keep cuFINUFFT's default."""
     assert Opts is not None and NestedOpts is not None
     kwargs = {}
     if upsample_factor != "auto":
         kwargs.update(upsampfac=upsample_factor, gpu_upsampfac=upsample_factor)
-    if CRYOJAX_SPREAD_METHOD == "auto":
+    if CRYOJAX_SCATTER_METHOD == "auto":
         return Opts(modeord=True, **kwargs)
     # Not FFT-ordered: jax-finufft 1.4's point derivatives take `NestedOpts`' `modeord`
     # as 0
-    method = {"nupts-driven": 1, "subprob": 2, "output-driven": 3}[CRYOJAX_SPREAD_METHOD]
+    gpu_methods = {"nupts-driven": 1, "subproblem-driven": 2, "output-driven": 3}
+    method = gpu_methods[CRYOJAX_SCATTER_METHOD]
     interp = Opts(**kwargs)
     spread = Opts(gpu_method=method, **kwargs)
     if finufft_type == 1:

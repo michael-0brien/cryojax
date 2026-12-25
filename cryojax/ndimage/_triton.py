@@ -6,8 +6,9 @@ trace time: its Python loops unroll, and each arithmetic operation on a `Value` 
 one line of Triton. `fori_loop` writes a Triton `for` loop whose carries are reassigned
 names.
 
-Spreading by subproblems (`spread_by_subproblems`; `CRYOJAX_SPREAD_METHOD="subprob"`),
-in Triton's experimental Gluon, imported only to build one: a port of cuFINUFFT's
+Spreading by subproblems (`spread_by_subproblems`;
+`CRYOJAX_SCATTER_METHOD="subproblem-driven"`), in Triton's experimental Gluon, imported
+only to build one: a port of cuFINUFFT's
 method 2 ("SM", `spread_subprob`) from FINUFFT
 (https://github.com/flatironinstitute/finufft, Apache-2.0, Copyright The Simons
 Foundation, Inc.). Points folded into the grid are sorted by bin and cut into
@@ -17,22 +18,22 @@ The sort is `lax.sort_key_val`, not FINUFFT's atomic ranks. See Shih et al.,
 "cuFINUFFT: a load-balanced GPU library for general-purpose nonuniform FFTs",
 PDSEC 2021 (arXiv:2102.08463).
 
-Output-driven spreading (`CRYOJAX_SPREAD_METHOD="output-driven"`), on the same
+Output-driven spreading (`CRYOJAX_SCATTER_METHOD="output-driven"`), on the same
 subproblems: a port of cuFINUFFT's method 3 ("OD", `spread_output_driven`), Juan Ignacio
 Polanco's scheme from NonuniformFFTs.jl (https://github.com/jipolanco/NonuniformFFTs.jl).
 A program stages a batch of points' taps in shared memory, then adds each point's
 footprint into the tile in turn, a cell per thread: no atomics in shared memory.
 
-`CRYOJAX_SPREAD_METHOD="auto"` (`choose_spread_method`) takes output-driven when a
-point's footprint, `width ** d` cells, fills a block's 256 threads, else subprob:
-FINUFFT's benchmarks (cuFINUFFT PR #663) favor output-driven in 3D from width 7. It
-spreads by nupts-driven when no tile fits shared memory, or when Gluon fails to compile
-a probe kernel (`_probe_gluon`), once per process. Below 256 cells it also spreads by
-nupts-driven when the call's footprints (times its directions) cover the grid fewer
-than `_SPARSE_COVERAGE` times: binning then visits mostly empty bins. Gaussian
-spreading takes output-driven in place of subprob: an atom's gaussians share its
-position, and subprob's shared-memory atomics collide on them (1.3-2.5x slower with
-five per position, output-driven unchanged).
+`CRYOJAX_SCATTER_METHOD="auto"` (`choose_spread_method`) takes output-driven when a
+point's footprint, `width ** d` cells, fills a block's 256 threads, else
+subproblem-driven: FINUFFT's benchmarks (cuFINUFFT PR #663) favor output-driven in 3D
+from width 7. It spreads by nupts-driven when no tile fits shared memory, or when Gluon
+fails to compile a probe kernel (`_probe_gluon`), once per process. Below 256 cells it
+also spreads by nupts-driven when the call's footprints (times its directions) cover
+the grid fewer than `_SPARSE_COVERAGE` times: binning then visits mostly empty bins.
+Gaussian spreading takes output-driven in place of subproblem-driven: an atom's
+gaussians share its position, and subproblem-driven's shared-memory atomics collide on
+them (1.3-2.5x slower with five per position, output-driven unchanged).
 """
 
 import ctypes
@@ -494,7 +495,7 @@ def _batch_strides(sizes, batched, inner):
 # Spreading by subproblems
 #
 # cuFINUFFT's methods 2 and 3
-SUBPROBLEM_METHODS = ("subprob", "output-driven")
+SUBPROBLEM_METHODS = ("subproblem-driven", "output-driven")
 # FINUFFT's default `gpu_maxsubprobsize`
 MAX_SUBPROBLEM_SIZE = 1024
 _SUBPROBLEM_WARPS = 4
@@ -518,14 +519,14 @@ _TESTED = "Tested: triton 3.8–3.10 (pip install 'triton>=3.8,<3.11')"
 def choose_spread_method(
     setting, fine_shape, width, dtype, cells=None, *, coincident=False
 ):
-    """The method of `SUBPROBLEM_METHODS` to spread by for `CRYOJAX_SPREAD_METHOD`
+    """The method of `SUBPROBLEM_METHODS` to spread by for `CRYOJAX_SCATTER_METHOD`
     `setting`, or `None` for nupts-driven. `"auto"`: output-driven when a point's
-    footprint `width ** d` fills a block, else subprob, or nupts-driven when the call's
-    footprints, `cells` (points times `width ** d` times directions), cover the grid
-    fewer than `_SPARSE_COVERAGE` times; nupts-driven when its tile does not fit
+    footprint `width ** d` fills a block, else subproblem-driven, or nupts-driven when
+    the call's footprints, `cells` (points times `width ** d` times directions), cover
+    the grid fewer than `_SPARSE_COVERAGE` times; nupts-driven when its tile does not fit
     shared memory or Gluon fails to compile, there with a warning once. Output-driven
-    in place of subprob for `coincident` points (several gaussians per atom): subprob's
-    shared-memory atomics collide on them."""
+    in place of subproblem-driven for `coincident` points (several gaussians per atom):
+    subproblem-driven's shared-memory atomics collide on them."""
     if setting == "nupts-driven":
         return None
     ndim, auto = len(fine_shape), setting == "auto"
@@ -536,7 +537,7 @@ def choose_spread_method(
         elif cells is not None and cells < _SPARSE_COVERAGE * math.prod(fine_shape):
             return None
         else:
-            method = "output-driven" if coincident else "subprob"
+            method = "output-driven" if coincident else "subproblem-driven"
     itemsize = np.dtype(dtype).itemsize
     if _bin_shape(fine_shape, width, itemsize, method) is None:
         if auto:
@@ -546,7 +547,7 @@ def choose_spread_method(
             f"{_setting(method)} cannot spread a {ndim}D kernel of width {width}: its"
             f" tile needs {need // 1024} KB of shared memory, and this GPU has"
             f" {_shared_memory_limit() // 1024} KB per block.\n"
-            '  To spread it by "nupts-driven" instead: unset CRYOJAX_SPREAD_METHOD'
+            '  To spread it by "nupts-driven" instead: unset CRYOJAX_SCATTER_METHOD'
         )
     error = _probe_gluon()
     if error is None:
@@ -556,18 +557,18 @@ def choose_spread_method(
             f"{_setting(method)}: Triton {triton.__version__} could not build cryoJAX's"
             " Gluon kernels (error above).\n"
             f"  {_TESTED}\n"
-            '  To fall back to "nupts-driven" instead: unset CRYOJAX_SPREAD_METHOD'
+            '  To fall back to "nupts-driven" instead: unset CRYOJAX_SCATTER_METHOD'
         ) from error
     _warn_gluon_failed()
     return None
 
 
 def _setting(method):
-    """`CRYOJAX_SPREAD_METHOD` as typed, by number with its name."""
-    value = os.environ.get("CRYOJAX_SPREAD_METHOD", "")
+    """`CRYOJAX_SCATTER_METHOD` as typed, by number with its name."""
+    value = os.environ.get("CRYOJAX_SCATTER_METHOD", "")
     if value.isdigit():
-        return f'CRYOJAX_SPREAD_METHOD={value} ("{method}")'
-    return f'CRYOJAX_SPREAD_METHOD="{method}"'
+        return f'CRYOJAX_SCATTER_METHOD={value} ("{method}")'
+    return f'CRYOJAX_SCATTER_METHOD="{method}"'
 
 
 @cache
@@ -582,7 +583,7 @@ def _warn_gluon_failed():
         " cryoJAX's Gluon kernels.\n"
         f"  Error: {type(error).__name__}: {message[0] if message else ''}\n"
         f"  {_TESTED}\n"
-        '  Full traceback: set CRYOJAX_SPREAD_METHOD="subprob"',
+        '  Full traceback: set CRYOJAX_SCATTER_METHOD="subproblem-driven"',
         UserWarning,
         stacklevel=2,
     )
@@ -722,7 +723,7 @@ def _spread_by_subproblems(u, operands, fine_shape, segments, num_grids, num_dir
 def _num_warps(width, ndim, method):
     """Method 3's threads, as cuFINUFFT's `min(256, max(ns ** d, np))`: one per cell
     of a point's footprint."""
-    if method == "subprob":
+    if method == "subproblem-driven":
         return _SUBPROBLEM_WARPS
     return min(256, _pow2(max(width**ndim, _OUTPUT_DRIVEN_POINTS))) // 32
 
@@ -739,7 +740,7 @@ def _bin_shape(fine_shape, width, itemsize, method):
     `_OUTPUT_DRIVEN_BIN`, shrunk until the tile and method 3's staged batch fit shared
     memory; `None` if none fits."""
     ndim = len(fine_shape)
-    if method == "subprob":
+    if method == "subproblem-driven":
         edge = int(round(MAX_SUBPROBLEM_SIZE ** (1 / ndim)))
     else:
         edge = _OUTPUT_DRIVEN_BIN[ndim]
@@ -753,7 +754,7 @@ def _shared_memory(edge, ndim, width, itemsize, method):
     """Bytes of shared memory for bins of `edge`: the tile, and method 3's staged
     batch."""
     _, alloc = _tile_size((edge,) * ndim, width, method)
-    if method == "subprob":
+    if method == "subproblem-driven":
         return alloc * itemsize
     # at most a row per axis, a tap and its derivative per outer axis, and starts
     points, row = _OUTPUT_DRIVEN_POINTS, _pow2(width)
@@ -855,7 +856,7 @@ def _bin_points(folded, plans):
 # Kernel
 #
 def _kernel_name(model, method):
-    return f"{model.name}_{'subprob' if method == 'subprob' else 'output_driven'}"
+    return f"{model.name}_{method.replace('-', '_')}"
 
 
 def _pow2(n):
