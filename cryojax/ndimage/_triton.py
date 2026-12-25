@@ -29,7 +29,10 @@ FINUFFT's benchmarks (cuFINUFFT PR #663) favor output-driven in 3D from width 7.
 spreads by nupts-driven when no tile fits shared memory, or when Gluon fails to compile
 a probe kernel (`_probe_gluon`), once per process. Below 256 cells it also spreads by
 nupts-driven when the call's footprints (times its directions) cover the grid fewer
-than `_SPARSE_COVERAGE` times: binning then visits mostly empty bins.
+than `_SPARSE_COVERAGE` times: binning then visits mostly empty bins. Gaussian
+spreading takes output-driven in place of subprob: an atom's gaussians share its
+position, and subprob's shared-memory atomics collide on them (1.3-2.5x slower with
+five per position, output-driven unchanged).
 """
 
 import ctypes
@@ -512,13 +515,17 @@ _SPARSE_COVERAGE = 3
 _TESTED = "Tested: triton 3.8–3.10 (pip install 'triton>=3.8,<3.11')"
 
 
-def choose_spread_method(setting, fine_shape, width, dtype, cells=None):
+def choose_spread_method(
+    setting, fine_shape, width, dtype, cells=None, *, coincident=False
+):
     """The method of `SUBPROBLEM_METHODS` to spread by for `CRYOJAX_SPREAD_METHOD`
     `setting`, or `None` for nupts-driven. `"auto"`: output-driven when a point's
     footprint `width ** d` fills a block, else subprob, or nupts-driven when the call's
     footprints, `cells` (points times `width ** d` times directions), cover the grid
     fewer than `_SPARSE_COVERAGE` times; nupts-driven when its tile does not fit
-    shared memory or Gluon fails to compile, there with a warning once."""
+    shared memory or Gluon fails to compile, there with a warning once. Output-driven
+    in place of subprob for `coincident` points (several gaussians per atom): subprob's
+    shared-memory atomics collide on them."""
     if setting == "nupts-driven":
         return None
     ndim, auto = len(fine_shape), setting == "auto"
@@ -529,7 +536,7 @@ def choose_spread_method(setting, fine_shape, width, dtype, cells=None):
         elif cells is not None and cells < _SPARSE_COVERAGE * math.prod(fine_shape):
             return None
         else:
-            method = "subprob"
+            method = "output-driven" if coincident else "subprob"
     itemsize = np.dtype(dtype).itemsize
     if _bin_shape(fine_shape, width, itemsize, method) is None:
         if auto:

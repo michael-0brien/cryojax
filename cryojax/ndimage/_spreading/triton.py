@@ -855,7 +855,7 @@ def _spread(shape, coords, amplitude, variance, pixel_size, n_spread, use_erf):
     operands = _primal_operands(coords, amplitude, variance, pixel_size)
     cells = operands[0].shape[0] * n_spread ** len(shape)
     method = choose_spread_method(
-        CRYOJAX_SPREAD_METHOD, shape, n_spread, operands[0].dtype, cells
+        CRYOJAX_SPREAD_METHOD, shape, n_spread, operands[0].dtype, cells, coincident=True
     )
     if method is not None:
         model = _Scatter(n_spread, use_erf, None)
@@ -1015,7 +1015,7 @@ def _spread_tangent(shape, primals, nonzero_tangents, nonzero, n_spread, use_erf
     )
     cells = n_directions * operands[0].shape[0] * n_spread ** len(shape)
     method = choose_spread_method(
-        CRYOJAX_SPREAD_METHOD, shape, n_spread, operands[0].dtype, cells
+        CRYOJAX_SPREAD_METHOD, shape, n_spread, operands[0].dtype, cells, coincident=True
     )
     if method is not None:
         model = _Scatter(n_spread, use_erf, nonzero)
@@ -1093,7 +1093,9 @@ def _scatter_segments(shape, primals, nonzero_tangents, nonzero, segments, use_e
     dtype = primals[0].dtype
     cells = n * sum(count * w**ndim for w, count in segments)
     methods = [
-        choose_spread_method(CRYOJAX_SPREAD_METHOD, shape, w, dtype, cells)
+        choose_spread_method(
+            CRYOJAX_SPREAD_METHOD, shape, w, dtype, cells, coincident=True
+        )
         for w, _ in segments
     ]
     if all(m is not None for m in methods):
