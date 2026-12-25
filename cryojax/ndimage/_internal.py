@@ -1,7 +1,7 @@
 """Private helpers shared across `cryojax.ndimage`, in two groups:
 
-- Pallas/Triton machinery shared by the spreading and NUFFT kernels: block sizing,
-  lane masks, `enable_pallas` resolution, and the helpers the forward-mode (JVP)
+- GPU kernel machinery shared by the spreading and NUFFT kernels: block sizing,
+  lane masks, `enable_triton` resolution, and the helpers the forward-mode (JVP)
   rules are built from.
 - The bincount shared by the radial averages and the Fourier correlations.
 """
@@ -11,31 +11,21 @@ from collections.abc import Mapping
 from functools import reduce
 
 import jax
-import jax.experimental.pallas as pl
-import jax.experimental.pallas.triton as pltriton
 import jax.numpy as jnp
 from jax.custom_batching import custom_vmap
 from jax.custom_derivatives import SymbolicZero
-from jaxtyping import Array
 
-from .._config import CRYOJAX_ENABLE_PALLAS, CRYOJAX_PALLAS_BLOCK_SIZE
+from .._config import CRYOJAX_ENABLE_TRITON, CRYOJAX_GPU_BLOCK_SIZE
+from . import _triton
 
 
 # -----------------------------------------------------------------------------
-# Pallas/Triton kernels
+# GPU kernels
 # -----------------------------------------------------------------------------
-
-
-# The Triton compiler-params class has been renamed across jax versions
-# (`TritonCompilerParams` up to jax 0.5.3, `CompilerParams` from 0.9.1+) --
-# isolate the version-compat shim to this one place.
-CompilerParams = getattr(pltriton, "CompilerParams", None) or getattr(
-    pltriton, "TritonCompilerParams"
-)
 
 
 def choose_block_size(n_spread: int, ndim: int) -> int:
-    """Number of points each Pallas program handles.
+    """Number of points each GPU kernel program handles.
 
     Empirically tuned across three GPU generations (Ampere RTX 3090, Hopper
     H100 PCIe, Blackwell RTX PRO 6000; both 2D and 3D -- see project memory
@@ -44,51 +34,48 @@ def choose_block_size(n_spread: int, ndim: int) -> int:
     instruction count) no longer applies now that the kernel uses
     `jax.lax.fori_loop`. A flat `block_size=128` is the best overall choice
     across all three architectures and both dimensionalities. Override via
-    the `CRYOJAX_PALLAS_BLOCK_SIZE` environment variable if you've
+    the `CRYOJAX_GPU_BLOCK_SIZE` environment variable if you've
     benchmarked a better value for your own (GPU, M, n_spread) --
     deliberately not a function parameter, to keep the number of ways to
     configure this down to one.
     """
     del n_spread, ndim  # kept for API stability; the flat default doesn't use them
-    if CRYOJAX_PALLAS_BLOCK_SIZE is not None:
-        return CRYOJAX_PALLAS_BLOCK_SIZE
+    if CRYOJAX_GPU_BLOCK_SIZE is not None:
+        return CRYOJAX_GPU_BLOCK_SIZE
     return 128
 
 
-def valid_lane_mask(block_size: int, m_total: int) -> Array:
-    """Boolean mask marking which lanes in the current grid program
-    correspond to real points vs. padding past `m_total` (when `m_total`
-    isn't a multiple of `block_size`)."""
-    prog = pl.program_id(0)
-    lane = jax.lax.broadcasted_iota(jnp.int32, (block_size,), 0)
-    return (prog * block_size + lane) < m_total
-
-
-def resolve_enable_pallas(
-    enable_pallas: bool | Mapping[str, bool] | None,
+def resolve_enable_triton(
+    enable_triton: bool | Mapping[str, bool] | None,
 ) -> tuple[bool, bool]:
-    """Resolve `enable_pallas` (see `api.py`) to `(use_pallas_fwd,
-    use_pallas_bwd)`, against the `CRYOJAX_ENABLE_PALLAS` env var default,
-    and fail fast if Pallas is requested without a GPU available (rather
-    than deferring to whatever error `pallas_call` itself would raise)."""
-    if enable_pallas is None:
-        use_fwd = use_bwd = CRYOJAX_ENABLE_PALLAS
-    elif isinstance(enable_pallas, bool):
-        use_fwd = use_bwd = enable_pallas
-    elif isinstance(enable_pallas, Mapping):
-        use_fwd = enable_pallas.get("fwd", CRYOJAX_ENABLE_PALLAS)
-        use_bwd = enable_pallas.get("bwd", CRYOJAX_ENABLE_PALLAS)
+    """Resolve `enable_triton` (see `api.py`) to `(use_triton_fwd,
+    use_triton_bwd)`, against the `CRYOJAX_ENABLE_TRITON` env var default,
+    and fail fast if GPU kernels are requested without a GPU available (rather
+    than deferring to whatever error the kernel launch itself would raise)."""
+    if enable_triton is None:
+        use_fwd = use_bwd = CRYOJAX_ENABLE_TRITON
+    elif isinstance(enable_triton, bool):
+        use_fwd = use_bwd = enable_triton
+    elif isinstance(enable_triton, Mapping):
+        use_fwd = enable_triton.get("fwd", CRYOJAX_ENABLE_TRITON)
+        use_bwd = enable_triton.get("bwd", CRYOJAX_ENABLE_TRITON)
     else:
         raise TypeError(
-            "`enable_pallas` must be `None`, a `bool`, or a mapping with "
-            f"'fwd'/'bwd' keys, got {type(enable_pallas)}."
+            "`enable_triton` must be `None`, a `bool`, or a mapping with "
+            f"'fwd'/'bwd' keys, got {type(enable_triton)}."
         )
     if (use_fwd or use_bwd) and jax.default_backend() != "gpu":
         raise RuntimeError(
-            "`enable_pallas` requires a CUDA GPU (the Pallas/Triton backend), "
+            "`enable_triton` requires a CUDA GPU (the Triton backend), "
             f"but the current JAX default backend is {jax.default_backend()!r}. "
-            "Pass `enable_pallas=False` (or leave it unset, along with "
-            "`CRYOJAX_ENABLE_PALLAS`) to use the pure-JAX backend instead."
+            "Pass `enable_triton=False` (or leave it unset, along with "
+            "`CRYOJAX_ENABLE_TRITON`) to use the pure-JAX backend instead."
+        )
+    if (use_fwd or use_bwd) and _triton.jt is None:
+        raise RuntimeError(
+            "`enable_triton` requires `jax-triton`, which is not installed. "
+            'Install it with `pip install "cryojax[triton]"`, or pass '
+            "`enable_triton=False` to use the pure-JAX backend instead."
         )
     return use_fwd, use_bwd
 
@@ -109,16 +96,6 @@ def mul(a, b):
 
 def neg(x):
     return None if x is None else -x
-
-
-def tprod2(a, b, ta, tb):
-    """Tangent of `a b` by the product rule, `None` tangents dropped."""
-    return add(mul(ta, b), mul(tb, a))
-
-
-def tprod3(a, b, c, ta, tb, tc):
-    """Tangent of `a b c` by the product rule, `None` tangents dropped."""
-    return add(mul(ta, b * c), mul(tb, a * c), mul(tc, a * b))
 
 
 def jvp_over_nonzero(fn, args, tangents):
@@ -160,35 +137,6 @@ def like_operands(tangents, operand, dtype):
 MAX_JVP_DIRECTIONS = 12
 
 
-def read_directions(refs, nonzero, names, n_directions):
-    """Per-direction dicts `{name: value | None}` of the nonzero tangents, read once
-    from their refs: a per-point ref is `(n_directions, block)`, a scalar ref
-    `(n_directions,)`."""
-    nonzero_names = [name for name, is_nonzero in zip(names, nonzero) if is_nonzero]
-    directions = [dict.fromkeys(names) for _ in range(n_directions)]
-    for name, ref in zip(nonzero_names, refs):
-        for d in range(n_directions):
-            directions[d][name] = ref[d]
-    return directions
-
-
-def direction_specs(
-    nonzero, names, block_size, n_directions, scalar_names, image_names, n_pixels
-):
-    """One `BlockSpec` per nonzero tangent, matching `read_directions`' layout."""
-    specs = []
-    for name, is_nonzero in zip(names, nonzero):
-        if not is_nonzero:
-            continue
-        if name in scalar_names:
-            specs.append(pl.BlockSpec((n_directions,), lambda p: (0,)))
-        elif name in image_names:
-            specs.append(pl.BlockSpec((n_directions * n_pixels,), lambda p: (0,)))
-        else:
-            specs.append(pl.BlockSpec((n_directions, block_size), lambda p: (0, p)))
-    return specs
-
-
 def tangent_operands(nonzero_tangents, nonzero_operands, nonzero_names, dtype):
     """Kernel operands for a stack of directions: scalars `(n_directions,)`, images
     flattened, everything else `(n_directions, *operand.shape)`."""
@@ -220,7 +168,8 @@ def batchable(single, n_primals, impl):
     """`single` (one direction) as a `custom_vmap` function whose batching rule sends a
     `jax.vmap` over tangents at ONE primal point to `impl` (all directions in one
     kernel, chunked by `MAX_JVP_DIRECTIONS`). A `vmap` that also batches the primals --
-    different point sets -- has nothing to share and takes Pallas's generic batching."""
+    different point sets -- has nothing to share and takes the kernels' generic
+    batching."""
     fn = custom_vmap(single)
 
     @fn.def_vmap

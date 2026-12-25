@@ -977,7 +977,12 @@ def test_auto_is_static(monkeypatch, name):
     @jax.jit
     def run(positions, second):
         return transform(
-            positions, second, shape, pixel_size=PIXEL_SIZE, eps=1e-5, enable_pallas=False
+            positions,
+            second,
+            shape,
+            pixel_size=PIXEL_SIZE,
+            eps=1e-5,
+            enable_triton=False,
         )
 
     with jax.checking_leaks():
@@ -1000,7 +1005,7 @@ def test_auto_ignores_points(monkeypatch, name):
     monkeypatch.setattr(nufft_api, "make_pswf_kernel", make_pswf_kernel)
     for num in (10, 10**5):
         second = jnp.ones(num) if name == "dispatch_nufft1" else jnp.ones((8, 4), complex)
-        getattr(im, name)(jnp.zeros((num, 2)), second, (8, 6), enable_pallas=False)
+        getattr(im, name)(jnp.zeros((num, 2)), second, (8, 6), enable_triton=False)
     assert len(picks) == 2 and picks[0] == picks[1]
 
 
@@ -1300,6 +1305,26 @@ def test_jax_finufft_branch_agrees(monkeypatch, shape, fft_ordered):
     monkeypatch.setattr(nufft_api, "CRYOJAX_FINUFFT_BACKEND", "jax-finufft")
     for expected, actual in zip(native, run()):
         assert _relative_error(actual, expected) <= 1e-7
+
+
+@pytest.mark.skipif(jax_finufft is None, reason="jax-finufft not installed")
+@pytest.mark.parametrize(
+    "method, gpu_method",
+    [("auto", 0), ("nupts-driven", 1), ("subprob", 2), ("output-driven", 3)],
+)
+def test_spread_method_sets_jax_finufft_gpu_method(monkeypatch, method, gpu_method):
+    """cuFINUFFT's methods on the passes that spread, type 1's forward and type 2's
+    backward; interpolation, and every pass when unset, jax-finufft's default. FFT
+    order only when unset (jax-finufft's point derivatives miss `NestedOpts`')."""
+    monkeypatch.setattr(nufft_api, "CRYOJAX_SPREAD_METHOD", method)
+    for upsample_factor in ("auto", 2.0):
+        for finufft_type, spreads in ((1, "forward"), (2, "backward")):
+            opts = nufft_api._make_jax_finufft_opts(upsample_factor, finufft_type)
+            for direction in ("forward", "backward"):
+                pass_opts = getattr(opts, direction, opts)
+                expected = gpu_method if direction == spreads else 0
+                assert pass_opts.gpu_method == expected
+                assert pass_opts.modeord == (method == "auto")
 
 
 @pytest.mark.skipif(jax_finufft is None, reason="jax-finufft not installed")

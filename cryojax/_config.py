@@ -1,6 +1,7 @@
 """Environmental variables for configuring cryoJAX behavior."""
 
 import os
+import warnings
 
 
 def _get_bool_var(varname: str, default: bool) -> bool:
@@ -40,13 +41,30 @@ def _get_str_var(varname: str, default: str, choices: tuple[str, ...]) -> str:
     return val
 
 
-# Not public API
+def _get_optional_str_var(varname: str, choices: tuple[str, ...]) -> str | None:
+    """Read an environmental variable and interpret it as one of `choices`, or
+    `None` if unset or empty."""
+    return _get_str_var(varname, "", choices) if os.getenv(varname) else None
+
+
 CRYOJAX_ENABLE_CHECKS: bool = _get_bool_var("CRYOJAX_ENABLE_CHECKS", False)
-# Not public API
-CRYOJAX_ENABLE_PALLAS: bool = _get_bool_var("CRYOJAX_ENABLE_PALLAS", False)
-# Not public API
-CRYOJAX_PALLAS_BLOCK_SIZE: int | None = _get_optional_int_var("CRYOJAX_PALLAS_BLOCK_SIZE")
-# Not public API
+CRYOJAX_ENABLE_TRITON: bool = _get_bool_var(
+    "CRYOJAX_ENABLE_TRITON", _get_bool_var("CRYOJAX_ENABLE_PALLAS", False)
+)
+if "CRYOJAX_ENABLE_PALLAS" in os.environ:
+    warnings.warn(
+        "`CRYOJAX_ENABLE_PALLAS` is deprecated and will be removed in a future "
+        "release. Use `CRYOJAX_ENABLE_TRITON` instead.",
+        FutureWarning,
+        stacklevel=2,
+    )
+CRYOJAX_GPU_BLOCK_SIZE: int | None = _get_optional_int_var("CRYOJAX_GPU_BLOCK_SIZE")
 CRYOJAX_FINUFFT_BACKEND: str = _get_str_var(
     "CRYOJAX_FINUFFT_BACKEND", "native", ("native", "jax-finufft")
 )
+# FINUFFT's `gpu_method` numbers; unset or empty is "auto"
+_GPU_METHODS = {"0": "auto", "1": "nupts-driven", "2": "subprob", "3": "output-driven"}
+_spread_method = _get_optional_str_var(
+    "CRYOJAX_SPREAD_METHOD", (*_GPU_METHODS.values(), *_GPU_METHODS)
+)
+CRYOJAX_SPREAD_METHOD: str = _GPU_METHODS.get(_spread_method, _spread_method or "auto")

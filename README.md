@@ -27,6 +27,8 @@ Python 3.11.5 or later is required. [Install JAX](https://github.com/google/jax#
 uv pip install cryojax
 ```
 
+Optional extras: `cryojax[triton]` for cryoJAX's GPU kernels (Linux, Python 3.12 or later; see the [FAQ](https://michael-0brien.github.io/cryojax/faq/)), and `cryojax[jax-finufft]` for [jax-finufft](https://github.com/flatironinstitute/jax-finufft)'s non-uniform FFTs, used with `CRYOJAX_FINUFFT_BACKEND=jax-finufft`.
+
 To install the latest commit in development mode, run
 
 ```bash

@@ -1,14 +1,7 @@
-"""Tests for the Pallas/Triton GPU backend of `cryojax.ndimage.spread_gaussians_2d/3d`.
+"""Tests for the GPU kernel backend of `cryojax.ndimage.spread_gaussians_2d/3d`.
 
-Numerical correctness/gradient checks for the *forward* (atomic-add scatter)
-kernel only run on a real CUDA GPU: `interpret=True` does not faithfully
-simulate `atomic_add` for duplicate indices within a single vectorized call
-(silently drops the duplicate rather than accumulating -- see the
-`pallas-triton-gotchas` project note), and realistic inputs (points with
-overlapping kernel footprints) hit this constantly. The *backward*
-(gather/interpolation) kernel has no such restriction -- gathers interpret
-faithfully -- so it additionally gets `interpret=True` coverage that runs
-anywhere (no GPU required).
+The kernels compile with Triton (jax-triton has no interpret mode), so numerical
+checks run only on a CUDA GPU.
 
 Gradient checks compare directly against the pure-JAX reference (itself
 already validated by `test_ndimage.py`'s own `check_grads` checks) rather
@@ -21,23 +14,29 @@ The `jax.jit`-wrapped functions below are deliberately defined once at module
 level, not inside each test: defining `@jax.jit` fresh inside a test function
 creates a new function object (and forces a fresh trace/compile) on every
 parametrized call, even when the underlying kernel is identical -- the same
-"fresh closure defeats caching" trap as the (separately fixed) Pallas kernel
-factories in `pallas_spread.py`. Module-level jitted functions let JAX's own
+"fresh closure defeats caching" trap as the (separately fixed) kernel
+factories in `triton.py`. Module-level jitted functions let JAX's own
 compilation cache actually do its job across the `scalar_variance` /
-`enable_pallas` parametrizations that share a compiled kernel.
+`enable_triton` parametrizations that share a compiled kernel.
 """
+
+import types
+from functools import partial
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
-from cryojax.ndimage import spread_gaussians_2d, spread_gaussians_3d
-from cryojax.ndimage._internal import resolve_enable_pallas
-from cryojax.ndimage._spreading.pallas_spread import pallas_spread_vjp_2d
+from cryojax.ndimage import _triton, spread_gaussians_2d, spread_gaussians_3d
+from cryojax.ndimage._internal import resolve_enable_triton
+from cryojax.ndimage._spreading import triton
+from cryojax.ndimage._triton import SUBPROBLEM_METHODS
+from jax.sharding import NamedSharding, PartitionSpec as P
 
 
 requires_gpu = pytest.mark.skipif(
     jax.default_backend() != "gpu",
-    reason="Pallas/Triton kernels require a CUDA GPU",
+    reason="the GPU kernels require a CUDA GPU",
 )
 
 
@@ -46,8 +45,7 @@ def points_2d():
     # Deliberately larger than the kernel's internal block size, and
     # crossing a block boundary with a ragged trailing block, to exercise
     # the padding-lane masking as well as heavy overlap between points'
-    # kernel footprints (the case `interpret=True` can't simulate for the
-    # scatter kernel; see module docstring).
+    # kernel footprints.
     key = jax.random.PRNGKey(0)
     m = 150
     ny, nx = 48, 40
@@ -82,10 +80,35 @@ def points_3d():
     return x, y, z, amplitude, variance, voxel_size, (nz, ny, nx)
 
 
+def _use_spread_method(monkeypatch, method):
+    """Set the scatter's spreading method, retracing compiled functions."""
+    monkeypatch.setattr(triton, "CRYOJAX_SPREAD_METHOD", method)
+    jax.clear_caches()
+
+
+@pytest.fixture(autouse=True)
+def _nupts_driven_by_default(monkeypatch):
+    """Tests spread nupts-driven unless they choose a method."""
+    monkeypatch.setattr(triton, "CRYOJAX_SPREAD_METHOD", "nupts-driven")
+
+
+@pytest.fixture(
+    params=[
+        "nupts-driven",
+        *(pytest.param(m, marks=requires_gpu) for m in SUBPROBLEM_METHODS),
+    ]
+)
+def spread_method(request, monkeypatch):
+    """The scatter tests run with each spreading method; the gathers are the same."""
+    _use_spread_method(monkeypatch, request.param)
+    yield request.param
+    jax.clear_caches()
+
+
 # ── Module-level jitted wrappers (see module docstring for why) ─────────────
 
 
-def _make_jit_spread_2d(enable_pallas):
+def _make_jit_spread_2d(enable_triton):
     def raw(x, y, amplitude, variance, pixel_size, shape, n_spread, use_erf):
         return spread_gaussians_2d(
             x,
@@ -96,13 +119,13 @@ def _make_jit_spread_2d(enable_pallas):
             pixel_size=pixel_size,
             n_spread=n_spread,
             use_erf=use_erf,
-            enable_pallas=enable_pallas,
+            enable_triton=enable_triton,
         )
 
     return jax.jit(raw, static_argnames=("shape", "n_spread", "use_erf"))
 
 
-def _make_jit_spread_3d(enable_pallas):
+def _make_jit_spread_3d(enable_triton):
     def raw(x, y, z, amplitude, variance, voxel_size, shape, n_spread, use_erf):
         return spread_gaussians_3d(
             x,
@@ -114,7 +137,7 @@ def _make_jit_spread_3d(enable_pallas):
             voxel_size=voxel_size,
             n_spread=n_spread,
             use_erf=use_erf,
-            enable_pallas=enable_pallas,
+            enable_triton=enable_triton,
         )
 
     return jax.jit(raw, static_argnames=("shape", "n_spread", "use_erf"))
@@ -134,101 +157,93 @@ _JIT_SPREAD_3D = {
 }
 
 
-# ── `resolve_enable_pallas`: pure config-resolution logic, no GPU needed ────
+# ── `resolve_enable_triton`: pure config-resolution logic, no GPU needed ────
 
 
 @pytest.fixture
 def force_gpu_backend(monkeypatch):
-    # `resolve_enable_pallas` both resolves the fwd/bwd flags *and* checks
+    # `resolve_enable_triton` both resolves the fwd/bwd flags *and* checks
     # GPU availability (fail-fast, rather than deferring to whatever error
-    # `pallas_call` itself raises). These tests exercise the resolution
+    # the kernel launch itself raises). These tests exercise the resolution
     # logic in isolation, so they mock `jax.default_backend()` -> "gpu"
     # (this repo's own `.venv` is CPU-only) rather than actually requiring
-    # one; GPU-availability *rejection* is covered separately below.
+    # one, and stand in for `jax-triton` when it isn't installed; both
+    # *rejections* are covered separately below.
     import cryojax.ndimage._internal as ndimage_internal
 
     monkeypatch.setattr(ndimage_internal.jax, "default_backend", lambda: "gpu")
+    if ndimage_internal._triton.jt is None:
+        monkeypatch.setattr(ndimage_internal._triton, "jt", object())
 
 
-def test_resolve_enable_pallas_none_defers_to_env(monkeypatch, force_gpu_backend):
+def test_resolve_enable_triton_none_defers_to_env(monkeypatch, force_gpu_backend):
     import cryojax.ndimage._internal as ndimage_internal
 
-    monkeypatch.setattr(ndimage_internal, "CRYOJAX_ENABLE_PALLAS", True)
-    assert resolve_enable_pallas(None) == (True, True)
-    monkeypatch.setattr(ndimage_internal, "CRYOJAX_ENABLE_PALLAS", False)
-    assert resolve_enable_pallas(None) == (False, False)
+    monkeypatch.setattr(ndimage_internal, "CRYOJAX_ENABLE_TRITON", True)
+    assert resolve_enable_triton(None) == (True, True)
+    monkeypatch.setattr(ndimage_internal, "CRYOJAX_ENABLE_TRITON", False)
+    assert resolve_enable_triton(None) == (False, False)
 
 
-def test_resolve_enable_pallas_bool(force_gpu_backend):
-    assert resolve_enable_pallas(True) == (True, True)
-    assert resolve_enable_pallas(False) == (False, False)
+def test_resolve_enable_triton_bool(force_gpu_backend):
+    assert resolve_enable_triton(True) == (True, True)
+    assert resolve_enable_triton(False) == (False, False)
 
 
-def test_resolve_enable_pallas_bool_overrides_env(monkeypatch, force_gpu_backend):
-    # `enable_pallas=<bool>` must win outright over `CRYOJAX_ENABLE_PALLAS`,
+def test_resolve_enable_triton_bool_overrides_env(monkeypatch, force_gpu_backend):
+    # `enable_triton=<bool>` must win outright over `CRYOJAX_ENABLE_TRITON`,
     # in both directions -- not just take effect when the env var agrees.
     import cryojax.ndimage._internal as ndimage_internal
 
-    monkeypatch.setattr(ndimage_internal, "CRYOJAX_ENABLE_PALLAS", True)
-    assert resolve_enable_pallas(False) == (False, False)
-    monkeypatch.setattr(ndimage_internal, "CRYOJAX_ENABLE_PALLAS", False)
-    assert resolve_enable_pallas(True) == (True, True)
+    monkeypatch.setattr(ndimage_internal, "CRYOJAX_ENABLE_TRITON", True)
+    assert resolve_enable_triton(False) == (False, False)
+    monkeypatch.setattr(ndimage_internal, "CRYOJAX_ENABLE_TRITON", False)
+    assert resolve_enable_triton(True) == (True, True)
 
 
-def test_resolve_enable_pallas_dict_partial(monkeypatch, force_gpu_backend):
+def test_resolve_enable_triton_dict_partial(monkeypatch, force_gpu_backend):
     import cryojax.ndimage._internal as ndimage_internal
 
-    monkeypatch.setattr(ndimage_internal, "CRYOJAX_ENABLE_PALLAS", False)
-    assert resolve_enable_pallas({"fwd": True}) == (True, False)
-    assert resolve_enable_pallas({"bwd": True}) == (False, True)
-    assert resolve_enable_pallas({"fwd": True, "bwd": True}) == (True, True)
+    monkeypatch.setattr(ndimage_internal, "CRYOJAX_ENABLE_TRITON", False)
+    assert resolve_enable_triton({"fwd": True}) == (True, False)
+    assert resolve_enable_triton({"bwd": True}) == (False, True)
+    assert resolve_enable_triton({"fwd": True, "bwd": True}) == (True, True)
     # A dict overrides per-key; a key it doesn't mention still falls back
     # to the env var, not to some other default.
-    monkeypatch.setattr(ndimage_internal, "CRYOJAX_ENABLE_PALLAS", True)
-    assert resolve_enable_pallas({"fwd": False}) == (False, True)
+    monkeypatch.setattr(ndimage_internal, "CRYOJAX_ENABLE_TRITON", True)
+    assert resolve_enable_triton({"fwd": False}) == (False, True)
 
 
-def test_resolve_enable_pallas_requires_gpu_when_no_gpu_backend(monkeypatch):
+def test_resolve_enable_triton_requires_gpu_when_no_gpu_backend(monkeypatch):
     import cryojax.ndimage._internal as ndimage_internal
 
     monkeypatch.setattr(ndimage_internal.jax, "default_backend", lambda: "cpu")
     with pytest.raises(RuntimeError, match="requires a CUDA GPU"):
-        resolve_enable_pallas(True)
+        resolve_enable_triton(True)
 
 
-def test_resolve_enable_pallas_invalid_type():
+def test_resolve_enable_triton_requires_jax_triton(monkeypatch):
+    import cryojax.ndimage._internal as ndimage_internal
+
+    monkeypatch.setattr(ndimage_internal.jax, "default_backend", lambda: "gpu")
+    monkeypatch.setattr(ndimage_internal._triton, "jt", None)
+    with pytest.raises(RuntimeError, match=r"cryojax\[triton\]"):
+        resolve_enable_triton(True)
+    assert resolve_enable_triton(False) == (False, False)
+
+
+def test_resolve_enable_triton_invalid_type():
     with pytest.raises(TypeError):
-        resolve_enable_pallas("not-a-valid-value")  # type: ignore[arg-type]
+        resolve_enable_triton("not-a-valid-value")  # type: ignore[arg-type]
 
 
-# ── Backward (gather): safe to check numerically under `interpret=True` ─────
-#
-# `pallas_spread_vjp_{2,3}d` don't expose an `interpret` argument (the real
-# module always compiles for real), so these tests call `pl.pallas_call`
-# with `interpret=True` directly via a small local monkeypatch of
-# `pl.pallas_call`'s default, rather than threading an `interpret` kwarg
-# through the whole public dispatch chain just for testing.
+# ── Backward (gather) ────────────────────────────────────────────────────────
 
 
-@pytest.mark.skipif(
-    jax.default_backend() == "gpu",
-    reason="Pallas interpret mode has no rule for the GPU kernel's masked Triton "
-    "atomic add (`_atomic_rmw_discharge_rule` raises `NotImplementedError`, JAX 0.12)",
-)
+@requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_pallas_bwd_2d_matches_pure_jax_interpret(
-    monkeypatch, points_2d, use_erf, scalar_variance
-):
-    import jax.experimental.pallas as pl
-
-    real_pallas_call = pl.pallas_call
-    monkeypatch.setattr(
-        pl,
-        "pallas_call",
-        lambda *a, **kw: real_pallas_call(*a, **{**kw, "interpret": True}),
-    )
-
+def test_triton_bwd_2d_matches_pure_jax(points_2d, use_erf, scalar_variance):
     x, y, amplitude, variance, pixel_size, shape = points_2d
     if scalar_variance:
         variance = variance[0]
@@ -254,7 +269,7 @@ def test_pallas_bwd_2d_matches_pure_jax_interpret(
     i = x / pixel_size + nx // 2
     j = y / pixel_size + ny // 2
     res = (i, j, amplitude, variance, pixel_size)
-    di, dj, damplitude, dvariance, dpixel_size = pallas_spread_vjp_2d(
+    di, dj, damplitude, dvariance, dpixel_size = triton.spread_vjp_2d(
         ny, nx, n_spread, use_erf, res, g
     )
     # `grads_ref` is w.r.t. physical `x`/`y`; `di`/`dj` are w.r.t. grid-index
@@ -272,7 +287,9 @@ def test_pallas_bwd_2d_matches_pure_jax_interpret(
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_pallas_fwd_2d_matches_pure_jax(points_2d, use_erf, scalar_variance):
+def test_triton_fwd_2d_matches_pure_jax(
+    spread_method, points_2d, use_erf, scalar_variance
+):
     x, y, amplitude, variance, pixel_size, shape = points_2d
     if scalar_variance:
         variance = variance[0]
@@ -290,7 +307,9 @@ def test_pallas_fwd_2d_matches_pure_jax(points_2d, use_erf, scalar_variance):
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_pallas_fwd_3d_matches_pure_jax(points_3d, use_erf, scalar_variance):
+def test_triton_fwd_3d_matches_pure_jax(
+    spread_method, points_3d, use_erf, scalar_variance
+):
     x, y, z, amplitude, variance, voxel_size, shape = points_3d
     if scalar_variance:
         variance = variance[0]
@@ -311,22 +330,21 @@ def test_pallas_fwd_3d_matches_pure_jax(points_3d, use_erf, scalar_variance):
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-@pytest.mark.parametrize("enable_pallas_key", ["full", "fwd_only", "bwd_only"])
-def test_pallas_2d_grads_match_pure_jax(
-    points_2d, use_erf, scalar_variance, enable_pallas_key
+@pytest.mark.parametrize("enable_triton_key", ["full", "fwd_only", "bwd_only"])
+def test_triton_2d_grads_match_pure_jax(
+    spread_method, points_2d, use_erf, scalar_variance, enable_triton_key
 ):
     # Regression coverage for two real bugs caught here (both now fixed,
-    # see `pallas_spread.py` and the `pallas-triton-gotchas` project note):
+    # see `triton.py` and the `kernels-triton-gotchas` project note):
     # (1) with `M` not a multiple of the kernel's internal block size
     # (`points_2d`'s M=150 is deliberately ragged), the backward kernel
     # produced NaN in specific entries of an *earlier, fully-valid* block --
     # not even the ragged block itself -- traced to unmasked output stores
     # letting the ragged block's internal NaN (from zero-padded `variance`)
-    # leak across blocks; (2) the `use_erf=True` branch's
-    # `2.0 / jnp.sqrt(jnp.pi)` constant (no traced array anywhere in that
-    # expression) silently resolved to float32 in Pallas-Triton regardless
-    # of the surrounding computation's actual dtype, crashing under
-    # `jax_enable_x64` (this repo's test `conftest.py` enables it globally).
+    # leak across blocks; (2) a bare `2.0 / jnp.sqrt(jnp.pi)` constant in the
+    # `use_erf=True` branch once resolved to float32 whatever the computation's
+    # dtype, crashing under `jax_enable_x64` (this repo's test `conftest.py`
+    # enables it globally).
     x, y, amplitude, variance, pixel_size, shape = points_2d
     if scalar_variance:
         variance = variance[0]
@@ -343,9 +361,9 @@ def test_pallas_2d_grads_match_pure_jax(
         variance,
         pixel_size,
     )
-    out_pallas, vjp_pallas = jax.vjp(
+    out_triton, vjp_triton = jax.vjp(
         lambda x, y, amp, var, pix: call(
-            _JIT_SPREAD_2D[enable_pallas_key], x, y, amp, var, pix
+            _JIT_SPREAD_2D[enable_triton_key], x, y, amp, var, pix
         ),
         x,
         y,
@@ -353,21 +371,21 @@ def test_pallas_2d_grads_match_pure_jax(
         variance,
         pixel_size,
     )
-    assert jnp.allclose(out_pallas, out_ref, atol=1e-4, rtol=1e-4)
+    assert jnp.allclose(out_triton, out_ref, atol=1e-4, rtol=1e-4)
     g = jax.random.normal(jax.random.PRNGKey(42), out_ref.shape)
-    for ref, pallas in zip(vjp_ref(g), vjp_pallas(g)):
-        assert not jnp.any(jnp.isnan(pallas))
-        assert jnp.allclose(pallas, ref, atol=1e-4, rtol=1e-4)
+    for ref, kernels in zip(vjp_ref(g), vjp_triton(g)):
+        assert not jnp.any(jnp.isnan(kernels))
+        assert jnp.allclose(kernels, ref, atol=1e-4, rtol=1e-4)
 
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-@pytest.mark.parametrize("enable_pallas_key", ["full", "fwd_only", "bwd_only"])
-def test_pallas_3d_grads_match_pure_jax(
-    points_3d, use_erf, scalar_variance, enable_pallas_key
+@pytest.mark.parametrize("enable_triton_key", ["full", "fwd_only", "bwd_only"])
+def test_triton_3d_grads_match_pure_jax(
+    spread_method, points_3d, use_erf, scalar_variance, enable_triton_key
 ):
-    # See `test_pallas_2d_grads_match_pure_jax` for context.
+    # See `test_triton_2d_grads_match_pure_jax` for context.
     x, y, z, amplitude, variance, voxel_size, shape = points_3d
     if scalar_variance:
         variance = variance[0]
@@ -387,9 +405,9 @@ def test_pallas_3d_grads_match_pure_jax(
         variance,
         voxel_size,
     )
-    out_pallas, vjp_pallas = jax.vjp(
+    out_triton, vjp_triton = jax.vjp(
         lambda x, y, z, amp, var, vox: call(
-            _JIT_SPREAD_3D[enable_pallas_key], x, y, z, amp, var, vox
+            _JIT_SPREAD_3D[enable_triton_key], x, y, z, amp, var, vox
         ),
         x,
         y,
@@ -398,30 +416,28 @@ def test_pallas_3d_grads_match_pure_jax(
         variance,
         voxel_size,
     )
-    assert jnp.allclose(out_pallas, out_ref, atol=1e-4, rtol=1e-4)
+    assert jnp.allclose(out_triton, out_ref, atol=1e-4, rtol=1e-4)
     g = jax.random.normal(jax.random.PRNGKey(42), out_ref.shape)
-    for ref, pallas in zip(vjp_ref(g), vjp_pallas(g)):
-        assert not jnp.any(jnp.isnan(pallas))
-        assert jnp.allclose(pallas, ref, atol=1e-4, rtol=1e-4)
+    for ref, kernels in zip(vjp_ref(g), vjp_triton(g)):
+        assert not jnp.any(jnp.isnan(kernels))
+        assert jnp.allclose(kernels, ref, atol=1e-4, rtol=1e-4)
 
 
 @requires_gpu
-def test_pallas_requires_gpu_error_message_not_triggered_on_gpu(points_2d):
-    # Sanity check that `enable_pallas=True` doesn't spuriously raise the
+def test_triton_requires_gpu_error_message_not_triggered_on_gpu(points_2d):
+    # Sanity check that `enable_triton=True` doesn't spuriously raise the
     # "requires a CUDA GPU" error when a GPU actually is available.
     x, y, amplitude, variance, pixel_size, shape = points_2d
     spread_gaussians_2d(
-        x, y, amplitude, variance, shape, pixel_size=pixel_size, enable_pallas=True
+        x, y, amplitude, variance, shape, pixel_size=pixel_size, enable_triton=True
     )
 
 
-# ── Forward-mode: explicit JVP rules on the pallas wrappers ─────────────────
+# ── Forward-mode: explicit JVP rules on the kernel wrappers ─────────────────
 #
-# JAX cannot differentiate the kernels themselves: the scatter aliases a zeros
-# input into its output (refused by `_pallas_call_jvp_rule`), and the generic
-# rule crashes on any kernel whose block index maps read `program_id`. Both
-# wrappers therefore carry a `jax.custom_jvp` with a hand-written tangent, and
-# the pure-JAX backend -- fully differentiable -- is the reference.
+# JAX cannot differentiate the kernels themselves: jax-triton's kernel call has no
+# JVP rule. Both wrappers therefore carry a `jax.custom_jvp` with a hand-written
+# tangent, and the pure-JAX backend -- fully differentiable -- is the reference.
 
 
 def _index_points_2d(key, m, ny, nx):
@@ -442,8 +458,8 @@ def _random_tangents(key, primals):
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_pallas_fwd_2d_jvp_matches_pure_jax(use_erf, scalar_variance):
-    from cryojax.ndimage._spreading.pallas_spread import pallas_spread_2d
+def test_triton_fwd_2d_jvp_matches_pure_jax(spread_method, use_erf, scalar_variance):
+    from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_2d_impl
 
     ny, nx, n_spread = 48, 40, 7
@@ -457,20 +473,22 @@ def test_pallas_fwd_2d_jvp_matches_pure_jax(use_erf, scalar_variance):
     ref = lambda i, j, a, v, p: spread_2d_impl(
         i, j, a, v, ny, nx, pixel_size=p, n_spread=n_spread, use_erf=use_erf
     )
-    pallas = lambda i, j, a, v, p: pallas_spread_2d(
+    kernels = lambda i, j, a, v, p: triton.spread_2d(
         i, j, a, v, p, ny, nx, n_spread, use_erf
     )
     out_ref, tan_ref = jax.jvp(ref, primals, tangents)
-    out_pallas, tan_pallas = jax.jvp(pallas, primals, tangents)
-    assert jnp.allclose(out_pallas, out_ref, atol=1e-4, rtol=1e-4)
-    assert not jnp.any(jnp.isnan(tan_pallas))
-    assert jnp.allclose(tan_pallas, tan_ref, atol=1e-4, rtol=1e-4)
+    out_triton, tan_triton = jax.jvp(kernels, primals, tangents)
+    assert jnp.allclose(out_triton, out_ref, atol=1e-4, rtol=1e-4)
+    assert not jnp.any(jnp.isnan(tan_triton))
+    assert jnp.allclose(tan_triton, tan_ref, atol=1e-4, rtol=1e-4)
 
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_pallas_2d_hvp_matches_pure_jax(points_2d, use_erf, scalar_variance):
+def test_triton_2d_hvp_matches_pure_jax(
+    spread_method, points_2d, use_erf, scalar_variance
+):
     """Forward-over-reverse through the public API: what a Hessian-vector product
     in an optimizer actually asks for."""
     x, y, amplitude, variance, pixel_size, shape = points_2d
@@ -491,23 +509,23 @@ def test_pallas_2d_hvp_matches_pure_jax(points_2d, use_erf, scalar_variance):
     grad_ref, hvp_ref = jax.jvp(
         jax.grad(make_loss("pure_jax"), argnums=(0, 1, 2, 3, 4)), primals, tangents
     )
-    grad_pallas, hvp_pallas = jax.jvp(
+    grad_triton, hvp_triton = jax.jvp(
         jax.grad(make_loss("full"), argnums=(0, 1, 2, 3, 4)), primals, tangents
     )
-    for ref, pallas in zip(grad_ref, grad_pallas):
-        assert jnp.allclose(pallas, ref, atol=1e-4, rtol=1e-4)
-    for ref, pallas in zip(hvp_ref, hvp_pallas):
-        assert not jnp.any(jnp.isnan(pallas))
-        assert jnp.allclose(pallas, ref, atol=1e-3, rtol=1e-3)
+    for ref, kernels in zip(grad_ref, grad_triton):
+        assert jnp.allclose(kernels, ref, atol=1e-4, rtol=1e-4)
+    for ref, kernels in zip(hvp_ref, hvp_triton):
+        assert not jnp.any(jnp.isnan(kernels))
+        assert jnp.allclose(kernels, ref, atol=1e-3, rtol=1e-3)
 
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_pallas_bwd_2d_jvp_matches_pure_jax(use_erf, scalar_variance):
+def test_triton_bwd_2d_jvp_matches_pure_jax(use_erf, scalar_variance):
     """Tangents on both the residuals and the cotangent, so the linear-in-`g` half
     and the second-derivative half of the rule are exercised together."""
-    from cryojax.ndimage._spreading.pallas_spread import pallas_spread_vjp_2d
+    from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_2d_bwd
 
     ny, nx, n_spread = 48, 40, 7
@@ -520,25 +538,22 @@ def test_pallas_bwd_2d_jvp_matches_pure_jax(use_erf, scalar_variance):
     tangents = (_random_tangents(jax.random.PRNGKey(10), res), jnp.ones_like(g) * 0.3)
 
     ref = lambda res, g: spread_2d_bwd(ny, nx, n_spread, use_erf, res, g)
-    pallas = lambda res, g: pallas_spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
+    kernels = lambda res, g: triton.spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
     out_ref, tan_ref = jax.jvp(ref, (res, g), tangents)
-    out_pallas, tan_pallas = jax.jvp(pallas, (res, g), tangents)
-    for r, p in zip(out_ref, out_pallas):
+    out_triton, tan_triton = jax.jvp(kernels, (res, g), tangents)
+    for r, p in zip(out_ref, out_triton):
         assert jnp.allclose(p, r, atol=1e-4, rtol=1e-4)
-    for r, p in zip(tan_ref, tan_pallas):
+    for r, p in zip(tan_ref, tan_triton):
         assert not jnp.any(jnp.isnan(p))
         assert jnp.allclose(p, r, atol=1e-4, rtol=1e-4)
 
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
-def test_pallas_2d_jvp_specialized_on_symbolic_zeros(use_erf):
+def test_triton_2d_jvp_specialized_on_symbolic_zeros(spread_method, use_erf):
     """The two nonzero patterns an optimizer's shared-parameter HVP produces: a scatter
     tangent only in `pixel_size`, and a gather tangent only in the cotangent `g`."""
-    from cryojax.ndimage._spreading.pallas_spread import (
-        pallas_spread_2d,
-        pallas_spread_vjp_2d,
-    )
+    from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_2d_bwd, spread_2d_impl
 
     ny, nx, n_spread = 48, 40, 7
@@ -557,27 +572,27 @@ def test_pallas_2d_jvp_specialized_on_symbolic_zeros(use_erf):
         n_spread=n_spread,
         use_erf=use_erf,
     )
-    pallas = lambda p: pallas_spread_2d(
+    kernels = lambda p: triton.spread_2d(
         i, j, amplitude, variance, p, ny, nx, n_spread, use_erf
     )
     _, tan_ref = jax.jvp(ref, (pixel_size,), (tpix,))
-    _, tan_pallas = jax.jvp(pallas, (pixel_size,), (tpix,))
-    assert jnp.allclose(tan_pallas, tan_ref, atol=1e-4, rtol=1e-4)
+    _, tan_triton = jax.jvp(kernels, (pixel_size,), (tpix,))
+    assert jnp.allclose(tan_triton, tan_ref, atol=1e-4, rtol=1e-4)
 
     res = (i, j, amplitude, variance, pixel_size)
     g = jax.random.normal(jax.random.PRNGKey(12), (ny, nx))
     tg = jax.random.normal(jax.random.PRNGKey(13), (ny, nx))
     ref_g = lambda g: spread_2d_bwd(ny, nx, n_spread, use_erf, res, g)
-    pallas_g = lambda g: pallas_spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
+    triton_g = lambda g: triton.spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
     _, tan_ref = jax.jvp(ref_g, (g,), (tg,))
-    _, tan_pallas = jax.jvp(pallas_g, (g,), (tg,))
-    for r, p in zip(tan_ref, tan_pallas):
+    _, tan_triton = jax.jvp(triton_g, (g,), (tg,))
+    for r, p in zip(tan_ref, tan_triton):
         assert jnp.allclose(p, r, atol=1e-4, rtol=1e-4)
 
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
-def test_pallas_2d_hvp_float32(points_2d, use_erf):
+def test_triton_2d_hvp_float32(spread_method, points_2d, use_erf):
     """Production runs the kernels in float32; the file's history has a dtype-lowering
     bug, so the rules get their own float32 run."""
     x, y, amplitude, variance, pixel_size, shape = points_2d
@@ -597,13 +612,13 @@ def test_pallas_2d_hvp_float32(points_2d, use_erf):
     _, hvp_ref = jax.jvp(
         jax.grad(make_loss("pure_jax"), argnums=(0, 1, 2, 3, 4)), primals, tangents
     )
-    _, hvp_pallas = jax.jvp(
+    _, hvp_triton = jax.jvp(
         jax.grad(make_loss("full"), argnums=(0, 1, 2, 3, 4)), primals, tangents
     )
-    for ref, pallas in zip(hvp_ref, hvp_pallas):
-        assert pallas.dtype == jnp.float32
-        assert not jnp.any(jnp.isnan(pallas))
-        assert jnp.allclose(pallas, ref, atol=1e-2, rtol=1e-2)
+    for ref, kernels in zip(hvp_ref, hvp_triton):
+        assert kernels.dtype == jnp.float32
+        assert not jnp.any(jnp.isnan(kernels))
+        assert jnp.allclose(kernels, ref, atol=1e-2, rtol=1e-2)
 
 
 def _index_points_3d(key, m, nz, ny, nx):
@@ -618,8 +633,8 @@ def _index_points_3d(key, m, nz, ny, nx):
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_pallas_fwd_3d_jvp_matches_pure_jax(use_erf, scalar_variance):
-    from cryojax.ndimage._spreading.pallas_spread import pallas_spread_3d
+def test_triton_fwd_3d_jvp_matches_pure_jax(spread_method, use_erf, scalar_variance):
+    from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_3d_impl
 
     nz, ny, nx, n_spread = 20, 24, 28, 5
@@ -635,21 +650,21 @@ def test_pallas_fwd_3d_jvp_matches_pure_jax(use_erf, scalar_variance):
     ref = lambda i, j, k, a, v, p: spread_3d_impl(
         i, j, k, a, v, nz, ny, nx, voxel_size=p, n_spread=n_spread, use_erf=use_erf
     )
-    pallas = lambda i, j, k, a, v, p: pallas_spread_3d(
+    kernels = lambda i, j, k, a, v, p: triton.spread_3d(
         i, j, k, a, v, p, nz, ny, nx, n_spread, use_erf
     )
     out_ref, tan_ref = jax.jvp(ref, primals, tangents)
-    out_pallas, tan_pallas = jax.jvp(pallas, primals, tangents)
-    assert jnp.allclose(out_pallas, out_ref, atol=1e-4, rtol=1e-4)
-    assert not jnp.any(jnp.isnan(tan_pallas))
-    assert jnp.allclose(tan_pallas, tan_ref, atol=1e-4, rtol=1e-4)
+    out_triton, tan_triton = jax.jvp(kernels, primals, tangents)
+    assert jnp.allclose(out_triton, out_ref, atol=1e-4, rtol=1e-4)
+    assert not jnp.any(jnp.isnan(tan_triton))
+    assert jnp.allclose(tan_triton, tan_ref, atol=1e-4, rtol=1e-4)
 
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
-def test_pallas_bwd_3d_jvp_matches_pure_jax(use_erf, scalar_variance):
-    from cryojax.ndimage._spreading.pallas_spread import pallas_spread_vjp_3d
+def test_triton_bwd_3d_jvp_matches_pure_jax(use_erf, scalar_variance):
+    from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_3d_bwd
 
     nz, ny, nx, n_spread = 20, 24, 28, 5
@@ -664,19 +679,19 @@ def test_pallas_bwd_3d_jvp_matches_pure_jax(use_erf, scalar_variance):
     tangents = (_random_tangents(jax.random.PRNGKey(20), res), jnp.ones_like(g) * 0.3)
 
     ref = lambda res, g: spread_3d_bwd(nz, ny, nx, n_spread, use_erf, res, g)
-    pallas = lambda res, g: pallas_spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g)
+    kernels = lambda res, g: triton.spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g)
     out_ref, tan_ref = jax.jvp(ref, (res, g), tangents)
-    out_pallas, tan_pallas = jax.jvp(pallas, (res, g), tangents)
-    for r, p in zip(out_ref, out_pallas):
+    out_triton, tan_triton = jax.jvp(kernels, (res, g), tangents)
+    for r, p in zip(out_ref, out_triton):
         assert jnp.allclose(p, r, atol=1e-4, rtol=1e-4)
-    for r, p in zip(tan_ref, tan_pallas):
+    for r, p in zip(tan_ref, tan_triton):
         assert not jnp.any(jnp.isnan(p))
         assert jnp.allclose(p, r, atol=1e-4, rtol=1e-4)
 
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
-def test_pallas_3d_hvp_matches_pure_jax(points_3d, use_erf):
+def test_triton_3d_hvp_matches_pure_jax(spread_method, points_3d, use_erf):
     x, y, z, amplitude, variance, voxel_size, shape = points_3d
     n_spread = 5
     target = jax.random.normal(jax.random.PRNGKey(21), shape)
@@ -694,20 +709,20 @@ def test_pallas_3d_hvp_matches_pure_jax(points_3d, use_erf):
     grad_ref, hvp_ref = jax.jvp(
         jax.grad(make_loss("pure_jax"), argnums=argnums), primals, tangents
     )
-    grad_pallas, hvp_pallas = jax.jvp(
+    grad_triton, hvp_triton = jax.jvp(
         jax.grad(make_loss("full"), argnums=argnums), primals, tangents
     )
-    for ref, pallas in zip(grad_ref, grad_pallas):
-        assert jnp.allclose(pallas, ref, atol=1e-4, rtol=1e-4)
-    for ref, pallas in zip(hvp_ref, hvp_pallas):
-        assert not jnp.any(jnp.isnan(pallas))
-        assert jnp.allclose(pallas, ref, atol=1e-3, rtol=1e-3)
+    for ref, kernels in zip(grad_ref, grad_triton):
+        assert jnp.allclose(kernels, ref, atol=1e-4, rtol=1e-4)
+    for ref, kernels in zip(hvp_ref, hvp_triton):
+        assert not jnp.any(jnp.isnan(kernels))
+        assert jnp.allclose(kernels, ref, atol=1e-3, rtol=1e-3)
 
 
 # ── Several tangent directions at one primal point ───────────────────────────
 #
 # `jax.vmap` over tangents (a batch of Hessian-vector products, `jax.jacfwd`) asks for
-# the JVP in several directions at the same primal point. Pallas's generic batching
+# the JVP in several directions at the same primal point. The kernels' generic batching
 # would run one program per direction, recomputing every weight and the primal each
 # time; the JVP wrappers instead route a tangent batch to a kernel that evaluates the
 # weights once and accumulates all directions. The pure-JAX backend, batched by JAX
@@ -716,9 +731,20 @@ def test_pallas_3d_hvp_matches_pure_jax(points_3d, use_erf):
 from jax.extend import core as _jax_core  # noqa: E402  (jaxpr inspection only)
 
 
-def _pallas_calls(fn, *args):
-    """Every `pallas_call` in `fn`'s traced program, as
+def _gpu_kernel_calls(fn, *args):
+    """Every kernel call in `fn`'s traced program, as
     `(n_outputs, out_shape, n_grid_axes)`."""
+    found = []
+    for eqn in _gpu_kernel_eqns(fn, *args):
+        # The scatter's zeros buffer is a ref it adds into
+        outs = [v.aval.inner_aval for v in eqn.invars if hasattr(v.aval, "inner_aval")]
+        outs += [v.aval for v in eqn.outvars]
+        found.append((len(outs), outs[-1].shape, len(eqn.params["grid"])))
+    return found
+
+
+def _gpu_kernel_eqns(fn, *args):
+    """Every kernel call in `fn`'s traced program."""
     found = []
 
     def walk(v):
@@ -735,9 +761,8 @@ def _pallas_calls(fn, *args):
 
     def visit(jaxpr):
         for eqn in jaxpr.eqns:
-            if eqn.primitive.name == "pallas_call":
-                grid = eqn.params["grid_mapping"].grid
-                found.append((len(eqn.outvars), eqn.outvars[-1].aval.shape, len(grid)))
+            if eqn.primitive.name == "triton_kernel_call":
+                found.append(eqn)
             for v in eqn.params.values():
                 walk(v)
 
@@ -818,10 +843,10 @@ def _direction_tangents(key, primals, n_directions):
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
 @pytest.mark.parametrize("n_directions", [1, 2, 3, 11])
-def test_pallas_spread_jvp_2d_over_directions_matches_pure_jax(
-    use_erf, scalar_variance, n_directions
+def test_triton_spread_jvp_2d_over_directions_matches_pure_jax(
+    spread_method, use_erf, scalar_variance, n_directions
 ):
-    from cryojax.ndimage._spreading.pallas_spread import pallas_spread_2d
+    from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_2d_impl
 
     ny, nx, n_spread = 48, 40, 7
@@ -834,32 +859,32 @@ def test_pallas_spread_jvp_2d_over_directions_matches_pure_jax(
     ref = lambda i, j, a, v, p: spread_2d_impl(
         i, j, a, v, ny, nx, pixel_size=p, n_spread=n_spread, use_erf=use_erf
     )
-    pallas = lambda i, j, a, v, p: pallas_spread_2d(
+    kernels = lambda i, j, a, v, p: triton.spread_2d(
         i, j, a, v, p, ny, nx, n_spread, use_erf
     )
     batched_jvp = lambda f: jax.vmap(lambda t: jax.jvp(f, primals, t))(dirs)
     out_ref, tan_ref = batched_jvp(ref)
-    out_pallas, tan_pallas = batched_jvp(pallas)
-    assert jnp.allclose(out_pallas, out_ref, atol=1e-4, rtol=1e-4)
-    assert not jnp.any(jnp.isnan(tan_pallas))
-    assert jnp.allclose(tan_pallas, tan_ref, atol=1e-4, rtol=1e-4)
+    out_triton, tan_triton = batched_jvp(kernels)
+    assert jnp.allclose(out_triton, out_ref, atol=1e-4, rtol=1e-4)
+    assert not jnp.any(jnp.isnan(tan_triton))
+    assert jnp.allclose(tan_triton, tan_ref, atol=1e-4, rtol=1e-4)
     # ...and each direction equals the single-direction kernel. Not bit for bit: the
     # scatter's atomic adds land in hardware order, so two launches on identical inputs
     # differ at the ULP level (the gather, which owns its outputs, is exact -- see its
     # test).
     for d in range(n_directions):
-        single = jax.jvp(pallas, primals, tuple(t[d] for t in dirs))[1]
-        assert jnp.allclose(tan_pallas[d], single, atol=1e-9, rtol=1e-9)
+        single = jax.jvp(kernels, primals, tuple(t[d] for t in dirs))[1]
+        assert jnp.allclose(tan_triton[d], single, atol=1e-9, rtol=1e-9)
 
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("scalar_variance", [False, True])
 @pytest.mark.parametrize("n_directions", [1, 3, 11])
-def test_pallas_spread_vjp_jvp_2d_over_directions_matches_pure_jax(
+def test_triton_spread_vjp_jvp_2d_over_directions_matches_pure_jax(
     use_erf, scalar_variance, n_directions
 ):
-    from cryojax.ndimage._spreading.pallas_spread import pallas_spread_vjp_2d
+    from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_2d_bwd
 
     ny, nx, n_spread = 48, 40, 7
@@ -873,21 +898,21 @@ def test_pallas_spread_vjp_jvp_2d_over_directions_matches_pure_jax(
         jax.random.normal(jax.random.PRNGKey(28), (n_directions, ny, nx)),
     )
     ref = lambda res, g: spread_2d_bwd(ny, nx, n_spread, use_erf, res, g)
-    pallas = lambda res, g: pallas_spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
+    kernels = lambda res, g: triton.spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
     batched_jvp = lambda f: jax.vmap(lambda t: jax.jvp(f, (res, g), t))(dirs)
     out_ref, tan_ref = batched_jvp(ref)
-    out_pallas, tan_pallas = batched_jvp(pallas)
-    for r, p in zip(out_ref, out_pallas):
+    out_triton, tan_triton = batched_jvp(kernels)
+    for r, p in zip(out_ref, out_triton):
         assert jnp.allclose(p, r, atol=1e-4, rtol=1e-4)
-    for r, p in zip(tan_ref, tan_pallas):
+    for r, p in zip(tan_ref, tan_triton):
         assert not jnp.any(jnp.isnan(p))
         assert jnp.allclose(p, r, atol=1e-4, rtol=1e-4)
     # Per-point outputs bit for bit (the gather owns its outputs; no atomics). The two
     # scalar outputs are `jnp.sum` reductions outside the kernel, over `(n, m)` here and
     # `(m,)` there, and XLA's GPU reductions are not bitwise reproducible across shapes.
     for d in range(n_directions):
-        single = jax.jvp(pallas, (res, g), jax.tree.map(lambda t: t[d], dirs))[1]
-        for s, p in zip(single, tan_pallas):
+        single = jax.jvp(kernels, (res, g), jax.tree.map(lambda t: t[d], dirs))[1]
+        for s, p in zip(single, tan_triton):
             if jnp.ndim(s) == 0:
                 assert jnp.allclose(p[d], s, rtol=1e-12, atol=0.0)
             else:
@@ -896,10 +921,10 @@ def test_pallas_spread_vjp_jvp_2d_over_directions_matches_pure_jax(
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
-def test_pallas_2d_directions_specialized_on_the_nonzero_pattern(use_erf):
+def test_triton_2d_directions_specialized_on_the_nonzero_pattern(spread_method, use_erf):
     """Directions that move only the cotangent (an `ac`/`bf`-like border) and only
     `pixel_size` (a `ps`-like border)."""
-    from cryojax.ndimage._spreading.pallas_spread import pallas_spread_vjp_2d
+    from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_2d_bwd
 
     ny, nx, n_spread = 48, 40, 7
@@ -909,32 +934,32 @@ def test_pallas_2d_directions_specialized_on_the_nonzero_pattern(use_erf):
     tg = jax.random.normal(jax.random.PRNGKey(31), (3, ny, nx))
     tpix = jnp.asarray([1.0, 0.5, -0.25])
     ref = lambda res, g: spread_2d_bwd(ny, nx, n_spread, use_erf, res, g)
-    pallas = lambda res, g: pallas_spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
-    for f_ref, f_pallas in (
-        (lambda gg: ref(res, gg), lambda gg: pallas(res, gg)),
-        (lambda p: ref((*res[:4], p), g), lambda p: pallas((*res[:4], p), g)),
+    kernels = lambda res, g: triton.spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
+    for f_ref, f_triton in (
+        (lambda gg: ref(res, gg), lambda gg: kernels(res, gg)),
+        (lambda p: ref((*res[:4], p), g), lambda p: kernels((*res[:4], p), g)),
     ):
         pass
     tan_ref = jax.vmap(lambda t: jax.jvp(lambda gg: ref(res, gg), (g,), (t,))[1])(tg)
-    tan_pallas = jax.vmap(lambda t: jax.jvp(lambda gg: pallas(res, gg), (g,), (t,))[1])(
+    tan_triton = jax.vmap(lambda t: jax.jvp(lambda gg: kernels(res, gg), (g,), (t,))[1])(
         tg
     )
-    for r, p in zip(tan_ref, tan_pallas):
+    for r, p in zip(tan_ref, tan_triton):
         assert jnp.allclose(p, r, atol=1e-4, rtol=1e-4)
     tan_ref = jax.vmap(
         lambda t: jax.jvp(lambda p: ref((*res[:4], p), g), (res[4],), (t,))[1]
     )(tpix)
-    tan_pallas = jax.vmap(
-        lambda t: jax.jvp(lambda p: pallas((*res[:4], p), g), (res[4],), (t,))[1]
+    tan_triton = jax.vmap(
+        lambda t: jax.jvp(lambda p: kernels((*res[:4], p), g), (res[4],), (t,))[1]
     )(tpix)
-    for r, p in zip(tan_ref, tan_pallas):
+    for r, p in zip(tan_ref, tan_triton):
         assert jnp.allclose(p, r, atol=1e-4, rtol=1e-4)
 
 
 # Layer 3: routing. One launch per kernel kind, one grid axis, tangent outputs batched.
 
 
-def _hvp_loss_2d(use_erf, enable_pallas):
+def _hvp_loss_2d(use_erf, enable_triton):
     ny, nx, n_spread = 48, 40, 7
     i, j, amplitude, variance = _index_points_2d(jax.random.PRNGKey(32), 150, ny, nx)
     pixel_size = jnp.asarray(1.3)
@@ -952,7 +977,7 @@ def _hvp_loss_2d(use_erf, enable_pallas):
             pixel_size=pix,
             n_spread=n_spread,
             use_erf=use_erf,
-            enable_pallas=enable_pallas,
+            enable_triton=enable_triton,
         )
         return jnp.sum((image - target) ** 2)
 
@@ -970,10 +995,10 @@ def test_tangent_map_launches_one_multi_direction_kernel_per_kind(
     from cryojax.ndimage._internal import MAX_JVP_DIRECTIONS
 
     assert MAX_JVP_DIRECTIONS == 12  # the (13, 4) row above assumes two chunks
-    loss, p = _hvp_loss_2d(use_erf=True, enable_pallas=True)
+    loss, p = _hvp_loss_2d(use_erf=True, enable_triton=True)
     dirs = _direction_tangents(jax.random.PRNGKey(34), p, n_directions)
     _, tangent_map = jax.linearize(jax.value_and_grad(loss), p)
-    calls = _pallas_calls(lambda d: jax.vmap(tangent_map)(d), dirs)
+    calls = _gpu_kernel_calls(lambda d: jax.vmap(tangent_map)(d), dirs)
     assert len(calls) == n_launches
     cap = MAX_JVP_DIRECTIONS
     n_pixels, chunk_sizes = 48 * 40, {min(n_directions, cap), n_directions % cap or cap}
@@ -989,11 +1014,11 @@ def test_tangent_map_launches_one_multi_direction_kernel_per_kind(
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("n_directions", [1, 3])
-def test_linearized_hvp_2d_matches_pure_jax(use_erf, n_directions):
+def test_linearized_hvp_2d_matches_pure_jax(spread_method, use_erf, n_directions):
     """The optimizer's composition: gradient once, then the tangent map in the needed
     directions, against the pure-JAX backend doing the same."""
-    loss_p, p = _hvp_loss_2d(use_erf, enable_pallas=True)
-    loss_r, _ = _hvp_loss_2d(use_erf, enable_pallas=False)
+    loss_p, p = _hvp_loss_2d(use_erf, enable_triton=True)
+    loss_r, _ = _hvp_loss_2d(use_erf, enable_triton=False)
     dirs = _direction_tangents(jax.random.PRNGKey(44), p, n_directions)
 
     def step(loss):
@@ -1012,17 +1037,17 @@ def test_linearized_hvp_2d_matches_pure_jax(use_erf, n_directions):
 
 @requires_gpu
 def test_reverse_mode_never_enters_the_direction_path():
-    loss, p = _hvp_loss_2d(use_erf=True, enable_pallas=True)
-    calls = _pallas_calls(jax.grad(loss), p)
+    loss, p = _hvp_loss_2d(use_erf=True, enable_triton=True)
+    calls = _gpu_kernel_calls(jax.grad(loss), p)
     assert [c[0] for c in calls] == [1, 5]  # plain scatter, plain gather
 
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("n_directions", [2, 3])
-def test_public_vmapped_hvp_2d_matches_pure_jax(use_erf, n_directions):
-    loss_p, p = _hvp_loss_2d(use_erf, enable_pallas=True)
-    loss_r, _ = _hvp_loss_2d(use_erf, enable_pallas=False)
+def test_public_vmapped_hvp_2d_matches_pure_jax(spread_method, use_erf, n_directions):
+    loss_p, p = _hvp_loss_2d(use_erf, enable_triton=True)
+    loss_r, _ = _hvp_loss_2d(use_erf, enable_triton=False)
     dirs = _direction_tangents(jax.random.PRNGKey(35), p, n_directions)
     hvp = lambda loss: jax.jit(
         lambda d: jax.vmap(lambda dd: jax.jvp(jax.grad(loss), (p,), (dd,))[1])(d)
@@ -1035,8 +1060,10 @@ def test_public_vmapped_hvp_2d_matches_pure_jax(use_erf, n_directions):
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("n_directions", [1, 3, 11])
-def test_pallas_spread_jvp_3d_over_directions_matches_pure_jax(use_erf, n_directions):
-    from cryojax.ndimage._spreading.pallas_spread import pallas_spread_3d
+def test_triton_spread_jvp_3d_over_directions_matches_pure_jax(
+    spread_method, use_erf, n_directions
+):
+    from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_3d_impl
 
     nz, ny, nx, n_spread = 20, 24, 28, 5
@@ -1048,25 +1075,25 @@ def test_pallas_spread_jvp_3d_over_directions_matches_pure_jax(use_erf, n_direct
     ref = lambda i, j, k, a, v, p: spread_3d_impl(
         i, j, k, a, v, nz, ny, nx, voxel_size=p, n_spread=n_spread, use_erf=use_erf
     )
-    pallas = lambda i, j, k, a, v, p: pallas_spread_3d(
+    kernels = lambda i, j, k, a, v, p: triton.spread_3d(
         i, j, k, a, v, p, nz, ny, nx, n_spread, use_erf
     )
     batched_jvp = lambda f: jax.vmap(lambda t: jax.jvp(f, primals, t))(dirs)
     out_ref, tan_ref = batched_jvp(ref)
-    out_pallas, tan_pallas = batched_jvp(pallas)
-    assert jnp.allclose(out_pallas, out_ref, atol=1e-4, rtol=1e-4)
-    assert not jnp.any(jnp.isnan(tan_pallas))
-    assert jnp.allclose(tan_pallas, tan_ref, atol=1e-4, rtol=1e-4)
+    out_triton, tan_triton = batched_jvp(kernels)
+    assert jnp.allclose(out_triton, out_ref, atol=1e-4, rtol=1e-4)
+    assert not jnp.any(jnp.isnan(tan_triton))
+    assert jnp.allclose(tan_triton, tan_ref, atol=1e-4, rtol=1e-4)
     for d in range(n_directions):
-        single = jax.jvp(pallas, primals, tuple(t[d] for t in dirs))[1]
-        assert jnp.allclose(tan_pallas[d], single, atol=1e-9, rtol=1e-9)
+        single = jax.jvp(kernels, primals, tuple(t[d] for t in dirs))[1]
+        assert jnp.allclose(tan_triton[d], single, atol=1e-9, rtol=1e-9)
 
 
 @requires_gpu
 @pytest.mark.parametrize("use_erf", [False, True])
 @pytest.mark.parametrize("n_directions", [1, 3, 11])
-def test_pallas_spread_vjp_jvp_3d_over_directions_matches_pure_jax(use_erf, n_directions):
-    from cryojax.ndimage._spreading.pallas_spread import pallas_spread_vjp_3d
+def test_triton_spread_vjp_jvp_3d_over_directions_matches_pure_jax(use_erf, n_directions):
+    from cryojax.ndimage._spreading import triton
     from cryojax.ndimage._spreading.spread import spread_3d_bwd
 
     nz, ny, nx, n_spread = 20, 24, 28, 5
@@ -1080,18 +1107,18 @@ def test_pallas_spread_vjp_jvp_3d_over_directions_matches_pure_jax(use_erf, n_di
         jax.random.normal(jax.random.PRNGKey(41), (n_directions, nz, ny, nx)),
     )
     ref = lambda res, g: spread_3d_bwd(nz, ny, nx, n_spread, use_erf, res, g)
-    pallas = lambda res, g: pallas_spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g)
+    kernels = lambda res, g: triton.spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g)
     batched_jvp = lambda f: jax.vmap(lambda t: jax.jvp(f, (res, g), t))(dirs)
     out_ref, tan_ref = batched_jvp(ref)
-    out_pallas, tan_pallas = batched_jvp(pallas)
-    for r, p in zip(out_ref, out_pallas):
+    out_triton, tan_triton = batched_jvp(kernels)
+    for r, p in zip(out_ref, out_triton):
         assert jnp.allclose(p, r, atol=1e-4, rtol=1e-4)
-    for r, p in zip(tan_ref, tan_pallas):
+    for r, p in zip(tan_ref, tan_triton):
         assert not jnp.any(jnp.isnan(p))
         assert jnp.allclose(p, r, atol=1e-4, rtol=1e-4)
     for d in range(n_directions):
-        single = jax.jvp(pallas, (res, g), jax.tree.map(lambda t: t[d], dirs))[1]
-        for s, p in zip(single, tan_pallas):
+        single = jax.jvp(kernels, (res, g), jax.tree.map(lambda t: t[d], dirs))[1]
+        for s, p in zip(single, tan_triton):
             if jnp.ndim(s) == 0:
                 assert jnp.allclose(p[d], s, rtol=1e-12, atol=0.0)
             else:
@@ -1100,7 +1127,7 @@ def test_pallas_spread_vjp_jvp_3d_over_directions_matches_pure_jax(use_erf, n_di
 
 @requires_gpu
 @pytest.mark.parametrize("n_directions", [2, 3])
-def test_public_vmapped_hvp_3d_matches_pure_jax(points_3d, n_directions):
+def test_public_vmapped_hvp_3d_matches_pure_jax(spread_method, points_3d, n_directions):
     x, y, z, amplitude, variance, voxel_size, shape = points_3d
     n_spread = 5
     target = jax.random.normal(jax.random.PRNGKey(42), shape)
@@ -1124,7 +1151,7 @@ def test_public_vmapped_hvp_3d_matches_pure_jax(points_3d, n_directions):
 
 @requires_gpu
 @pytest.mark.parametrize("n_directions", [1, 3])
-def test_linearized_hvp_3d_matches_pure_jax(points_3d, n_directions):
+def test_linearized_hvp_3d_matches_pure_jax(spread_method, points_3d, n_directions):
     x, y, z, amplitude, variance, voxel_size, shape = points_3d
     n_spread = 5
     target = jax.random.normal(jax.random.PRNGKey(45), shape)
@@ -1151,3 +1178,235 @@ def test_linearized_hvp_3d_matches_pure_jax(points_3d, n_directions):
     for r, q in zip(hv_r, hv_p):
         assert not jnp.any(jnp.isnan(q))
         assert jnp.allclose(q, r, atol=1e-3, rtol=1e-3)
+
+
+# ── Spreading by subproblems (`CRYOJAX_SPREAD_METHOD` "subprob", "output-driven") ──
+#
+# The tests above run the scatter with each method against pure JAX; these compare
+# the methods directly, over every nonzero pattern and under `jax.vmap`.
+
+
+def _nupts_driven_and(method, monkeypatch, fn, *args):
+    """`fn(*args)` spread nupts-driven, then by `method`."""
+    out = []
+    for each in ("nupts-driven", method):
+        _use_spread_method(monkeypatch, each)
+        out.append(np.asarray(fn(*args)))
+    return out
+
+
+def _subproblem_problem(ndim, dtype, num=3000, seed=0, clustered=False):
+    """Points over the grid, or clustered into a few bins (subproblems split)."""
+    rng = np.random.default_rng(seed)
+    shape = (40, 36) if ndim == 2 else (18, 16, 20)
+    coords = [
+        rng.normal(n / 3, 1.5, num) if clustered else rng.uniform(-3, n + 3, num)
+        for n in shape[::-1]
+    ]
+    primals = (*coords, rng.normal(size=num), rng.uniform(0.5, 2.0, num), 0.9)
+    return shape, tuple(jnp.asarray(p, dtype) for p in primals)
+
+
+def _relative_error(actual, expected):
+    return np.linalg.norm(actual - expected) / np.linalg.norm(expected)
+
+
+# Which primals have a tangent: (coordinates..., amplitude, variance, pixel size)
+_NONZERO_PATTERNS = {
+    "all": lambda ndim: (True,) * (ndim + 3),
+    "one_coordinate": lambda ndim: (False, True) + (False,) * (ndim + 1),
+    "amplitude": lambda ndim: (False,) * ndim + (True, False, False),
+    "variance": lambda ndim: (False,) * ndim + (False, True, False),
+    "pixel_size": lambda ndim: (False,) * ndim + (False, False, True),
+}
+
+
+@requires_gpu
+@pytest.mark.parametrize("clustered", [False, True])
+@pytest.mark.parametrize("pattern", [None, *_NONZERO_PATTERNS])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+def test_subprob_spread_matches_nupts_driven(
+    monkeypatch, method, ndim, dtype, pattern, clustered
+):
+    """The scatter (`pattern` `None`) and its tangent in three directions."""
+    shape, primals = _subproblem_problem(ndim, dtype, clustered=clustered)
+    if pattern is None:
+        fn = partial(triton._spread, shape, primals[:ndim], *primals[ndim:])
+    else:
+        nonzero = _NONZERO_PATTERNS[pattern](ndim)
+        rng = np.random.default_rng(1)
+        tangents = tuple(
+            jnp.asarray(rng.normal(size=(3, *jnp.shape(p))), dtype)
+            for p, is_nonzero in zip(primals, nonzero)
+            if is_nonzero
+        )
+        fn = partial(triton._spread_tangent, shape, primals, tangents, nonzero)
+    expected, actual = _nupts_driven_and(method, monkeypatch, fn, 5, True)
+    assert actual.shape == expected.shape and actual.dtype == expected.dtype
+    assert _relative_error(actual, expected) <= (1e-5 if dtype == np.float32 else 1e-12)
+
+
+@requires_gpu
+@pytest.mark.parametrize("jvp", [False, True])
+@pytest.mark.parametrize("shared_widths", [False, True])
+@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+def test_subprob_spread_under_vmap(monkeypatch, method, shared_widths, jvp):
+    """Three point sets, the variance and pixel size batched or shared."""
+    shape, primals = _subproblem_problem(2, np.float64, num=700)
+    rng = np.random.default_rng(2)
+    batched = (True, True, True, not shared_widths, not shared_widths)
+    in_axes = tuple(0 if b else None for b in batched)
+    primals = tuple(
+        p + rng.normal(scale=0.1, size=(3, *jnp.shape(p))) if b else p
+        for p, b in zip(primals, batched)
+    )
+    spread = partial(triton.spread_2d, ny=shape[0], nx=shape[1], n_spread=5, use_erf=True)
+    if jvp:
+        tangents = tuple(jnp.asarray(rng.normal(size=jnp.shape(p))) for p in primals)
+        fn = jax.vmap(lambda p, t: jax.jvp(spread, p, t)[1], in_axes=(in_axes, in_axes))
+        args = (primals, tangents)
+    else:
+        fn = jax.vmap(lambda *p: spread(*p), in_axes=in_axes)
+        args = primals
+    expected, actual = _nupts_driven_and(method, monkeypatch, fn, *args)
+    assert _relative_error(actual, expected) <= 1e-12
+
+
+@requires_gpu
+@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+def test_subprob_hvp_runs_no_nupts_driven_scatter(monkeypatch, method):
+    """By subproblems, an HVP scatters, primal and tangent, only so."""
+    _use_spread_method(monkeypatch, method)
+    loss, primals = _hvp_loss_2d(True, True)
+
+    def hvp():
+        return jax.jvp(jax.grad(loss), (primals,), (primals,))
+
+    names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(hvp)}
+    suffix = "subprob" if method == "subprob" else "output_driven"
+    assert {f"spread_{suffix}", f"spread_tangent_{suffix}"} <= names
+    assert not names & {"spread", "spread_tangent"}
+
+
+# ── Choosing the method (`CRYOJAX_SPREAD_METHOD="auto"`) ───────────────────────
+
+
+@pytest.fixture
+def gluon(monkeypatch):
+    """`choose_spread_method` with 99 KB of shared memory per block and the Gluon
+    probe's error `gluon.error`."""
+    if _triton.triton is None:
+        pytest.skip("Triton is not installed")
+    state = types.SimpleNamespace(error=None)
+    monkeypatch.setattr(_triton, "_shared_memory_limit", lambda: 99 * 1024)
+    monkeypatch.setattr(_triton, "_probe_gluon", lambda: state.error)
+    _triton._warn_gluon_failed.cache_clear()
+    yield state
+    _triton._warn_gluon_failed.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "shape, width, dtype, expected",
+    [
+        ((64, 64), 6, "float32", "subprob"),
+        ((64, 64), 17, "float32", "output-driven"),
+        ((16, 16, 16), 6, "float64", "subprob"),
+        ((16, 16, 16), 7, "float32", "output-driven"),
+        ((16, 16, 16), 33, "float32", None),
+    ],
+)
+def test_auto_spread_method(gluon, shape, width, dtype, expected):
+    """Output-driven from `width ** d >= 256`, nupts-driven (`None`) when no tile
+    fits."""
+    assert _triton.choose_spread_method("auto", shape, width, dtype) == expected
+
+
+def test_explicit_spread_method_without_a_tile_raises(gluon, monkeypatch):
+    monkeypatch.setenv("CRYOJAX_SPREAD_METHOD", "3")
+    with pytest.raises(ValueError, match=r'=3 \("output-driven"\) cannot spread a 3D'):
+        _triton.choose_spread_method("output-driven", (16, 16, 16), 33, "float32")
+
+
+def test_gluon_failure_warns_once_under_auto(gluon):
+    gluon.error = AttributeError("no atomic_scatter_add")
+    with pytest.warns(UserWarning, match="AttributeError: no atomic_scatter_add") as w:
+        assert _triton.choose_spread_method("auto", (64, 64), 6, "float32") is None
+        assert _triton.choose_spread_method("auto", (64, 64), 17, "float32") is None
+    assert len(w) == 1
+
+
+def test_gluon_failure_raises_for_explicit_method(gluon):
+    gluon.error = AttributeError("no atomic_scatter_add")
+    with pytest.raises(RuntimeError, match="could not build") as info:
+        _triton.choose_spread_method("subprob", (64, 64), 6, "float32")
+    assert info.value.__cause__ is gluon.error
+
+
+@requires_gpu
+def test_gluon_probe_compiles():
+    assert _triton._probe_gluon() is None
+
+
+# ── Under `shard_map` ────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize(
+    "enable_triton",
+    [
+        False,
+        pytest.param({"bwd": True}, marks=requires_gpu),
+        pytest.param(True, marks=requires_gpu),
+    ],
+)
+def test_gradients_under_shard_map_match_unsharded(spread_method, ndim, enable_triton):
+    """A batch of point sets split over every device, the amplitudes, variance and
+    pixel size shared, with `check_vma=True`: the shared inputs' cotangents are summed
+    over the devices, as JAX's own transpose of a shared input does."""
+    n_devices = jax.device_count()
+    mesh = jax.make_mesh((n_devices,), ("d",))
+    rng = np.random.default_rng(0)
+    shape = (40, 36) if ndim == 2 else (24, 20, 16)
+    m = 150
+    positions = jnp.asarray(rng.uniform(-8, 8, (2 * n_devices, ndim, m)))
+    amplitude = jnp.asarray(rng.uniform(0.5, 1.5, m))
+    variance, pixel_size = jnp.asarray(1.7), jnp.asarray(1.1)
+    spread = spread_gaussians_2d if ndim == 2 else spread_gaussians_3d
+    size = "pixel_size" if ndim == 2 else "voxel_size"
+
+    def image(shared, xyz):
+        amplitude, variance, pixel_size = shared
+        return spread(
+            *xyz,
+            amplitude,
+            variance,
+            shape,
+            **{size: pixel_size},
+            n_spread=5,
+            enable_triton=enable_triton,
+        )
+
+    def loss(shared, positions):
+        return jnp.sum(jax.vmap(image, in_axes=(None, 0))(shared, positions) ** 2)
+
+    def sharded_loss(shared, positions):
+        local = jax.shard_map(
+            lambda s, p: jax.lax.psum(loss(s, p), "d"),
+            mesh=mesh,
+            in_specs=(P(), P("d")),
+            out_specs=P(),
+            check_vma=True,
+        )
+        return local(shared, positions)
+
+    shared = (amplitude, variance, pixel_size)
+    expected = jax.jit(jax.grad(loss, argnums=(0, 1)))(shared, positions)
+    shared_on_mesh = jax.device_put(shared, NamedSharding(mesh, P()))
+    positions_on_mesh = jax.device_put(positions, NamedSharding(mesh, P("d")))
+    actual = jax.jit(jax.grad(sharded_loss, argnums=(0, 1)))(
+        shared_on_mesh, positions_on_mesh
+    )
+    for a, e in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
+        np.testing.assert_allclose(a, e, rtol=1e-10, atol=1e-10 * np.abs(e).max())

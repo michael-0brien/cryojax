@@ -28,6 +28,18 @@ Like RELION, cryoJAX centres an `N`-pixel axis at index `N // 2`, uses ZYZ Euler
 - **Poses** generate the image from the volume, while RELION's undo it: negate RELION's Euler angles and offsets. See [poses](api/simulator/pose.md).
 - **Contrast** is not inverted: particles are dark, as in raw micrographs, and the CTF is minus RELION's.
 
+## Environment variables
+
+Read once, when cryoJAX is imported.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `CRYOJAX_ENABLE_CHECKS` | `false` | Runtime checks, e.g. for a negative pixel size (see the [FAQ](faq.md#i-need-help-with-debugging)). |
+| `CRYOJAX_ENABLE_TRITON` | `false` | GPU kernels wherever `enable_triton` is not set (see the [FAQ](faq.md#how-do-i-use-cryojaxs-gpu-kernels)). Replaces `CRYOJAX_ENABLE_PALLAS`. |
+| `CRYOJAX_SPREAD_METHOD` | `auto` | The GPU kernels' spreading method, cuFINUFFT's `gpu_method` by name or number: `nupts-driven` (1), `subprob` (2) or `output-driven` (3); the last two in shared memory, faster for large float32 problems. `auto` (0) takes `output-driven` when a point's footprint has at least 256 cells (`width ** d`), else `subprob`, and `nupts-driven` when neither fits shared memory or Triton cannot build them (with a warning); jax-finufft chooses its own. Type-2 interpolation keeps the default. |
+| `CRYOJAX_GPU_BLOCK_SIZE` | `128` | Points per block in the GPU spreading kernels. |
+| `CRYOJAX_FINUFFT_BACKEND` | `native` | The non-uniform FFT backend: `native` or `jax-finufft` (needs `cryojax[jax-finufft]`). |
+
 <!-- ### [`cryojax.simulator`](./api/simulator/entry-point.md)
 
 This contains algorithms and models for cryo-EM image simulation, as well as a framework for implementing new models and algorithms. See the [simulate an image](./examples/simulate-image.ipynb) tutorial to get started.

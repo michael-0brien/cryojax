@@ -11,9 +11,11 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Complex, Float
 
-from ..._config import CRYOJAX_FINUFFT_BACKEND
+from ..._config import CRYOJAX_FINUFFT_BACKEND, CRYOJAX_SPREAD_METHOD
+from ..._internal import match_varying_axes
 from ...jax_util import FloatLike
-from .._internal import resolve_enable_pallas
+from .._internal import resolve_enable_triton
+from . import triton
 from .kernel import (
     PSWFKernel,
     fine_grid_size,
@@ -22,17 +24,16 @@ from .kernel import (
     nufft_accuracy_limits,
     resolve_upsample_factor,
 )
-from .pallas_spread import make_kernel_key, pallas_nufft_interp, pallas_nufft_spread
 from .spread import interp, interp_bwd, spread, spread_bwd
 
 
 try:
     import jax_finufft
-    from jax_finufft.options import Opts
+    from jax_finufft.options import NestedOpts, Opts
 
     JAX_FINUFFT_IMPORT_ERROR = None
 except ModuleNotFoundError as err:
-    jax_finufft, Opts = None, None
+    jax_finufft, NestedOpts, Opts = None, None, None
     JAX_FINUFFT_IMPORT_ERROR = err
 
 # finufft include/finufft_common/constants.h:39-40
@@ -47,7 +48,7 @@ def dispatch_nufft1(
     pixel_size: FloatLike = 1.0,
     eps: float = 1e-6,
     upsample_factor: float | Literal["auto"] = "auto",
-    enable_pallas: bool | Mapping[str, bool] | None = None,
+    enable_triton: bool | Mapping[str, bool] | None = None,
     options: dict[str, Any] | None = None,
 ) -> Complex[Array, "..."]:
     """Compute the `rfftn` of point sources with a type-1 non-uniform FFT,
@@ -58,9 +59,17 @@ def dispatch_nufft1(
     The modes are those of `jax.numpy.fft.rfftn`: `fftfreq` order on the full axes and
     `0 .. n_x // 2` on the last, so a point on the grid gives the `rfftn` of a unit delta
     at that pixel. The backend is set by the `CRYOJAX_FINUFFT_BACKEND` environment
-    variable: `"native"` (default) or `"jax-finufft"`. Differentiable in reverse mode,
-    including forward-over-reverse (HVPs); on the native backend, `jax.jvp` and
-    `jax.jacfwd` are not supported.
+    variable: `"native"` (default) or `"jax-finufft"`. On a GPU, the spreading method is
+    set by the `CRYOJAX_SPREAD_METHOD` environment variable, cuFINUFFT's `gpu_method` by
+    name or number: `"nupts-driven"` (1), `"subprob"` (2; by subproblems in shared
+    memory, faster for large float32 problems) or `"output-driven"` (3; by subproblems,
+    a thread per cell of each point's footprint); `"auto"` (unset, empty or 0), the
+    backend's choice: for the native GPU kernels, output-driven when a point's
+    footprint has at least 256 cells (`width ** d`), else subprob, and nupts-driven
+    when neither fits shared memory or Triton cannot build them. It sets the spreading
+    only: type 2 interpolates as the backend's default.
+    Differentiable in reverse mode, including forward-over-reverse (HVPs); on the native
+    backend, `jax.jvp` and `jax.jacfwd` are not supported.
 
     **Arguments:**
 
@@ -89,8 +98,8 @@ def dispatch_nufft1(
         larger explicit factor narrows the kernel and can be faster. On
         `"jax-finufft"`, `"auto"` takes jax-finufft's defaults (in 1.3.1, finufft's own
         choice on CPU and 2 on GPU).
-    - `enable_pallas`:
-        Whether the native backend spreads with Pallas kernels, for the forward and
+    - `enable_triton`:
+        Whether the native backend spreads with GPU kernels, for the forward and
         backward pass, as in [`cryojax.ndimage.spread_gaussians_2d`][].
     - `options`:
         Options for the `"jax-finufft"` backend only. See
@@ -126,7 +135,7 @@ def dispatch_nufft1(
             positions, c, shape, pixel_size, eps, upsample_factor, options
         )
     else:
-        use_pallas_fwd, use_pallas_bwd = resolve_enable_pallas(enable_pallas)
+        use_triton_fwd, use_triton_bwd = resolve_enable_triton(enable_triton)
         kernel, sigma = _make_kernel(
             kernel_name,
             eps,
@@ -136,7 +145,7 @@ def dispatch_nufft1(
         )
         fine_shape = tuple(fine_grid_size(n, sigma, kernel.width) for n in shape)
         u = _fine_coordinates(positions, shape, fine_shape, pixel_size)
-        grid = _spread_dispatch(u, c, fine_shape, kernel, use_pallas_fwd, use_pallas_bwd)
+        grid = _spread_dispatch(u, c, fine_shape, kernel, use_triton_fwd, use_triton_bwd)
         fine_spectrum = jnp.fft.rfftn(grid, axes=tuple(range(1, ndim + 1)))
         spectrum = _deconvolve(_crop(fine_spectrum, shape), kernel, shape, fine_shape)
     return spectrum if strengths.ndim == 2 else spectrum[0]
@@ -150,7 +159,7 @@ def dispatch_nufft2(
     pixel_size: FloatLike = 1.0,
     eps: float = 1e-6,
     upsample_factor: float | Literal["auto"] = "auto",
-    enable_pallas: bool | Mapping[str, bool] | None = None,
+    enable_triton: bool | Mapping[str, bool] | None = None,
     options: dict[str, Any] | None = None,
 ) -> Float[Array, " M"] | Float[Array, "R M"]:
     """Evaluate an rfft half grid at points with a type-2 non-uniform FFT,
@@ -172,7 +181,7 @@ def dispatch_nufft2(
         leading `R` axis for `R` grids sharing the positions.
     - `shape`:
         The shape of the real-space grid, as `(y, x)` or `(z, y, x)`.
-    - `pixel_size`, `eps`, `upsample_factor`, `enable_pallas`, `options`:
+    - `pixel_size`, `eps`, `upsample_factor`, `enable_triton`, `options`:
         As for `dispatch_nufft1`.
 
     **Returns:**
@@ -205,7 +214,7 @@ def dispatch_nufft2(
             positions, spectrum, shape, pixel_size, eps, upsample_factor, options
         )
     else:
-        use_pallas_fwd, use_pallas_bwd = resolve_enable_pallas(enable_pallas)
+        use_triton_fwd, use_triton_bwd = resolve_enable_triton(enable_triton)
         kernel, sigma = _make_kernel(
             kernel_name,
             eps,
@@ -223,7 +232,7 @@ def dispatch_nufft2(
             s=fine_shape,
             axes=tuple(range(1, ndim + 1)),
         )
-        values = _interp_dispatch(u, grid, kernel, use_pallas_fwd, use_pallas_bwd)
+        values = _interp_dispatch(u, grid, kernel, use_triton_fwd, use_triton_bwd)
     return values if rfftn_array.ndim == ndim + 1 else values[0]
 
 
@@ -403,47 +412,48 @@ def _deconvolve(spectrum, kernel, shape, fine_shape, *, adjoint=False):
 
 
 @partial(jax.custom_vjp, nondiff_argnums=(2, 3, 4, 5))
-def _spread_dispatch(u, c, fine_shape, kernel, use_pallas_fwd, use_pallas_bwd):
-    if use_pallas_fwd:
-        return _pallas_spread(u, c, fine_shape, kernel)
+def _spread_dispatch(u, c, fine_shape, kernel, use_triton_fwd, use_triton_bwd):
+    if use_triton_fwd:
+        return _spread_with_triton(u, c, fine_shape, kernel)
     return spread(u, c, fine_shape, kernel)
 
 
-def _spread_dispatch_fwd(u, c, fine_shape, kernel, use_pallas_fwd, use_pallas_bwd):
-    if use_pallas_fwd:
-        grid = _pallas_spread(u, c, fine_shape, kernel)
+def _spread_dispatch_fwd(u, c, fine_shape, kernel, use_triton_fwd, use_triton_bwd):
+    if use_triton_fwd:
+        grid = _spread_with_triton(u, c, fine_shape, kernel)
     else:
         grid = spread(u, c, fine_shape, kernel)
     return grid, (u, c)
 
 
-def _spread_dispatch_bwd(fine_shape, kernel, use_pallas_fwd, use_pallas_bwd, res, g_bar):
-    del use_pallas_fwd
+def _spread_dispatch_bwd(fine_shape, kernel, use_triton_fwd, use_triton_bwd, res, g_bar):
+    del use_triton_fwd
     u, c = res
-    if use_pallas_bwd:
-        c_bar, u_bar = _pallas_interp(
+    if use_triton_bwd:
+        c_bar, u_bar = _interp_with_triton(
             u, g_bar, c, fine_shape, kernel, values=True, positions=True
         )
-        return u_bar, c_bar
-    return spread_bwd(u, c, g_bar, kernel)
+    else:
+        u_bar, c_bar = spread_bwd(u, c, g_bar, kernel)
+    return match_varying_axes((u_bar, c_bar), res)
 
 
 _spread_dispatch.defvjp(_spread_dispatch_fwd, _spread_dispatch_bwd)
 
 
 @partial(jax.custom_vjp, nondiff_argnums=(2, 3, 4))
-def _interp_dispatch(u, g, kernel, use_pallas_fwd, use_pallas_bwd):
-    if use_pallas_fwd:
-        values, _ = _pallas_interp(
+def _interp_dispatch(u, g, kernel, use_triton_fwd, use_triton_bwd):
+    if use_triton_fwd:
+        values, _ = _interp_with_triton(
             u, g, None, g.shape[1:], kernel, values=True, positions=False
         )
         return values
     return interp(u, g, kernel)
 
 
-def _interp_dispatch_fwd(u, g, kernel, use_pallas_fwd, use_pallas_bwd):
-    if use_pallas_fwd:
-        values, _ = _pallas_interp(
+def _interp_dispatch_fwd(u, g, kernel, use_triton_fwd, use_triton_bwd):
+    if use_triton_fwd:
+        values, _ = _interp_with_triton(
             u, g, None, g.shape[1:], kernel, values=True, positions=False
         )
     else:
@@ -451,31 +461,32 @@ def _interp_dispatch_fwd(u, g, kernel, use_pallas_fwd, use_pallas_bwd):
     return values, (u, g)
 
 
-def _interp_dispatch_bwd(kernel, use_pallas_fwd, use_pallas_bwd, res, f_bar):
-    del use_pallas_fwd
+def _interp_dispatch_bwd(kernel, use_triton_fwd, use_triton_bwd, res, f_bar):
+    del use_triton_fwd
     u, g = res
-    if use_pallas_bwd:
-        g_bar = _pallas_spread(u, f_bar, g.shape[1:], kernel)
-        _, u_bar = _pallas_interp(
+    if use_triton_bwd:
+        g_bar = _spread_with_triton(u, f_bar, g.shape[1:], kernel)
+        _, u_bar = _interp_with_triton(
             u, g, f_bar, g.shape[1:], kernel, values=False, positions=True
         )
-        return u_bar, g_bar
-    return interp_bwd(u, g, f_bar, kernel)
+    else:
+        u_bar, g_bar = interp_bwd(u, g, f_bar, kernel)
+    return match_varying_axes((u_bar, g_bar), res)
 
 
 _interp_dispatch.defvjp(_interp_dispatch_fwd, _interp_dispatch_bwd)
 
 
-def _pallas_spread(
+def _spread_with_triton(
     u: Float[Array, "M d"],
     c: Float[Array, "R M"],
     fine_shape: tuple[int, ...],
     kernel: PSWFKernel,
 ) -> Float[Array, "R ..."]:
-    return pallas_nufft_spread(u, c, fine_shape, make_kernel_key(kernel))
+    return triton.spread(u, c, fine_shape, triton.make_kernel_key(kernel))
 
 
-def _pallas_interp(
+def _interp_with_triton(
     u: Float[Array, "M d"],
     g: Float[Array, "R ..."],
     weights: Float[Array, "R M"] | None,
@@ -486,8 +497,8 @@ def _pallas_interp(
     positions: bool,
 ) -> tuple[Float[Array, "R M"] | None, Float[Array, "M d"] | None]:
     """Values `(R, M)` and/or `sum_r weights_r grad_u interp(u, g_r)`, `(M, d)`."""
-    return pallas_nufft_interp(
-        u, g, weights, fine_shape, make_kernel_key(kernel), values, positions
+    return triton.interp(
+        u, g, weights, fine_shape, triton.make_kernel_key(kernel), values, positions
     )
 
 
@@ -500,7 +511,7 @@ def _jax_finufft_nufft1(positions, c, shape, pixel_size, eps, upsample_factor, o
         half_shape = (c.shape[0], *shape[:-1], shape[-1] // 2 + 1)
         return jnp.zeros(half_shape, jnp.result_type(c, 1j))
     options = {} if options is None else dict(options)
-    opts = options.pop("opts", None) or _make_jax_finufft_opts(upsample_factor)
+    opts = options.pop("opts", None) or _make_jax_finufft_opts(upsample_factor, 1)
     # An odd last axis holds 0 .. n_x // 2 first: `convert_fftn_to_rfftn` would give
     # `+n/2` where an even full axis meets an even last axis's Nyquist column
     modes = (*shape[:-1], shape[-1] + 1 - shape[-1] % 2)
@@ -526,7 +537,7 @@ def _jax_finufft_nufft2(
     if positions.shape[0] == 0:
         return jnp.zeros((spectrum.shape[0], 0), real_dtype)
     options = {} if options is None else dict(options)
-    opts = options.pop("opts", None) or _make_jax_finufft_opts(upsample_factor)
+    opts = options.pop("opts", None) or _make_jax_finufft_opts(upsample_factor, 2)
     grid = _hermitian_grid(spectrum, shape)
     if not _is_fft_ordered(opts, finufft_type=2):
         grid = jnp.fft.fftshift(grid, axes=tuple(range(1, len(shape) + 1)))
@@ -579,11 +590,23 @@ def _is_fft_ordered(opts, finufft_type):
     return bool(getattr(forward, "modeord", False))
 
 
-def _make_jax_finufft_opts(upsample_factor):
-    assert Opts is not None
-    if upsample_factor == "auto":
-        return Opts(modeord=True)
-    return Opts(modeord=True, upsampfac=upsample_factor, gpu_upsampfac=upsample_factor)
+def _make_jax_finufft_opts(upsample_factor, finufft_type):
+    """`CRYOJAX_SPREAD_METHOD` on the pass that spreads: type 1's forward (and its
+    JVP), type 2's backward; interpolation, and `"auto"`, keep cuFINUFFT's default."""
+    assert Opts is not None and NestedOpts is not None
+    kwargs = {}
+    if upsample_factor != "auto":
+        kwargs.update(upsampfac=upsample_factor, gpu_upsampfac=upsample_factor)
+    if CRYOJAX_SPREAD_METHOD == "auto":
+        return Opts(modeord=True, **kwargs)
+    # Not FFT-ordered: jax-finufft 1.4's point derivatives take `NestedOpts`' `modeord`
+    # as 0
+    method = {"nupts-driven": 1, "subprob": 2, "output-driven": 3}[CRYOJAX_SPREAD_METHOD]
+    interp = Opts(**kwargs)
+    spread = Opts(gpu_method=method, **kwargs)
+    if finufft_type == 1:
+        return NestedOpts(forward=spread, backward=interp)
+    return NestedOpts(forward=interp, backward=spread)
 
 
 def _check_jax_finufft():

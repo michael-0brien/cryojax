@@ -196,7 +196,10 @@ def make_image_model(
         Optionally, pass the method for integrating the electrostatic potential onto
         the plane (e.g. projection via fourier slice extraction). If not provided,
         a default option is chosen using the
-        [`cryojax.simulator.AutoVolumeProjection`][] class.
+        [`cryojax.simulator.AutoVolumeProjection`][] class. For atomic volumes,
+        [`cryojax.simulator.GaussianMixtureProjection`][] and
+        [`cryojax.simulator.GaussianFourierProjection`][] can run on GPU kernels;
+        see the [FAQ](https://michael-0brien.github.io/cryojax/faq/#how-do-i-use-cryojaxs-gpu-kernels).
     - `detector`:
         If `quantity_mode = 'counts'` is chosen, then an
         [`cryojax.simulator.AbstractDetector`][] class must be chosen to
@@ -583,10 +586,10 @@ def suggest_n_spread(
             path_to_pdb, output_type=cxs.GaussianMixtureVolume
         )
         n_spread = cxs.suggest_n_spread(volume, pixel_size)
-        integrator = cxs.GaussianMixtureProjection(n_spread=n_spread)
+        volume_integrator = cxs.GaussianMixtureProjection(n_spread=n_spread)
 
         image_model = eqx.filter_jit(cxs.make_image_model)(
-            volume=volume, volume_integrator=integrator, ...
+            volume=volume, volume_integrator=volume_integrator, ...
         )
         ```
 

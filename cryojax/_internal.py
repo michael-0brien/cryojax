@@ -123,3 +123,42 @@ def error_if_not_fractional(x: Array) -> Array:
         lambda _x: ~jnp.logical_and(_x >= 0.0, _x <= 1.0),
         _make_msg("a fractional quantity was found to not be between 0 and 1."),
     )
+
+
+#
+# Mesh axes under `shard_map`
+#
+def get_varying_axes(x) -> frozenset:
+    """The mesh axes `x` varies over under `shard_map`: none outside it, or under
+    `check_vma=False`."""
+    aval = jax.typeof(x)
+    manual_axis_type = getattr(aval, "manual_axis_type", None)  # JAX >= 0.10
+    if manual_axis_type is not None:
+        return frozenset(manual_axis_type.varying)
+    return frozenset(getattr(aval, "vma", ()))  # JAX 0.6 to 0.9
+
+
+def vary(x, axes):
+    """`x` made to vary over the mesh `axes`."""
+    if not axes:
+        return x
+    axes = tuple(sorted(axes))
+    if hasattr(jax.lax, "pcast"):  # JAX >= 0.9
+        return jax.lax.pcast(x, axes, to="varying")
+    return jax.lax.pvary(x, axes)
+
+
+def match_varying_axes(cotangents, primals):
+    """Each of a custom VJP's `cotangents` varying as its primal does, as `shard_map`
+    requires: summed over the mesh axes only the cotangent varies over (the transpose of
+    sharing the primal), and made varying over those only the primal varies over."""
+
+    def match(cotangent, primal):
+        if cotangent is None:
+            return None
+        axes, primal_axes = get_varying_axes(cotangent), get_varying_axes(primal)
+        if axes - primal_axes:
+            cotangent = jax.lax.psum(cotangent, tuple(sorted(axes - primal_axes)))
+        return vary(cotangent, primal_axes - axes)
+
+    return tuple(match(c, p) for c, p in zip(cotangents, primals, strict=True))

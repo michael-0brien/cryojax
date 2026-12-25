@@ -270,10 +270,10 @@ class GaussianMixtureProjection(
     interpolation, whose error grows towards Nyquist; `GaussianFourierProjection`
     samples the spectrum at `Dᵀk` directly.
 
-    !!! example "Speed up gradients with Pallas"
+    !!! example "Speed up gradients with GPU kernels"
         ```python
-        integrator = cxs.GaussianMixtureProjection(
-            n_spread=7, enable_pallas={"bwd": True}
+        volume_integrator = cxs.GaussianMixtureProjection(
+            n_spread=7, enable_triton={"bwd": True}
         )
         ```
 
@@ -288,7 +288,7 @@ class GaussianMixtureProjection(
     shape: tuple[int, int] | None
     n_batches: int
     n_spread: int | tuple[int, ...] | None
-    enable_pallas: bool | Mapping[str, bool] | None
+    enable_triton: bool | Mapping[str, bool] | None
     upsample_factor: int
     blur_variance: float
 
@@ -302,7 +302,7 @@ class GaussianMixtureProjection(
         sampling_mode: Literal["average", "point"] = "average",
         n_batches: int = 1,
         n_spread: int | tuple[int, ...] | None = None,
-        enable_pallas: bool | Mapping[str, bool] | None = None,
+        enable_triton: bool | Mapping[str, bool] | None = None,
         upsample_factor: int = 1,
         blur_variance: float = 0.0,
     ):
@@ -341,14 +341,14 @@ class GaussianMixtureProjection(
             [`cryojax.simulator.suggest_n_spread`][] to choose these values
             from `volume_representation.variances`. With `sampling_mode = 'point'`,
             these are points of the grid `upsample_factor` times finer.
-        - `enable_pallas`:
-            Use the Pallas/Triton GPU backend instead of pure-JAX for the
-            `n_spread` spreading backend (ignored if `n_spread` is `None`).
-            [Pallas](https://docs.jax.dev/en/latest/pallas/index.html) is
-            JAX's framework for writing custom GPU/TPU kernels. This is most
-            advantageous for the *backward* pass -- `{"bwd": True}`. See
-            [`cryojax.ndimage.spread_gaussians_2d`][]'s `enable_pallas` for
-            the full picture. `None` (default) defers to `CRYOJAX_ENABLE_PALLAS`.
+        - `enable_triton`:
+            Use GPU kernels (written in
+            [Triton](https://triton-lang.org)) instead of pure-JAX for the
+            `n_spread` spreading backend (ignored if `n_spread` is `None`). This is
+            most advantageous for the *backward* pass -- `{"bwd": True}`. See
+            [`cryojax.ndimage.spread_gaussians_2d`][]'s `enable_triton` for
+            the full picture. `None` (default) defers to `CRYOJAX_ENABLE_TRITON`.
+            To get started, see the [FAQ](https://michael-0brien.github.io/cryojax/faq/#how-do-i-use-cryojaxs-gpu-kernels).
         - `upsample_factor`:
             Gaussians are spread on a grid this many times finer, then Fourier
             cropped to the image grid. Under an anisotropic magnification, the
@@ -380,7 +380,7 @@ class GaussianMixtureProjection(
         self.sampling_mode = sampling_mode
         self.n_batches = n_batches
         self.n_spread = n_spread
-        self.enable_pallas = enable_pallas
+        self.enable_triton = enable_triton
         self.upsample_factor = upsample_factor
         self.blur_variance = float(blur_variance)
 
@@ -396,7 +396,7 @@ class GaussianMixtureProjection(
         upsample_factor: int = 2,
         shape: tuple[int, int] | None = None,
         n_batches: int = 1,
-        enable_pallas: bool | Mapping[str, bool] | None = None,
+        enable_triton: bool | Mapping[str, bool] | None = None,
     ) -> Self:
         """A `GaussianMixtureProjection` with `n_spread` and, for
         `sampling_mode = 'point'`, `blur_variance` chosen for `volume` at
@@ -461,7 +461,7 @@ class GaussianMixtureProjection(
             sampling_mode=sampling_mode,
             n_batches=n_batches,
             n_spread=n_spread,
-            enable_pallas=enable_pallas,
+            enable_triton=enable_triton,
             upsample_factor=upsample_factor,
             blur_variance=blur_variance,
         )
@@ -530,7 +530,7 @@ class GaussianMixtureProjection(
                 self.n_spread,
                 self.n_batches,
                 context,
-                self.enable_pallas,
+                self.enable_triton,
             )
         if not use_erf:
             # Crop to the image's band and divide out the blur. Under an anisotropic
@@ -629,7 +629,7 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
     sampling_mode: Literal["average", "point"]
     n_batches: int
     n_spread: int | tuple[int, ...] | None
-    enable_pallas: bool | Mapping[str, bool] | None
+    enable_triton: bool | Mapping[str, bool] | None
     upsample_factor: int
     blur_variance: float
 
@@ -641,7 +641,7 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         sampling_mode: Literal["average", "point"] = "average",
         n_batches: int = 1,
         n_spread: int | tuple[int, ...] | None = None,
-        enable_pallas: bool | Mapping[str, bool] | None = None,
+        enable_triton: bool | Mapping[str, bool] | None = None,
         upsample_factor: int = 1,
         blur_variance: float = 0.0,
     ):
@@ -680,14 +680,13 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             [`cryojax.simulator.suggest_n_spread`][] to choose these values
             from `volume_representation.variances`. With `sampling_mode = 'point'`,
             these are points of the grid `upsample_factor` times finer.
-        - `enable_pallas`:
-            Use the Pallas/Triton GPU backend instead of pure-JAX for the
-            `n_spread` spreading backend (ignored if `n_spread` is `None`).
-            [Pallas](https://docs.jax.dev/en/latest/pallas/index.html) is
-            JAX's framework for writing custom GPU/TPU kernels. This is most
-            advantageous for the *backward* pass -- `{"bwd": True}`. See
-            [`cryojax.ndimage.spread_gaussians_3d`][]'s `enable_pallas` for
-            the full picture. `None` (default) defers to `CRYOJAX_ENABLE_PALLAS`.
+        - `enable_triton`:
+            Use GPU kernels (written in
+            [Triton](https://triton-lang.org)) instead of pure-JAX for the
+            `n_spread` spreading backend (ignored if `n_spread` is `None`). This is
+            most advantageous for the *backward* pass -- `{"bwd": True}`. See
+            [`cryojax.ndimage.spread_gaussians_3d`][]'s `enable_triton` for
+            the full picture. `None` (default) defers to `CRYOJAX_ENABLE_TRITON`.
         - `upsample_factor`:
             Gaussians are spread on a grid this many times finer, then Fourier
             cropped to `shape`. Ignored if `sampling_mode = 'average'`.
@@ -717,7 +716,7 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         self.sampling_mode = sampling_mode
         self.n_batches = n_batches
         self.n_spread = n_spread
-        self.enable_pallas = enable_pallas
+        self.enable_triton = enable_triton
         self.upsample_factor = upsample_factor
         self.blur_variance = float(blur_variance)
 
@@ -733,7 +732,7 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         sampling_mode: Literal["average", "point"] = "average",
         upsample_factor: int = 2,
         n_batches: int = 1,
-        enable_pallas: bool | Mapping[str, bool] | None = None,
+        enable_triton: bool | Mapping[str, bool] | None = None,
     ) -> Self:
         """A `GaussianMixtureRenderFn` with `n_spread` and, for
         `sampling_mode = 'point'`, `blur_variance` chosen for `volume` at
@@ -799,7 +798,7 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             sampling_mode=sampling_mode,
             n_batches=n_batches,
             n_spread=n_spread,
-            enable_pallas=enable_pallas,
+            enable_triton=enable_triton,
             upsample_factor=upsample_factor,
             blur_variance=blur_variance,
         )
@@ -867,7 +866,7 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
                 self.n_spread,
                 self.n_batches,
                 context,
-                self.enable_pallas,
+                self.enable_triton,
             )
         if not use_erf:
             spectrum = fourier_crop_to_shape(
@@ -1030,7 +1029,7 @@ def _gaussians_to_projection_spread(
     n_spread: int | tuple[int, ...],
     n_batches: int,
     context: str,
-    enable_pallas: bool | Mapping[str, bool] | None,
+    enable_triton: bool | Mapping[str, bool] | None,
 ) -> Float[Array, "dim_y dim_x"]:
     """Spread each gaussian component directly onto the `n_spread` nearest
     grid points, rather than
@@ -1050,7 +1049,7 @@ def _gaussians_to_projection_spread(
                 pixel_size=pixel_size,
                 n_spread=_n_spread,
                 use_erf=use_erf,
-                enable_pallas=enable_pallas,
+                enable_triton=enable_triton,
             )
 
         return _spread_and_sum_gaussian_components(
@@ -1138,7 +1137,7 @@ def _gaussians_to_real_voxels_spread(
     n_spread: int | tuple[int, ...],
     n_batches: int,
     context: str,
-    enable_pallas: bool | Mapping[str, bool] | None,
+    enable_triton: bool | Mapping[str, bool] | None,
 ) -> Float[Array, "{shape[0]} {shape[1]} {shape[2]}"]:
     """Spread each gaussian component directly onto the `n_spread` nearest
     grid points, rather than
@@ -1159,7 +1158,7 @@ def _gaussians_to_real_voxels_spread(
                 voxel_size=voxel_size,
                 n_spread=_n_spread,
                 use_erf=use_erf,
-                enable_pallas=enable_pallas,
+                enable_triton=enable_triton,
             )
 
         return _spread_and_sum_gaussian_components(
