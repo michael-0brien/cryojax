@@ -7,8 +7,9 @@ via `segment_sum`), this backend never holds more than `O(block_size *
 n_spread^d)` at once per kernel program, for a total footprint of `O(M)`
 across the whole call.
 
-With `CRYOJAX_SPREAD_METHOD="subprob"` (cuFINUFFT's `gpu_method=2`), the scatter and
-its tangent spread by subproblems in shared memory (`_triton.spread_by_subproblems`).
+With `CRYOJAX_SPREAD_METHOD` "subprob" or "output-driven" (cuFINUFFT's `gpu_method`
+2 or 3), the scatter and its tangent spread by subproblems in shared memory
+(`_triton.spread_by_subproblems`).
 
 The primal (`spread_{2,3}d`) scatters, so it needs atomics (only
 available on the Triton backend). Its VJP (`spread_vjp_{2,3}d`) is
@@ -59,7 +60,7 @@ from .._internal import (
     neg,
     tangent_operands,
 )
-from .._triton import Value, Writer, launch, spread_by_subproblems
+from .._triton import SUBPROBLEM_METHODS, Value, Writer, launch, spread_by_subproblems
 
 
 # ============================================================================
@@ -126,8 +127,8 @@ def _kernel_weight_and_grads(
 # first, the coordinates are passed `(i, j, k)` = `(x, y, z)`
 # ============================================================================
 #
-# With `CRYOJAX_SPREAD_METHOD="subprob"`, the scatter and its tangent spread by
-# subproblems instead (`_Scatter`, below); the gathers are these.
+# With `CRYOJAX_SPREAD_METHOD` "subprob" or "output-driven", the scatter and its
+# tangent spread by subproblems instead (`_Scatter`, below); the gathers are these.
 
 _COORDINATES = ("i", "j", "k")
 
@@ -482,7 +483,7 @@ def _primal_operands(coords, amplitude, variance, pixel_size):
 
 def _spread(shape, coords, amplitude, variance, pixel_size, n_spread, use_erf):
     operands = _primal_operands(coords, amplitude, variance, pixel_size)
-    if CRYOJAX_SPREAD_METHOD == "subprob":
+    if CRYOJAX_SPREAD_METHOD in SUBPROBLEM_METHODS:
         model = _Scatter(n_spread, use_erf, None)
         return _scatter_by_subproblems(shape, operands, (), model, 1)[0]
     (out,) = _launch(
@@ -505,7 +506,14 @@ def _scatter_by_subproblems(shape, operands, tangents, model, n_directions):
     u = jnp.stack(operands[:ndim], axis=-1)
     rest = [x[None] for x in (*operands[ndim:], *tangents)]
     (out,) = spread_by_subproblems(
-        u[None], rest, shape, model.n_spread, model, 1, n_directions
+        u[None],
+        rest,
+        shape,
+        model.n_spread,
+        model,
+        1,
+        n_directions,
+        CRYOJAX_SPREAD_METHOD,
     )
     return out.reshape(n_directions, *shape)
 
@@ -522,7 +530,7 @@ class _Scatter:
 
     @property
     def name(self):
-        return "spread_subprob" if self.nonzero is None else "spread_tangent_subprob"
+        return "spread" if self.nonzero is None else "spread_tangent"
 
     @property
     def params(self):
@@ -531,7 +539,7 @@ class _Scatter:
         names = (*_COORDINATES[: len(self.nonzero) - 3], "amp", "var", "pix")
         return ("amp", "var", "pix", *_tangent_params(names, self.nonzero))
 
-    def write(self, axes, dtype):
+    def write(self, axes, dtype, outer_rows):
         # A parameter `p`'s value is `{p}v`; `pix` and its tangent are per program
         w = Writer.expressions()
         setup = ["pixv = gl.load(pix + b)"]
@@ -576,11 +584,15 @@ class _Scatter:
             ckx = add(mul(tamp, wx), mul(per_point("amp", True), twx))
         terms = [] if ckx is None else [(ckx.name, None)]
         for k, a in enumerate(axes[1:], start=1):
-            for t in range(self.n_spread):
-                kt, dkt = weight(w.let(f"(st{a} + {t}) - u{a}"), k, False)
-                w.emit(f"k{a}_{t} = {kt.name}")
+            if outer_rows:
+                taps = {"": f"(st{a}[:, None] + xcol.to(dt)[None, :]) - u{a}[:, None]"}
+            else:
+                taps = {f"_{t}": f"(st{a} + {t}) - u{a}" for t in range(self.n_spread)}
+            for suffix, z in taps.items():
+                kt, dkt = weight(w.let(z), k, outer_rows)
+                w.emit(f"k{a}{suffix} = {kt.name}")
                 if dkt is not None:
-                    w.emit(f"dk{a}_{t} = {dkt.name}")
+                    w.emit(f"dk{a}{suffix} = {dkt.name}")
             if dkt is not None:
                 terms.append((awx.name, a))
         return setup, w.lines, terms
@@ -619,7 +631,7 @@ def _spread_tangent(shape, primals, nonzero_tangents, nonzero, n_spread, use_erf
         [n for n, nz in zip(names, nonzero) if nz],
         operands[0].dtype,
     )
-    if CRYOJAX_SPREAD_METHOD == "subprob":
+    if CRYOJAX_SPREAD_METHOD in SUBPROBLEM_METHODS:
         model = _Scatter(n_spread, use_erf, nonzero)
         return _scatter_by_subproblems(shape, operands, tangents, model, n_directions)
     (out,) = _launch(

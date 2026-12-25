@@ -29,6 +29,7 @@ import pytest
 from cryojax.ndimage import spread_gaussians_2d, spread_gaussians_3d
 from cryojax.ndimage._internal import resolve_enable_triton
 from cryojax.ndimage._spreading import triton
+from cryojax.ndimage._triton import SUBPROBLEM_METHODS
 from jax.sharding import NamedSharding, PartitionSpec as P
 
 
@@ -84,9 +85,11 @@ def _use_spread_method(monkeypatch, method):
     jax.clear_caches()
 
 
-@pytest.fixture(params=[None, pytest.param("subprob", marks=requires_gpu)])
+@pytest.fixture(
+    params=[None, *(pytest.param(m, marks=requires_gpu) for m in SUBPROBLEM_METHODS)]
+)
 def spread_method(request, monkeypatch):
-    """The scatter tests run with both spreading methods; the gathers are the same."""
+    """The scatter tests run with each spreading method; the gathers are the same."""
     _use_spread_method(monkeypatch, request.param)
     yield request.param
     jax.clear_caches()
@@ -1167,17 +1170,17 @@ def test_linearized_hvp_3d_matches_pure_jax(spread_method, points_3d, n_directio
         assert jnp.allclose(q, r, atol=1e-3, rtol=1e-3)
 
 
-# ── Spreading by subproblems (`CRYOJAX_SPREAD_METHOD="subprob"`) ──────────────
+# ── Spreading by subproblems (`CRYOJAX_SPREAD_METHOD` "subprob", "output-driven") ──
 #
-# The tests above run the scatter with both methods against pure JAX; these compare
+# The tests above run the scatter with each method against pure JAX; these compare
 # the methods directly, over every nonzero pattern and under `jax.vmap`.
 
 
-def _nupts_driven_and_subprob(monkeypatch, fn, *args):
-    """`fn(*args)` spread nupts-driven, then by subproblems."""
+def _nupts_driven_and(method, monkeypatch, fn, *args):
+    """`fn(*args)` spread nupts-driven, then by `method`."""
     out = []
-    for method in (None, "subprob"):
-        _use_spread_method(monkeypatch, method)
+    for each in (None, method):
+        _use_spread_method(monkeypatch, each)
         out.append(np.asarray(fn(*args)))
     return out
 
@@ -1213,8 +1216,9 @@ _NONZERO_PATTERNS = {
 @pytest.mark.parametrize("pattern", [None, *_NONZERO_PATTERNS])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
 def test_subprob_spread_matches_nupts_driven(
-    monkeypatch, ndim, dtype, pattern, clustered
+    monkeypatch, method, ndim, dtype, pattern, clustered
 ):
     """The scatter (`pattern` `None`) and its tangent in three directions."""
     shape, primals = _subproblem_problem(ndim, dtype, clustered=clustered)
@@ -1229,7 +1233,7 @@ def test_subprob_spread_matches_nupts_driven(
             if is_nonzero
         )
         fn = partial(triton._spread_tangent, shape, primals, tangents, nonzero)
-    expected, actual = _nupts_driven_and_subprob(monkeypatch, fn, 5, True)
+    expected, actual = _nupts_driven_and(method, monkeypatch, fn, 5, True)
     assert actual.shape == expected.shape and actual.dtype == expected.dtype
     assert _relative_error(actual, expected) <= (1e-5 if dtype == np.float32 else 1e-12)
 
@@ -1237,7 +1241,8 @@ def test_subprob_spread_matches_nupts_driven(
 @requires_gpu
 @pytest.mark.parametrize("jvp", [False, True])
 @pytest.mark.parametrize("shared_widths", [False, True])
-def test_subprob_spread_under_vmap(monkeypatch, shared_widths, jvp):
+@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+def test_subprob_spread_under_vmap(monkeypatch, method, shared_widths, jvp):
     """Three point sets, the variance and pixel size batched or shared."""
     shape, primals = _subproblem_problem(2, np.float64, num=700)
     rng = np.random.default_rng(2)
@@ -1255,21 +1260,23 @@ def test_subprob_spread_under_vmap(monkeypatch, shared_widths, jvp):
     else:
         fn = jax.vmap(lambda *p: spread(*p), in_axes=in_axes)
         args = primals
-    expected, actual = _nupts_driven_and_subprob(monkeypatch, fn, *args)
+    expected, actual = _nupts_driven_and(method, monkeypatch, fn, *args)
     assert _relative_error(actual, expected) <= 1e-12
 
 
 @requires_gpu
-def test_subprob_hvp_runs_no_nupts_driven_scatter(monkeypatch):
-    """With "subprob", an HVP scatters, primal and tangent, only by subproblems."""
-    _use_spread_method(monkeypatch, "subprob")
+@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+def test_subprob_hvp_runs_no_nupts_driven_scatter(monkeypatch, method):
+    """By subproblems, an HVP scatters, primal and tangent, only so."""
+    _use_spread_method(monkeypatch, method)
     loss, primals = _hvp_loss_2d(True, True)
 
     def hvp():
         return jax.jvp(jax.grad(loss), (primals,), (primals,))
 
     names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(hvp)}
-    assert {"spread_subprob", "spread_tangent_subprob"} <= names
+    suffix = "subprob" if method == "subprob" else "output_driven"
+    assert {f"spread_{suffix}", f"spread_tangent_{suffix}"} <= names
     assert not names & {"spread", "spread_tangent"}
 
 

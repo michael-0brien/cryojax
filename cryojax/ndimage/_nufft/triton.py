@@ -22,7 +22,7 @@ from jaxtyping import Array, Float
 
 from ..._config import CRYOJAX_SPREAD_METHOD
 from .._internal import add, batchable, choose_block_size, is_zero, mul
-from .._triton import Value, Writer, launch, spread_by_subproblems
+from .._triton import SUBPROBLEM_METHODS, Value, Writer, launch, spread_by_subproblems
 from .kernel import PSWFKernel, derivative_coefficients
 
 
@@ -192,10 +192,17 @@ def _spread(u, c, fine_shape, kernel_key):
     size = math.prod(fine_shape)
     if num_grids == 0 or num_points == 0:
         return jnp.zeros((num_grids, *fine_shape), dtype)
-    if CRYOJAX_SPREAD_METHOD == "subprob":
+    if CRYOJAX_SPREAD_METHOD in SUBPROBLEM_METHODS:
         model = _Scatter(kernel_key, None)
         (out,) = spread_by_subproblems(
-            u[None], [c[None]], fine_shape, kernel_key[0], model, num_grids, 1
+            u[None],
+            [c[None]],
+            fine_shape,
+            kernel_key[0],
+            model,
+            num_grids,
+            1,
+            CRYOJAX_SPREAD_METHOD,
         )
         return out
     block_size = choose_block_size(kernel_key[0], len(fine_shape))
@@ -265,7 +272,7 @@ def _spread_tangent(u, c, tangents, nonzero, fine_shape, kernel_key):
     num_directions = (tc if tu is None else tu).shape[0]
     if num_grids == 0 or num_points == 0:
         return jnp.zeros((num_directions, num_grids, *fine_shape), dtype)
-    if CRYOJAX_SPREAD_METHOD == "subprob":
+    if CRYOJAX_SPREAD_METHOD in SUBPROBLEM_METHODS:
         # tu as (D, d, M): one axis's components contiguous
         operands = [c, jnp.swapaxes(tu, 1, 2)] if tu is not None else []
         operands += [tc] if tc is not None else []
@@ -278,6 +285,7 @@ def _spread_tangent(u, c, tangents, nonzero, fine_shape, kernel_key):
             model,
             num_grids,
             num_directions,
+            CRYOJAX_SPREAD_METHOD,
         )
         return out.reshape(num_directions, num_grids, *fine_shape)
     block_size = choose_block_size(kernel_key[0], ndim)
@@ -746,7 +754,7 @@ def _make_interp_tangent_kernel(
 
 
 #
-# Spreading by subproblems (`CRYOJAX_SPREAD_METHOD="subprob"`)
+# Spreading by subproblems (`CRYOJAX_SPREAD_METHOD` "subprob" or "output-driven")
 #
 @dataclasses.dataclass(frozen=True)
 class _Scatter:
@@ -761,11 +769,7 @@ class _Scatter:
 
     @property
     def name(self):
-        return (
-            "nufft_spread_subprob"
-            if self.nonzero is None
-            else "nufft_spread_tangent_subprob"
-        )
+        return "nufft_spread" if self.nonzero is None else "nufft_spread_tangent"
 
     @property
     def params(self):
@@ -774,7 +778,7 @@ class _Scatter:
         nonzero_u, nonzero_c = self.nonzero
         return ("c", "tu") * nonzero_u + ("tc",) * nonzero_c
 
-    def write(self, axes, dtype):
+    def write(self, axes, dtype, outer_rows):
         width, _, _ = self.kernel_key
         polys, dpolys = (_tap_polynomials(self.kernel_key, m) for m in (0, 1))
         nonzero_u, nonzero_c = self.nonzero or (False, False)
@@ -794,9 +798,16 @@ class _Scatter:
                     f"t{a} = gl.load(tu + ((b * D + d) * {ndim} + {k}) * M + j,"
                     " mask=m, other=0.0)"
                 )
-        zx = Value(w, f"{z['x'].name}[:, None]")
-        kx = _horner([Value(w, f"cf{p}") for p in range(len(polys[0]))], zx)
+        cf = [Value(w, f"cf{p}") for p in range(len(polys[0]))]
+        df = [Value(w, f"df{p}") for p in range(len(dpolys[0]))]
+        kx = _horner(cf, Value(w, f"{z['x'].name}[:, None]"))
         for a in outer:
+            if outer_rows:
+                za = Value(w, f"{z[a].name}[:, None]")
+                w.emit(f"k{a} = {_horner(cf, za).name}")
+                if nonzero_u:
+                    w.emit(f"dk{a} = {_horner(df, za).name}")
+                continue
             for t in range(width):
                 w.emit(f"k{a}_{t} = {_horner(polys[t], z[a]).name}")
                 if nonzero_u:
@@ -806,7 +817,7 @@ class _Scatter:
         else:
             ckx, ck = None, {}
             if nonzero_u:
-                dkx = _horner([Value(w, f"df{p}") for p in range(len(dpolys[0]))], zx)
+                dkx = _horner(df, Value(w, f"{z['x'].name}[:, None]"))
                 ckx = Value(w, "(cv * tx)[:, None]") * dkx
                 ck = {a: Value(w, f"(cv * t{a})[:, None]") * kx for a in outer}
             if nonzero_c:

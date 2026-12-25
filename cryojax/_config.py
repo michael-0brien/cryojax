@@ -63,8 +63,8 @@ CRYOJAX_FINUFFT_BACKEND: str = _get_str_var(
     "CRYOJAX_FINUFFT_BACKEND", "native", ("native", "jax-finufft")
 )
 # FINUFFT's `gpu_method` numbers; 0 (auto) is as unset
-_GPU_METHODS = {"0": None, "1": "nupts-driven", "2": "subprob"}
+_GPU_METHODS = {"0": None, "1": "nupts-driven", "2": "subprob", "3": "output-driven"}
 CRYOJAX_SPREAD_METHOD: str | None = _get_optional_str_var(
-    "CRYOJAX_SPREAD_METHOD", ("nupts-driven", "subprob", *_GPU_METHODS)
+    "CRYOJAX_SPREAD_METHOD", ("nupts-driven", "subprob", "output-driven", *_GPU_METHODS)
 )
 CRYOJAX_SPREAD_METHOD = _GPU_METHODS.get(CRYOJAX_SPREAD_METHOD, CRYOJAX_SPREAD_METHOD)

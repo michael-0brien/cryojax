@@ -24,9 +24,11 @@ def test_enable_pallas_warns_and_still_applies(monkeypatch, value, expected):
         ("", None),
         ("nupts-driven", "nupts-driven"),
         ("subprob", "subprob"),
+        ("output-driven", "output-driven"),
         ("0", None),
         ("1", "nupts-driven"),
         ("2", "subprob"),
+        ("3", "output-driven"),
     ],
 )
 def test_spread_method(monkeypatch, value, expected):
@@ -42,7 +44,7 @@ def test_spread_method(monkeypatch, value, expected):
         importlib.reload(config)
 
 
-@pytest.mark.parametrize("value", ["output-driven", "3"])
+@pytest.mark.parametrize("value", ["block-gather", "4"])
 def test_spread_method_rejects_unknown(monkeypatch, value):
     monkeypatch.setenv("CRYOJAX_SPREAD_METHOD", value)
     try:

@@ -29,11 +29,11 @@ from .spread import interp, interp_bwd, spread, spread_bwd
 
 try:
     import jax_finufft
-    from jax_finufft.options import Opts
+    from jax_finufft.options import NestedOpts, Opts
 
     JAX_FINUFFT_IMPORT_ERROR = None
 except ModuleNotFoundError as err:
-    jax_finufft, Opts = None, None
+    jax_finufft, NestedOpts, Opts = None, None, None
     JAX_FINUFFT_IMPORT_ERROR = err
 
 # finufft include/finufft_common/constants.h:39-40
@@ -61,10 +61,11 @@ def dispatch_nufft1(
     at that pixel. The backend is set by the `CRYOJAX_FINUFFT_BACKEND` environment
     variable: `"native"` (default) or `"jax-finufft"`. On a GPU, the spreading method is
     set by the `CRYOJAX_SPREAD_METHOD` environment variable, cuFINUFFT's `gpu_method` by
-    name or number: `"nupts-driven"` (1) or `"subprob"` (2; by subproblems in shared
-    memory, faster for large float32 problems); unset, empty or 0, the backend's default
-    (`"nupts-driven"` for the native GPU kernels). With jax-finufft, it is `gpu_method`
-    for both transform types.
+    name or number: `"nupts-driven"` (1), `"subprob"` (2; by subproblems in shared
+    memory, faster for large float32 problems) or `"output-driven"` (3; by subproblems,
+    a thread per cell of each point's footprint); unset, empty or 0, the backend's
+    default (`"nupts-driven"` for the native GPU kernels). It sets the spreading only:
+    type 2 interpolates as the backend's default.
     Differentiable in reverse mode, including forward-over-reverse (HVPs); on the native
     backend, `jax.jvp` and `jax.jacfwd` are not supported.
 
@@ -508,7 +509,7 @@ def _jax_finufft_nufft1(positions, c, shape, pixel_size, eps, upsample_factor, o
         half_shape = (c.shape[0], *shape[:-1], shape[-1] // 2 + 1)
         return jnp.zeros(half_shape, jnp.result_type(c, 1j))
     options = {} if options is None else dict(options)
-    opts = options.pop("opts", None) or _make_jax_finufft_opts(upsample_factor)
+    opts = options.pop("opts", None) or _make_jax_finufft_opts(upsample_factor, 1)
     # An odd last axis holds 0 .. n_x // 2 first: `convert_fftn_to_rfftn` would give
     # `+n/2` where an even full axis meets an even last axis's Nyquist column
     modes = (*shape[:-1], shape[-1] + 1 - shape[-1] % 2)
@@ -534,7 +535,7 @@ def _jax_finufft_nufft2(
     if positions.shape[0] == 0:
         return jnp.zeros((spectrum.shape[0], 0), real_dtype)
     options = {} if options is None else dict(options)
-    opts = options.pop("opts", None) or _make_jax_finufft_opts(upsample_factor)
+    opts = options.pop("opts", None) or _make_jax_finufft_opts(upsample_factor, 2)
     grid = _hermitian_grid(spectrum, shape)
     if not _is_fft_ordered(opts, finufft_type=2):
         grid = jnp.fft.fftshift(grid, axes=tuple(range(1, len(shape) + 1)))
@@ -587,14 +588,23 @@ def _is_fft_ordered(opts, finufft_type):
     return bool(getattr(forward, "modeord", False))
 
 
-def _make_jax_finufft_opts(upsample_factor):
-    assert Opts is not None
+def _make_jax_finufft_opts(upsample_factor, finufft_type):
+    """`CRYOJAX_SPREAD_METHOD` on the pass that spreads: type 1's forward (and its
+    JVP), type 2's backward; interpolation keeps cuFINUFFT's default."""
+    assert Opts is not None and NestedOpts is not None
     kwargs = {}
-    if CRYOJAX_SPREAD_METHOD is not None:
-        kwargs["gpu_method"] = {"nupts-driven": 1, "subprob": 2}[CRYOJAX_SPREAD_METHOD]
     if upsample_factor != "auto":
         kwargs.update(upsampfac=upsample_factor, gpu_upsampfac=upsample_factor)
-    return Opts(modeord=True, **kwargs)
+    if CRYOJAX_SPREAD_METHOD is None:
+        return Opts(modeord=True, **kwargs)
+    # Not FFT-ordered: jax-finufft 1.4's point derivatives take `NestedOpts`' `modeord`
+    # as 0
+    method = {"nupts-driven": 1, "subprob": 2, "output-driven": 3}[CRYOJAX_SPREAD_METHOD]
+    interp = Opts(**kwargs)
+    spread = Opts(gpu_method=method, **kwargs)
+    if finufft_type == 1:
+        return NestedOpts(forward=spread, backward=interp)
+    return NestedOpts(forward=interp, backward=spread)
 
 
 def _check_jax_finufft():

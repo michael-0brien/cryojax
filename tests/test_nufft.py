@@ -1284,14 +1284,22 @@ def test_jax_finufft_branch_agrees(monkeypatch, shape, fft_ordered):
 
 @pytest.mark.skipif(jax_finufft is None, reason="jax-finufft not installed")
 @pytest.mark.parametrize(
-    "method, gpu_method", [(None, 0), ("nupts-driven", 1), ("subprob", 2)]
+    "method, gpu_method",
+    [(None, 0), ("nupts-driven", 1), ("subprob", 2), ("output-driven", 3)],
 )
 def test_spread_method_sets_jax_finufft_gpu_method(monkeypatch, method, gpu_method):
-    """cuFINUFFT's methods 1 and 2; unset, jax-finufft's default."""
+    """cuFINUFFT's methods on the passes that spread, type 1's forward and type 2's
+    backward; interpolation, and every pass when unset, jax-finufft's default. FFT
+    order only when unset (jax-finufft's point derivatives miss `NestedOpts`')."""
     monkeypatch.setattr(nufft_api, "CRYOJAX_SPREAD_METHOD", method)
     for upsample_factor in ("auto", 2.0):
-        opts = nufft_api._make_jax_finufft_opts(upsample_factor)
-        assert opts.gpu_method == gpu_method and opts.modeord
+        for finufft_type, spreads in ((1, "forward"), (2, "backward")):
+            opts = nufft_api._make_jax_finufft_opts(upsample_factor, finufft_type)
+            for direction in ("forward", "backward"):
+                pass_opts = getattr(opts, direction, opts)
+                expected = gpu_method if direction == spreads else 0
+                assert pass_opts.gpu_method == expected
+                assert pass_opts.modeord == (method is None)
 
 
 @pytest.mark.skipif(jax_finufft is None, reason="jax-finufft not installed")
