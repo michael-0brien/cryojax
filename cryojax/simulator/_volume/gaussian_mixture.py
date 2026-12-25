@@ -411,7 +411,7 @@ class GaussianMixtureProjection(
         *,
         sampling_mode: Literal["average", "point"] = "average",
         cutoff_sigma: float = 4.0,
-        max_buckets: int = 5,
+        max_buckets: int | Literal["auto"] = "auto",
         aliasing_tolerance: float = 1e-2,
         upsample_factor: int = 2,
         shape: tuple[int, int] | None = None,
@@ -432,14 +432,14 @@ class GaussianMixtureProjection(
         - `cutoff_sigma`: `n_spread` covers each gaussian, blur included, to this
             many standard deviations (`n_sigma` of
             [`cryojax.ndimage.variance_to_nspread`][]).
-        - `max_buckets`: The most distinct widths `n_spread` may hold. Each width is
-            one spread pass, and each gaussian is spread at the smallest width that
-            covers it, the widths chosen to minimise the total work. More buckets
-            pad gaussians less but cost a pass and a compiled kernel each: 1 is one
-            width for every gaussian, and the default, 5, is never more work than
-            one width per component of a 5-gaussian scattering factor. Raise it
-            when widths vary widely (3D, fine pixels, broad B-factors); lower it for
-            a large grid and a small volume.
+        - `max_buckets`: The most distinct widths `n_spread` may hold, or `"auto"`
+            (default), one per gaussian of an atom (`volume.variances.shape[-1]`).
+            Each width is one spread pass, and each gaussian is spread at the
+            smallest width that covers it, the widths chosen to minimise the total
+            work. More buckets pad gaussians less but cost a pass and a compiled
+            kernel each: 1 is one width for every gaussian. Raise it when widths vary
+            widely (3D, fine pixels, broad B-factors); lower it for a large grid and
+            a small volume.
 
         For `sampling_mode = 'point'` only, ignored for `'average'`:
 
@@ -770,7 +770,7 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         *,
         sampling_mode: Literal["average", "point"] = "average",
         cutoff_sigma: float = 4.0,
-        max_buckets: int = 5,
+        max_buckets: int | Literal["auto"] = "auto",
         aliasing_tolerance: float = 1e-2,
         upsample_factor: int = 2,
         enable_triton: bool | Mapping[str, bool] | None = None,
@@ -790,14 +790,14 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         - `cutoff_sigma`: `n_spread` covers each gaussian, blur included, to this
             many standard deviations (`n_sigma` of
             [`cryojax.ndimage.variance_to_nspread`][]).
-        - `max_buckets`: The most distinct widths `n_spread` may hold. Each width is
-            one spread pass, and each gaussian is spread at the smallest width that
-            covers it, the widths chosen to minimise the total work. More buckets
-            pad gaussians less but cost a pass and a compiled kernel each: 1 is one
-            width for every gaussian, and the default, 5, is never more work than
-            one width per component of a 5-gaussian scattering factor. Raise it
-            when widths vary widely (3D, fine pixels, broad B-factors); lower it for
-            a large grid and a small volume.
+        - `max_buckets`: The most distinct widths `n_spread` may hold, or `"auto"`
+            (default), one per gaussian of an atom (`volume.variances.shape[-1]`).
+            Each width is one spread pass, and each gaussian is spread at the
+            smallest width that covers it, the widths chosen to minimise the total
+            work. More buckets pad gaussians less but cost a pass and a compiled
+            kernel each: 1 is one width for every gaussian. Raise it when widths vary
+            widely (3D, fine pixels, broad B-factors); lower it for a large grid and
+            a small volume.
 
         For `sampling_mode = 'point'` only, ignored for `'average'`:
 
@@ -1313,23 +1313,27 @@ def _plan_n_spread(
     pixel_size: float,
     *,
     cutoff_sigma: float,
-    max_buckets: int,
+    max_buckets: int | Literal["auto"],
     ndim: int,
 ) -> dict[int, np.ndarray]:
-    """Each gaussian's width, rounded up into at most `max_buckets` widths that
-    minimise the spreading work, `sum(count * width**ndim)`. With numpy only.
+    """Each gaussian's width, rounded up into at most `max_buckets` widths (`"auto"`:
+    the gaussians per atom, `variances.shape[-1]`) that minimise the spreading work,
+    `sum(count * width**ndim)`. With numpy only.
 
     Rounding up to the nearest chosen width puts contiguous runs of the sorted
     distinct widths in each bucket, so an exact dynamic program over them finds
     the optimum.
     """
+    if max_buckets == "auto":
+        max_buckets = np.shape(variances)[-1] if np.ndim(variances) > 1 else 1
     if not (
         isinstance(max_buckets, int)
         and not isinstance(max_buckets, bool)
         and max_buckets >= 1
     ):
         raise ValueError(
-            "`max_buckets` in `with_calibration` must be an integer of at least 1. "
+            "`max_buckets` in `with_calibration` must be an integer of at least 1 "
+            'or "auto". '
             f"Got `max_buckets = {max_buckets}`."
         )
     widths = n_spread_per_variance(variances, pixel_size, cutoff_sigma).ravel()

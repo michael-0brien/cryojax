@@ -1708,7 +1708,19 @@ def test_plan_more_buckets_than_widths():
     assert all(len(indices) == 5 for indices in plan.values())
 
 
-@pytest.mark.parametrize("max_buckets", [0, -1, 2.0, True])
+@pytest.mark.parametrize("n_components", [1, 2, 5])
+def test_plan_auto_is_a_bucket_per_component(n_components):
+    variances = np.random.default_rng(3).uniform(0.05, 3.0, (40, n_components))
+    auto, explicit = (
+        _plan_n_spread(variances, 0.5, cutoff_sigma=4.0, max_buckets=k, ndim=3)
+        for k in ("auto", n_components)
+    )
+    assert list(auto) == list(explicit)
+    for width in auto:
+        np.testing.assert_array_equal(auto[width], explicit[width])
+
+
+@pytest.mark.parametrize("max_buckets", [0, -1, 2.0, True, "Auto"])
 def test_plan_max_buckets_validation(max_buckets):
     with pytest.raises(ValueError, match="max_buckets"):
         _plan_n_spread(
@@ -1747,11 +1759,22 @@ def test_with_calibration_max_buckets_one_matches_int(pdb_info, kind, sampling_m
 
 
 @pytest.mark.parametrize("kind", ["projection", "render"])
+@pytest.mark.parametrize("n_terms", [1, 5])
+def test_with_calibration_defaults_to_a_bucket_per_component(pdb_info, kind, n_terms):
+    volume = _hetero_volume(pdb_info[0], n_terms)
+    default = _calibrated(kind, volume, "average").n_spread
+    explicit = _calibrated(kind, volume, "average", max_buckets=n_terms).n_spread
+    assert list(default) == list(explicit)
+    for width in default:
+        np.testing.assert_array_equal(default[width], explicit[width])
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
 @pytest.mark.parametrize("sampling_mode", ["average", "point"])
 @pytest.mark.parametrize("n_terms", [1, 5])
 def test_with_calibration_matches_dense(pdb_info, kind, sampling_mode, n_terms):
     volume = _hetero_volume(pdb_info[0], n_terms)
-    fn = _calibrated(kind, volume, sampling_mode)
+    fn = _calibrated(kind, volume, sampling_mode, max_buckets=5)
     assert 1 < len(fn.n_spread) <= 5
     dense = _apply_gmm(_with_n_spread(fn, None), volume)
     np.testing.assert_allclose(
