@@ -1442,6 +1442,19 @@ def test_auto_gathers_by_footprint_when_points_leave_the_gpu_idle(monkeypatch, n
 
 @requires_gpu
 @pytest.mark.parametrize("ndim", [2, 3])
+def test_footprint_gathers_take_a_numpy_width(spread_method, ndim):
+    """A numpy integer `n_spread` (as `variance_to_nspread` may give) gathers too."""
+    shape, primals = _subproblem_problem(ndim, np.float32, num=300)
+    g = jnp.ones(shape, np.float32)
+
+    def loss(p):
+        return _spread_loss(True, shape, np.int64(5), g, *p)
+
+    jax.block_until_ready(jax.jvp(jax.grad(loss), (primals,), (primals,)))
+
+
+@requires_gpu
+@pytest.mark.parametrize("ndim", [2, 3])
 def test_auto_gather_tangent_counts_directions(monkeypatch, ndim):
     """Under "auto", with a 512-point limit, 300 points in two directions (600) gather
     their tangent by the old layout, the gather itself by footprint."""

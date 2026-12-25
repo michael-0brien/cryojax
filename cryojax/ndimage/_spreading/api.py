@@ -3,6 +3,7 @@ uniform grid, dispatching between the pure-JAX backend (`spread.py`) and the
 GPU kernel backend (`triton.py`) per-call via `enable_triton`.
 """
 
+import operator
 from collections.abc import Mapping
 from functools import partial
 
@@ -129,6 +130,8 @@ def spread_gaussians_2d(
 
     The grid of shape `(ny, nx)` with gaussians scattered onto it.
     """  # noqa: E501
+    # A Python int: the GPU kernels write it into their source
+    n_spread = operator.index(n_spread)
     _check_n_spread(n_spread, shape)
     use_triton_fwd, use_triton_bwd = resolve_enable_triton(enable_triton)
     ny, nx = shape
@@ -255,6 +258,7 @@ def spread_gaussians_3d(
 
     The grid of shape `(nz, ny, nx)` with gaussians scattered onto it.
     """  # noqa: E501
+    n_spread = operator.index(n_spread)
     _check_n_spread(n_spread, shape)
     use_triton_fwd, use_triton_bwd = resolve_enable_triton(enable_triton)
     nz, ny, nx = shape
@@ -658,6 +662,7 @@ def spread_gaussians_by_widths(
     """`spread_gaussians_2d` or `_3d` (by `len(shape)`) of points in consecutive
     runs, `runs` of `(n_spread, count)`, each at its own `n_spread`, as one sum. With
     the GPU kernels, the runs' scatters share one binning and one output buffer."""
+    runs = tuple((operator.index(w), operator.index(count)) for w, count in runs)
     for n_spread, _ in runs:
         _check_n_spread(n_spread, shape)
     use_triton_fwd, use_triton_bwd = resolve_enable_triton(enable_triton)
