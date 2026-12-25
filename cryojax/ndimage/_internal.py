@@ -199,7 +199,14 @@ def batchable(single, n_primals, impl):
 
 def n_spread_per_variance(variance, pixel_size, n_sigma):
     """`variance_to_nspread`'s width for each variance, with numpy."""
-    n_spread = 2.0 * n_sigma * np.sqrt(np.asarray(variance)) / float(pixel_size)
+    variance = np.asarray(variance)
+    if not np.all(np.isfinite(variance) & (variance >= 0)):
+        raise ValueError(
+            "Spread widths need finite, non-negative variances. Got "
+            f"{np.sum(~np.isfinite(variance))} non-finite and "
+            f"{np.sum(variance < 0)} negative."
+        )
+    n_spread = 2.0 * n_sigma * np.sqrt(variance) / float(pixel_size)
     # The window moves a whole pixel at a time, so its nearer edge can sit half a
     # pixel closer to the point than `n_spread / 2`.
     return np.ceil(n_spread).astype(int) + 1

@@ -866,6 +866,14 @@ def test_variance_to_nspread_truncates_beyond_n_sigma(n_sigma, width):
     assert jnp.max(jnp.abs(right - left)) <= tail * jnp.sum(left)
 
 
+@pytest.mark.parametrize(
+    "variance", [np.array([0.3, np.nan]), np.array([0.3, np.inf]), -0.1]
+)
+def test_variance_to_nspread_rejects_invalid_variance(variance):
+    with pytest.raises(ValueError, match="variance"):
+        im.variance_to_nspread(variance, 1.0)
+
+
 def test_n_spread_per_variance_is_elementwise():
     from cryojax.ndimage._internal import n_spread_per_variance
 
