@@ -1013,7 +1013,9 @@ def _gaussians_to_projection_dense_kernel(
     values_y = _dense_axis_values(
         grid_y, positions[:, 1], variances, pixel_size, use_erf=use_erf
     )
-    return jnp.einsum("ikl, jkl -> ij", values_y, values_x)
+    return jnp.einsum(
+        "ikl, jkl -> ij", values_y, values_x, precision=jax.lax.Precision.HIGHEST
+    )
 
 
 #
@@ -1119,7 +1121,10 @@ def _gaussians_to_real_voxels_dense_kernel(
     # Compute one z-plane at a time to avoid materializing the full 3D
     # correlation tensor at once.
     render_at_z_plane = lambda values_z_row: jnp.einsum(
-        "ikl, jkl -> ij", values_y * values_z_row[None, :, :], values_x
+        "ikl, jkl -> ij",
+        values_y * values_z_row[None, :, :],
+        values_x,
+        precision=jax.lax.Precision.HIGHEST,
     )
     return jax.lax.map(render_at_z_plane, values_z)
 
