@@ -3,7 +3,6 @@ uniform grid, dispatching between the pure-JAX backend (`spread.py`) and the
 GPU kernel backend (`triton.py`) per-call via `enable_triton`.
 """
 
-import math
 from collections.abc import Mapping
 from functools import partial
 
@@ -14,7 +13,7 @@ from jaxtyping import Array, Float, Int
 
 from ..._internal import match_varying_axes
 from ...jax_util import FloatLike, NDArrayLike
-from .._internal import resolve_enable_triton
+from .._internal import n_spread_per_variance, resolve_enable_triton
 from . import triton
 from .spread import spread_2d_bwd, spread_2d_impl, spread_3d_bwd, spread_3d_impl
 
@@ -310,10 +309,7 @@ def variance_to_nspread(
     An integer `n_spread`, at least `2` for a nonzero `variance`.
     """
     max_variance = float(np.max(np.asarray(variance)))
-    n_spread = 2.0 * n_sigma * math.sqrt(max_variance) / float(pixel_size)
-    # The window moves a whole pixel at a time, so its nearer edge can sit half a
-    # pixel closer to the point than `n_spread / 2`.
-    return math.ceil(n_spread) + 1
+    return int(n_spread_per_variance(max_variance, pixel_size, n_sigma))
 
 
 def compute_spread_order(

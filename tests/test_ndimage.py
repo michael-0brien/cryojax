@@ -866,6 +866,18 @@ def test_variance_to_nspread_truncates_beyond_n_sigma(n_sigma, width):
     assert jnp.max(jnp.abs(right - left)) <= tail * jnp.sum(left)
 
 
+def test_n_spread_per_variance_is_elementwise():
+    from cryojax.ndimage._internal import n_spread_per_variance
+
+    v = np.array([[0.05, 0.5], [1.0, 2.0]])
+    widths = n_spread_per_variance(v, 0.5, 4.0)
+    assert widths.shape == (2, 2)
+    assert [int(w) for w in widths.ravel()] == [
+        im.variance_to_nspread(x, 0.5, 4.0) for x in v.ravel()
+    ]
+    assert im.variance_to_nspread(v, 0.5, 4.0) == int(widths.max())
+
+
 #
 # Fourier projection-slice extraction
 #

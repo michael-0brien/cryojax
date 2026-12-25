@@ -4,6 +4,7 @@
   lane masks, `enable_triton` resolution, and the helpers the forward-mode (JVP)
   rules are built from.
 - The bincount shared by the radial averages and the Fourier correlations.
+- The spread-width rule shared by `variance_to_nspread` and `with_calibration`.
 """
 
 import operator
@@ -12,6 +13,7 @@ from functools import reduce
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax.custom_batching import custom_vmap
 from jax.custom_derivatives import SymbolicZero
 
@@ -188,6 +190,19 @@ def batchable(single, n_primals, impl):
         )
 
     return fn
+
+
+# -----------------------------------------------------------------------------
+# Spread widths
+# -----------------------------------------------------------------------------
+
+
+def n_spread_per_variance(variance, pixel_size, n_sigma):
+    """`variance_to_nspread`'s width for each variance, with numpy."""
+    n_spread = 2.0 * n_sigma * np.sqrt(np.asarray(variance)) / float(pixel_size)
+    # The window moves a whole pixel at a time, so its nearer edge can sit half a
+    # pixel closer to the point than `n_spread / 2`.
+    return np.ceil(n_spread).astype(int) + 1
 
 
 # -----------------------------------------------------------------------------
