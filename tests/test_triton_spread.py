@@ -29,7 +29,7 @@ import numpy as np
 import pytest
 from cryojax.ndimage import _triton, spread_gaussians_2d, spread_gaussians_3d
 from cryojax.ndimage._internal import resolve_enable_triton
-from cryojax.ndimage._spreading import triton
+from cryojax.ndimage._spreading import spread_gaussians_by_widths, triton
 from cryojax.ndimage._triton import SUBPROBLEM_METHODS
 from jax.sharding import NamedSharding, PartitionSpec as P
 
@@ -1406,6 +1406,160 @@ def test_triton_bwd_vmapped_matches_pure_jax(monkeypatch, ndim):
     ) + (primals[-1],)
     in_axes = (0,) * (len(primals) - 1) + (None,)
     _assert_grads_match_pure_jax(shape, 7, primals, 1e-12, in_axes)
+
+
+@requires_gpu
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_auto_gathers_by_footprint_when_points_leave_the_gpu_idle(monkeypatch, ndim):
+    """Under "auto", 300 points gather by footprint with a 512-point limit; a vmapped
+    batch of three sets of them does not."""
+    _use_spread_method(monkeypatch, "auto")
+    monkeypatch.setattr(triton, "multiprocessor_count", lambda: 4)
+    shape, primals = _subproblem_problem(ndim, np.float32, num=300)
+    g = jnp.ones(shape, np.float32)
+
+    def loss(p):
+        return _spread_loss(True, shape, 5, g, *p)
+
+    def hvp(p):
+        return jax.jvp(jax.grad(loss), (p,), (p,))
+
+    batched = tuple(jnp.stack([p] * 3) for p in primals)
+    for fn, args, footprint in (
+        (hvp, (primals,), True),
+        (jax.vmap(hvp), (batched,), False),
+    ):
+        names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(fn, *args)}
+        expected = {"spread_vjp_footprint", "spread_vjp_tangent_footprint"}
+        assert (expected <= names) == footprint
+        assert bool(names & {"spread_vjp", "spread_vjp_tangent"}) == (not footprint)
+
+
+# ── Runs of widths in one call (`spread_gaussians_by_widths`) ─────────────────
+
+
+def _runs_problem(ndim, dtype, runs, seed=6):
+    rng = np.random.default_rng(seed)
+    shape = (40, 36) if ndim == 2 else (20, 18, 22)
+    m = sum(count for _, count in runs)
+    coords = tuple(rng.uniform(-n / 2, n / 2, m) for n in shape[::-1])
+    variance = np.concatenate(
+        [
+            np.full(count, ((w - 1) / 8.0) ** 2) * rng.uniform(0.8, 1, count)
+            for w, count in runs
+        ]
+    )
+    primals = (*coords, rng.normal(size=m) + 1, variance, 1.0)
+    return shape, tuple(jnp.asarray(p, dtype) for p in primals)
+
+
+def _runs_loss(enable_triton, shape, runs, g, by_runs, *primals):
+    """`sum(g * spread)`, the runs spread in one call or one call per run."""
+    *coords, amplitude, variance, pixel_size = primals
+    if by_runs:
+        out = spread_gaussians_by_widths(
+            tuple(coords),
+            amplitude,
+            variance,
+            shape,
+            pixel_size=pixel_size,
+            runs=runs,
+            use_erf=True,
+            enable_triton=enable_triton,
+        )
+        return jnp.sum(g * out)
+    total, start = 0.0, 0
+    for width, count in runs:
+        if count:
+            p = (
+                *(c[start : start + count] for c in coords),
+                amplitude[start : start + count],
+            )
+            v = variance[start : start + count]
+            total = total + _spread_loss(
+                enable_triton, shape, width, g, *p, v, pixel_size
+            )
+        start += count
+    return total
+
+
+_RUNS = ((3, 40), (5, 300), (7, 0), (9, 25))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize(
+    "method",
+    [
+        *(
+            pytest.param(m, marks=requires_gpu)
+            for m in ("nupts-driven", *SUBPROBLEM_METHODS, "auto")
+        ),
+        None,
+    ],
+)
+def test_runs_match_one_call_per_run(monkeypatch, method, ndim, dtype):
+    """Forward, gradient and HVP; `method` `None`: the pure-JAX backend."""
+    if method is not None:
+        _use_spread_method(monkeypatch, method)
+    enable_triton = method is not None
+    shape, primals = _runs_problem(ndim, dtype, _RUNS)
+    g = jnp.asarray(np.random.default_rng(7).normal(size=shape), dtype)
+    tol = 1e-5 if dtype == np.float32 else 1e-12
+    losses = [
+        partial(_runs_loss, enable_triton, shape, _RUNS, g, b) for b in (False, True)
+    ]
+    argnums = tuple(range(len(primals)))
+    tangent = tuple(jnp.asarray(0.1 * np.ones_like(p)) for p in primals)
+    for transform in (
+        lambda f: f,
+        lambda f: jax.grad(f, argnums=argnums),
+        lambda f: lambda *p: jax.jvp(jax.grad(f, argnums=argnums), p, tangent)[1],
+    ):
+        expected, actual = (jax.jit(transform(f))(*primals) for f in losses)
+        for a, e in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
+            assert _relative_error(np.asarray(a), np.asarray(e)) <= tol
+
+
+def _primitive_names(fn, *args):
+    found = []
+
+    def visit(jaxpr):
+        for eqn in jaxpr.eqns:
+            found.append(eqn.primitive.name)
+            for v in eqn.params.values():
+                for sub in v if isinstance(v, (tuple, list)) else (v,):
+                    if isinstance(sub, _jax_core.ClosedJaxpr):
+                        visit(sub.jaxpr)
+                    elif isinstance(sub, _jax_core.Jaxpr):
+                        visit(sub)
+
+    visit(jax.make_jaxpr(fn)(*args).jaxpr)
+    return found
+
+
+@requires_gpu
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+def test_runs_share_one_binning(monkeypatch, method, ndim):
+    """Three runs: one sort of the points, a launch per run."""
+    _use_spread_method(monkeypatch, method)
+    shape, primals = _runs_problem(ndim, np.float32, _RUNS)
+
+    def forward(*p):
+        return spread_gaussians_by_widths(
+            tuple(p[:ndim]),
+            *p[ndim:-1],
+            shape,
+            pixel_size=p[-1],
+            runs=_RUNS,
+            use_erf=True,
+            enable_triton=True,
+        )
+
+    names = _primitive_names(forward, *primals)
+    assert names.count("sort") == 1
+    assert len(_gpu_kernel_eqns(forward, *primals)) == 3
 
 
 # ── Choosing the method (`CRYOJAX_SPREAD_METHOD="auto"`) ───────────────────────

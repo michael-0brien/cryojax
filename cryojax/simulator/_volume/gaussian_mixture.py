@@ -29,6 +29,7 @@ from ...ndimage import (
     spread_gaussians_3d,
 )
 from ...ndimage._internal import n_spread_per_variance
+from ...ndimage._spreading import spread_gaussians_by_widths
 from .._image_config import AbstractImageConfig
 from .._internal import inverse_2x2
 from .._pose import AbstractPose
@@ -1092,6 +1093,17 @@ def _gaussians_to_projection_spread(
     """
 
     def spread(_positions, _amplitude, _variance, _n_spread):
+        if isinstance(_n_spread, tuple):
+            return spread_gaussians_by_widths(
+                tuple(_positions[:, a] for a in range(2)),
+                _amplitude,
+                _variance,
+                shape,
+                pixel_size=pixel_size,
+                runs=_n_spread,
+                use_erf=use_erf,
+                enable_triton=enable_triton,
+            )
         return spread_gaussians_2d(
             _positions[:, 0],
             _positions[:, 1],
@@ -1207,6 +1219,17 @@ def _gaussians_to_real_voxels_spread(
     """
 
     def spread(_positions, _amplitude, _variance, _n_spread):
+        if isinstance(_n_spread, tuple):
+            return spread_gaussians_by_widths(
+                tuple(_positions[:, a] for a in range(3)),
+                _amplitude,
+                _variance,
+                shape,
+                pixel_size=voxel_size,
+                runs=_n_spread,
+                use_erf=use_erf,
+                enable_triton=enable_triton,
+            )
         return spread_gaussians_3d(
             _positions[:, 0],
             _positions[:, 1],
@@ -1247,7 +1270,8 @@ def _spread_buckets(
     context: str,
 ) -> Array:
     """Spread the gaussians of each width in `n_spread` with `spread(positions,
-    amplitudes, variances, width)`, in ascending width, and sum."""
+    amplitudes, variances, width)`, in ascending width, and sum: with `n_batches` 1,
+    in one call, `width` the runs `((width, count), ...)`."""
     n_gaussians = amplitudes.size
     n_planned = sum(np.shape(indices)[0] for indices in n_spread.values())
     if n_planned != n_gaussians:
@@ -1261,6 +1285,12 @@ def _spread_buckets(
         amplitudes.reshape(-1),
         variances.reshape(-1),
     )
+    widths = [w for w in sorted(n_spread) if np.shape(n_spread[w])[0] > 0]
+    if n_batches == 1 and widths:
+        # One call: the GPU kernels bin every width's gaussians at once
+        order = jnp.concatenate([jnp.asarray(n_spread[w]) for w in widths])
+        xs = tuple(x.at[order].get(unique_indices=True) for x in flat)
+        return spread(*xs, tuple((w, np.shape(n_spread[w])[0]) for w in widths))
     total = jnp.zeros(shape, dtype=amplitudes.dtype)
     for width in sorted(n_spread):
         indices = n_spread[width]

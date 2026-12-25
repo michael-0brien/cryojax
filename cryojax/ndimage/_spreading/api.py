@@ -13,7 +13,14 @@ from jaxtyping import Array, Float, Int
 
 from ..._internal import match_varying_axes
 from ...jax_util import FloatLike, NDArrayLike
-from .._internal import n_spread_per_variance, resolve_enable_triton
+from .._internal import (
+    gather_runs,
+    n_spread_per_variance,
+    points_per_value,
+    resolve_enable_triton,
+    run_slices,
+    take_points,
+)
 from . import triton
 from .spread import spread_2d_bwd, spread_2d_impl, spread_3d_bwd, spread_3d_impl
 
@@ -432,7 +439,8 @@ def _spread_2d_dispatch(
             n_spread,
             use_erf,
         )
-    return spread_2d_impl(
+    return _per_run(
+        spread_2d_impl,
         i,
         j,
         amplitude,
@@ -471,7 +479,8 @@ def _spread_2d_dispatch_fwd(
             use_erf,
         )
     else:
-        out = spread_2d_impl(
+        out = _per_run(
+            spread_2d_impl,
             i,
             j,
             amplitude,
@@ -491,6 +500,14 @@ def _spread_2d_dispatch_bwd(
     del use_triton_fwd
     if use_triton_bwd:
         cotangents = triton.spread_vjp_2d(ny, nx, n_spread, use_erf, res, g)
+    elif isinstance(n_spread, tuple):
+        cotangents = gather_runs(
+            n_spread,
+            res,
+            (),
+            (),
+            lambda w, r, _: spread_2d_bwd(ny, nx, w, use_erf, r, g),
+        )
     else:
         cotangents = spread_2d_bwd(ny, nx, n_spread, use_erf, res, g)
     return match_varying_axes(cotangents, res)
@@ -529,7 +546,8 @@ def _spread_3d_dispatch(
             n_spread,
             use_erf,
         )
-    return spread_3d_impl(
+    return _per_run(
+        spread_3d_impl,
         i,
         j,
         k,
@@ -574,7 +592,8 @@ def _spread_3d_dispatch_fwd(
             use_erf,
         )
     else:
-        out = spread_3d_impl(
+        out = _per_run(
+            spread_3d_impl,
             i,
             j,
             k,
@@ -596,6 +615,14 @@ def _spread_3d_dispatch_bwd(
     del use_triton_fwd
     if use_triton_bwd:
         cotangents = triton.spread_vjp_3d(nz, ny, nx, n_spread, use_erf, res, g)
+    elif isinstance(n_spread, tuple):
+        cotangents = gather_runs(
+            n_spread,
+            res,
+            (),
+            (),
+            lambda w, r, _: spread_3d_bwd(nz, ny, nx, w, use_erf, r, g),
+        )
     else:
         cotangents = spread_3d_bwd(nz, ny, nx, n_spread, use_erf, res, g)
     return match_varying_axes(cotangents, res)
@@ -607,6 +634,49 @@ _spread_3d_dispatch.defvjp(_spread_3d_dispatch_fwd, _spread_3d_dispatch_bwd)
 # ============================================================================
 # Private helpers
 # ============================================================================
+
+
+def _per_run(impl, *args, n_spread, **kwargs):
+    """The pure-JAX `impl(*points, *shape, ...)` at each run's width, summed."""
+    if not isinstance(n_spread, tuple):
+        return impl(*args, n_spread=n_spread, **kwargs)
+    ndim = (len(args) - 2) // 2
+    points, shape = args[: ndim + 2], args[ndim + 2 :]
+    per_point = points_per_value(points)
+    return sum(
+        impl(
+            *take_points(points, per_point, start, stop, 0), *shape, n_spread=w, **kwargs
+        )
+        for w, start, stop in run_slices(n_spread)
+        if start < stop
+    )
+
+
+def spread_gaussians_by_widths(
+    coordinates, amplitude, variance, shape, *, pixel_size, runs, use_erf, enable_triton
+):
+    """`spread_gaussians_2d` or `_3d` (by `len(shape)`) of points in consecutive
+    runs, `runs` of `(n_spread, count)`, each at its own `n_spread`, as one sum. With
+    the GPU kernels, the runs' scatters share one binning and one output buffer."""
+    for n_spread, _ in runs:
+        _check_n_spread(n_spread, shape)
+    use_triton_fwd, use_triton_bwd = resolve_enable_triton(enable_triton)
+    grid = [
+        _normalize_coord_to_grid(c, n, pixel_size)
+        for c, n in zip(coordinates, shape[::-1])
+    ]
+    dispatch = _spread_2d_dispatch if len(shape) == 2 else _spread_3d_dispatch
+    return dispatch(
+        *grid,
+        amplitude,
+        variance,
+        pixel_size,
+        *shape,
+        tuple(runs),
+        use_erf,
+        use_triton_fwd,
+        use_triton_bwd,
+    )
 
 
 def _check_n_spread(n_spread: int, shape: tuple[int, ...]) -> None:

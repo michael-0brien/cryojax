@@ -234,3 +234,50 @@ def bincount(indices, weights=None, *, length):
         counts = jnp.zeros((copies * length, *weights.shape[1:]), weights.dtype)
         counts = counts.at[index].add(weights, mode="drop")
     return counts.reshape(copies, length, *counts.shape[1:]).sum(axis=0)
+
+
+# A `tuple` `n_spread`, `((width, count), ...)`, spreads consecutive runs of points at
+# their own widths.
+
+
+def points_per_value(values):
+    """Which of `values` (coordinates, amplitude, variance, pixel size, ...) hold one
+    value per point."""
+    m = jnp.shape(values[0])[0]
+    return tuple(jnp.ndim(v) == 1 and jnp.shape(v)[0] == m for v in values)
+
+
+def run_slices(runs):
+    """`(width, start, stop)` of each run."""
+    start = 0
+    for width, count in runs:
+        yield width, start, start + count
+        start += count
+
+
+def take_points(values, per_point, start, stop, axis):
+    """The points `start:stop` of the per-point `values`, along `axis`."""
+    return tuple(
+        jax.lax.slice_in_dim(v, start, stop, axis=axis) if p else v
+        for v, p in zip(values, per_point)
+    )
+
+
+def gather_runs(runs, res, nonzero_tangents, nonzero, gather):
+    """A gather's outputs (per coordinate, amplitude, variance, pixel size) for each
+    of `runs`, `gather(width, res, tangents)`: per-point outputs joined, shared ones
+    summed. Tangent outputs (`nonzero` given) lead with the direction axis."""
+    per_point = points_per_value(res)
+    tangent_per_point = [p for p, nz in zip((*per_point, False), nonzero) if nz]
+    axis = 1 if nonzero else 0
+    outs = []
+    for width, start, stop in run_slices(runs):
+        if start == stop:
+            continue
+        r = take_points(res, per_point, start, stop, 0)
+        t = take_points(nonzero_tangents, tangent_per_point, start, stop, 1)
+        outs.append(gather(width, r, t))
+    return tuple(
+        jnp.concatenate(parts, axis=axis) if p else sum(parts)
+        for p, parts in zip(per_point, zip(*outs))
+    )

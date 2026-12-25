@@ -10,6 +10,9 @@ across the whole call.
 With `CRYOJAX_SPREAD_METHOD` "subprob" or "output-driven" (cuFINUFFT's `gpu_method`
 2 or 3), or as "auto" chooses (`_triton.choose_spread_method`), the scatter and its
 tangent spread by subproblems in shared memory (`_triton.spread_by_subproblems`).
+Under "output-driven", and under "auto" where it would choose it, the gathers run by
+footprint (`_Footprint`): a point's weights once per axis, its `(y, x)` plane across
+lanes. They use no shared memory, so a tile too large for it does not change them.
 
 The primal (`spread_{2,3}d`) scatters, so it needs atomics (only
 available on the Triton backend). Its VJP (`spread_vjp_{2,3}d`) is
@@ -24,7 +27,8 @@ kernel itself produces), rather than an in-kernel atomic reduction.
 Benchmarking (see project history/memory) found the *forward* kernel rarely
 beats the pure-JAX backend outright (serial `atomic_add` contention), but
 the *backward* kernel is a real, consistent win (no such contention -- it's
-a gather) in both memory and speed. There is no single best
+a gather) in both memory and speed. That holds for many points: a few wide ones,
+one per lane, leave the GPU idle, which the footprint gathers fix. There is no single best
 `enable_triton` configuration across hardware/scale; see that parameter's
 docstring in `api.py` for the actual recommendation. The `enable_triton`
 custom-VJP dispatch that chooses between this file's kernels and the
@@ -37,7 +41,8 @@ Implementation notes:
   them, so forward mode stays autodiff.
 - The scatter adds into a zeros buffer (see `launch`).
 - The `n_spread x n_spread[ x n_spread]` neighborhood is a nested loop, not
-  unrolled: unrolling makes compile time scale with `n_spread**ndim`.
+  unrolled: unrolling makes compile time scale with `n_spread**ndim`. The footprint
+  gathers hold the `(y, x)` plane as tensors and loop over `z`.
 """
 
 import dataclasses
@@ -54,10 +59,14 @@ from .._internal import (
     add,
     batchable,
     choose_block_size,
+    gather_runs,
     is_zero,
     jvp_over_nonzero,
     mul,
     neg,
+    points_per_value,
+    run_slices,
+    take_points,
     tangent_operands,
 )
 from .._triton import (
@@ -65,8 +74,9 @@ from .._triton import (
     Writer,
     choose_spread_method,
     launch,
-    prefers_output_driven,
+    multiprocessor_count,
     spread_by_subproblems,
+    spread_segments_by_subproblems,
 )
 
 
@@ -297,14 +307,23 @@ def _footprint_points(n_spread):
     return max(1, _FOOTPRINT_CELLS // taps**2)
 
 
-def _gathers_by_footprint(shape, n_spread):
-    """Whether the gathers run by footprint: under "output-driven", and under "auto"
-    as the scatter's rule would choose it. Not the scatter's resolved method: a
-    footprint gather needs no shared memory, and the widest kernels, whose scatter
-    falls back to nupts-driven, gain the most from it."""
-    if CRYOJAX_SPREAD_METHOD == "auto":
-        return prefers_output_driven(n_spread, len(shape))
-    return CRYOJAX_SPREAD_METHOD == "output-driven"
+# Under "auto", a gather runs by footprint when its points, times the vmapped batch,
+# give fewer than this many per streaming multiprocessor: lanes over points leave the
+# GPU idle (measured on an RTX PRO 5000, `_footprint_rule` below)
+_FOOTPRINT_POINTS_PER_SM = 128
+
+
+def _gathers_by_footprint(shape, n_spread, num_points):
+    """Whether a gather of `num_points` runs by footprint, as a function of the vmapped
+    batch size: always under "output-driven", under "auto" when the points leave
+    the GPU idle. Not the scatter's method: a footprint gather needs no shared
+    memory."""
+    if CRYOJAX_SPREAD_METHOD == "output-driven":
+        return lambda batch: True
+    if CRYOJAX_SPREAD_METHOD != "auto":
+        return lambda batch: False
+    limit = _FOOTPRINT_POINTS_PER_SM * multiprocessor_count()
+    return lambda batch: num_points * batch < limit
 
 
 # A footprint gather's outputs are sums over each point's cells of a gathered value
@@ -520,7 +539,8 @@ def _make_spread_vjp_tangent_footprint_kernel(
     shape, n_spread, use_erf, points, m_total, dtype, nonzero, n_directions, batch
 ):
     """`_make_spread_vjp_tangent_kernel` by footprint (`_Footprint`): each output's
-    product-rule terms, `_family` and `_tangent_family`, summed separably."""
+    product-rule terms, `_family` and `_tangent_family`, summed separably. A loop over
+    the directions, one at a time: the terms of all at once would not fit registers."""
     ndim = len(shape)
     coordinates = _COORDINATES[:ndim]
     names = (*coordinates, "amp", "var", "pix", "g")
@@ -529,47 +549,55 @@ def _make_spread_vjp_tangent_footprint_kernel(
     params = [*coordinates, "amp", "var", "pix", "g", *_tangent_params(names, nonzero)]
     params += [f"od{c}" for c in coordinates] + ["odamp", "odvar", "odpix"]
     w = Writer("spread_vjp_tangent_footprint", params, points, m_total, batch)
-    T = _read_directions(w, nonzero, names, n_directions, m_total)
     # Grid axis `a` is coordinate `ndim - 1 - a`
     per_axis_names = coordinates[::-1]
-    f = _Footprint(
-        w,
-        shape,
-        n_spread,
-        use_erf,
-        dtype,
-        lambda a: [(t[per_axis_names[a]], t["var"], t["pix"]) for t in T],
-    )
     kinds = ["amp", *(("coord", a) for a in range(ndim)), "var", "pix"]
-    terms = []
-    for d in range(n_directions):
-        tg = ("tg", d) if nonzero_of["g"] else None
-        tamp = T[d]["amp"]
+
+    def direction(d, carry):
+        t = dict.fromkeys(names)
+        for name in names[:-1]:
+            if nonzero_of[name]:
+                t[name] = (
+                    w.let(f"tl.load(t_pix + {d.name})")
+                    if name == "pix"
+                    else w.load_point(f"t_{name}", d, m_total)
+                )
+        f = _Footprint(
+            w,
+            shape,
+            n_spread,
+            use_erf,
+            dtype,
+            lambda a: [(t[per_axis_names[a]], t["var"], t["pix"])],
+        )
+        tg = ("tg", 0) if nonzero_of["g"] else None
+        terms = []
         for kind in kinds:
             family = _family(ndim, kind)
-            tangent = _tangent_family(family, d, lambda a, d=d: f.has_tangent(a, d))
+            tangent = _tangent_family(family, 0, lambda a: f.has_tangent(a, 0))
             # The gradient is `amp * sum(g * family)`, the amplitude's own `sum(g *
             # family)`
             amp = None if kind == "amp" else f.amp
-            out = (kind, d)
             if tg is not None:
-                terms += [(out, amp, tg, s, fs) for s, fs in family]
-            if tamp is not None and kind != "amp":
-                terms += [(out, tamp, "g", s, fs) for s, fs in family]
-            terms += [(out, amp, "g", s, fs) for s, fs in tangent]
+                terms += [(kind, amp, tg, s, fs) for s, fs in family]
+            if t["amp"] is not None and kind != "amp":
+                terms += [(kind, t["amp"], "g", s, fs) for s, fs in family]
+            terms += [(kind, amp, "g", s, fs) for s, fs in tangent]
 
-    def load(value, flat):
-        if value == "g":
-            return w.let(f"tl.load(g + {flat.name})")
-        return w.let(f"tl.load(t_g + {value[1] * n_pixels} + {flat.name})")
+        def load(value, flat):
+            if value == "g":
+                return w.let(f"tl.load(g + {flat.name})")
+            return w.let(f"tl.load(t_g + {d.name} * {n_pixels} + {flat.name})")
 
-    out = f.outputs(terms, load)
-    zero = w.zeros("i")
-    for d in range(n_directions):
+        out = f.outputs(terms, load)
+        zero = w.zeros("i")
         for a, c in enumerate(per_axis_names):
-            w.store_point(f"od{c}", out.get((("coord", a), d), zero), d, m_total)
+            w.store_point(f"od{c}", out.get(("coord", a), zero), d, m_total)
         for name in ("amp", "var", "pix"):
-            w.store_point(f"od{name}", out.get((name, d), zero), d, m_total)
+            w.store_point(f"od{name}", out.get(name, zero), d, m_total)
+        return carry
+
+    w.fori_loop(0, n_directions, direction, [])
     return w.compile()
 
 
@@ -746,21 +774,10 @@ def _make_spread_vjp_tangent_kernel(
 
 
 def _launch(
-    make,
-    shape,
-    operands,
-    out_shapes,
-    accumulate,
-    n_spread,
-    use_erf,
-    name,
-    *extra,
-    block_size=None,
-    num_warps=None,
+    make, shape, operands, out_shapes, accumulate, n_spread, use_erf, name, *extra
 ):
     m_total, dtype = operands[0].shape[0], operands[0].dtype
-    if block_size is None:
-        block_size = choose_block_size(n_spread, ndim=len(shape))
+    block_size = choose_block_size(n_spread, ndim=len(shape))
     build = partial(
         make, shape, n_spread, use_erf, block_size, m_total, dtype.name, *extra
     )
@@ -772,7 +789,41 @@ def _launch(
         math.ceil(m_total / block_size),
         dtype,
         name,
-        num_warps=num_warps,
+    )
+
+
+def _launch_gather(
+    make, make_footprint, shape, operands, out_shapes, n_spread, use_erf, name, *extra
+):
+    """`_launch` of the gather `make`, or by footprint `make_footprint` as
+    `_gathers_by_footprint` chooses once the vmapped batch is known."""
+    m_total, dtype = operands[0].shape[0], operands[0].dtype
+    footprint = _gathers_by_footprint(shape, n_spread, m_total)
+
+    def variant(batch):
+        if footprint(batch):
+            block_size, kernel = _footprint_points(n_spread), make_footprint
+            warps = _FOOTPRINT_WARPS
+            kernel_name = f"{name}_footprint"
+        else:
+            block_size = choose_block_size(n_spread, ndim=len(shape))
+            kernel, warps, kernel_name = make, None, name
+        build = partial(
+            kernel, shape, n_spread, use_erf, block_size, m_total, dtype.name, *extra
+        )
+        return build, math.ceil(m_total / block_size), kernel_name, warps
+
+    build, grid_size, kernel_name, warps = variant(1)
+    return launch(
+        build,
+        operands,
+        out_shapes,
+        False,
+        grid_size,
+        dtype,
+        kernel_name,
+        num_warps=warps,
+        select=variant,
     )
 
 
@@ -789,6 +840,9 @@ def _primal_operands(coords, amplitude, variance, pixel_size):
 
 
 def _spread(shape, coords, amplitude, variance, pixel_size, n_spread, use_erf):
+    if isinstance(n_spread, tuple):
+        primals = (*coords, amplitude, variance, pixel_size)
+        return _scatter_segments(shape, primals, (), None, n_spread, use_erf, 1)[0]
     operands = _primal_operands(coords, amplitude, variance, pixel_size)
     method = choose_spread_method(
         CRYOJAX_SPREAD_METHOD, shape, n_spread, operands[0].dtype
@@ -909,21 +963,22 @@ class _Scatter:
 
 
 def _spread_vjp(shape, res, g, n_spread, use_erf):
+    if isinstance(n_spread, tuple):
+        return gather_runs(
+            n_spread, res, (), (), lambda w, r, _: _spread_vjp(shape, r, g, w, use_erf)
+        )
     *coords, amplitude, variance, pixel_size = res
     operands = _primal_operands(coords, amplitude, variance, pixel_size)
     dtype, m_total = operands[0].dtype, operands[0].shape[0]
-    footprint = _gathers_by_footprint(shape, n_spread)
-    out = _launch(
-        _make_spread_vjp_footprint_kernel if footprint else _make_spread_vjp_kernel,
+    out = _launch_gather(
+        _make_spread_vjp_kernel,
+        _make_spread_vjp_footprint_kernel,
         shape,
         [*operands, g.astype(dtype).reshape(-1)],
         [(m_total,)] * (len(shape) + 3),
-        False,
         n_spread,
         use_erf,
-        "spread_vjp_footprint" if footprint else "spread_vjp",
-        block_size=_footprint_points(n_spread) if footprint else None,
-        num_warps=_FOOTPRINT_WARPS if footprint else None,
+        "spread_vjp",
     )
     *dcoords, damplitude, dvariance_pp, dpixel_size_pp = out
     dvariance = jnp.sum(dvariance_pp) if jnp.ndim(variance) == 0 else dvariance_pp
@@ -934,8 +989,12 @@ def _spread_tangent(shape, primals, nonzero_tangents, nonzero, n_spread, use_erf
     """The scatter's tangent in every direction of `nonzero_tangents`, each with a
     leading direction axis (aligned with the `True`s of `nonzero`):
     `(n_directions, *shape)`."""
-    *coords, amplitude, variance, pixel_size = primals
     n_directions = nonzero_tangents[0].shape[0]
+    if isinstance(n_spread, tuple):
+        return _scatter_segments(
+            shape, primals, nonzero_tangents, nonzero, n_spread, use_erf, n_directions
+        )
+    *coords, amplitude, variance, pixel_size = primals
     operands = _primal_operands(coords, amplitude, variance, pixel_size)
     names = (*_COORDINATES[: len(shape)], "amp", "var", "pix")
     tangents = tangent_operands(
@@ -971,6 +1030,12 @@ def _spread_vjp_tangent(shape, res, g, nonzero_tangents, nonzero, n_spread, use_
     """The gather's tangent -- its outputs' -- in every direction of
     `nonzero_tangents` (leading direction axis, aligned with the `True`s of
     `nonzero`)."""
+    if isinstance(n_spread, tuple):
+
+        def gather(width, res, tangents):
+            return _spread_vjp_tangent(shape, res, g, tangents, nonzero, width, use_erf)
+
+        return gather_runs(n_spread, res, nonzero_tangents, nonzero, gather)
     *coords, amplitude, variance, pixel_size = res
     n_directions = nonzero_tangents[0].shape[0]
     operands = _primal_operands(coords, amplitude, variance, pixel_size)
@@ -983,24 +1048,17 @@ def _spread_vjp_tangent(shape, res, g, nonzero_tangents, nonzero, n_spread, use_
         [n for n, nz in zip(names, nonzero) if nz],
         dtype,
     )
-    footprint = _gathers_by_footprint(shape, n_spread)
-    out = _launch(
-        (
-            _make_spread_vjp_tangent_footprint_kernel
-            if footprint
-            else _make_spread_vjp_tangent_kernel
-        ),
+    out = _launch_gather(
+        _make_spread_vjp_tangent_kernel,
+        _make_spread_vjp_tangent_footprint_kernel,
         shape,
         [*operands, *tangents],
         [(n_directions, m_total)] * (len(shape) + 3),
-        False,
         n_spread,
         use_erf,
-        "spread_vjp_tangent_footprint" if footprint else "spread_vjp_tangent",
+        "spread_vjp_tangent",
         nonzero,
         n_directions,
-        block_size=_footprint_points(n_spread) if footprint else None,
-        num_warps=_FOOTPRINT_WARPS if footprint else None,
     )
     *odcoords, odamplitude, odvariance_pp, odpixel_size_pp = out
     return (
@@ -1009,6 +1067,55 @@ def _spread_vjp_tangent(shape, res, g, nonzero_tangents, nonzero, n_spread, use_
         jnp.sum(odvariance_pp, axis=-1) if jnp.ndim(variance) == 0 else odvariance_pp,
         jnp.sum(odpixel_size_pp, axis=-1),
     )
+
+
+# A `tuple` `n_spread`, `((width, count), ...)`, spreads consecutive runs of points at
+# their own widths. The scatters bin every run in one sort into one buffer when every
+# width spreads by subproblems; the gathers, which do not bin, run each slice.
+
+
+def _scatter_segments(shape, primals, nonzero_tangents, nonzero, segments, use_erf, n):
+    """`(n, *shape)`: the scatter (`nonzero` `None`, `n` 1) or its tangent of each run
+    of `segments`, summed."""
+    ndim = len(shape)
+    dtype = primals[0].dtype
+    methods = [
+        choose_spread_method(CRYOJAX_SPREAD_METHOD, shape, w, dtype) for w, _ in segments
+    ]
+    if all(m is not None for m in methods):
+        operands = _primal_operands(primals[:ndim], *primals[ndim:])
+        tangents = ()
+        if nonzero is not None:
+            names = (*_COORDINATES[:ndim], "amp", "var", "pix")
+            tangents = tangent_operands(
+                nonzero_tangents,
+                [p for p, nz in zip(operands, nonzero) if nz],
+                [n for n, nz in zip(names, nonzero) if nz],
+                dtype,
+            )
+        runs = tuple(
+            (count, width, _Scatter(width, use_erf, nonzero), method)
+            for (width, count), method in zip(segments, methods)
+        )
+        u = jnp.stack(operands[:ndim], axis=-1)
+        rest = [x[None] for x in (*operands[ndim:], *tangents)]
+        (out,) = spread_segments_by_subproblems(u[None], rest, shape, runs, 1, n)
+        return out.reshape(n, *shape)
+    per_point = points_per_value(primals)
+    tangent_per_point = [p for p, nz in zip(per_point, nonzero or ()) if nz]
+    total = jnp.zeros((n, *shape), dtype)
+    for width, start, stop in run_slices(segments):
+        if start == stop:
+            continue
+        sliced = take_points(primals, per_point, start, stop, 0)
+        if nonzero is None:
+            *coords, amplitude, variance, pixel_size = sliced
+            out = _spread(shape, coords, amplitude, variance, pixel_size, width, use_erf)
+            total = total + out[None]
+        else:
+            t = take_points(nonzero_tangents, tangent_per_point, start, stop, 1)
+            total = total + _spread_tangent(shape, sliced, t, nonzero, width, use_erf)
+    return total
 
 
 # ============================================================================

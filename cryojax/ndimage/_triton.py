@@ -367,13 +367,17 @@ def launch(
     name,
     levels=(),
     num_warps=None,
+    select=None,
 ):
     """Run the kernel `build(batch)` on `grid_size` programs: `out_shapes` plain outputs,
     or with `accumulate` one zeros buffer it atomically adds into. Under `jax.vmap`, one
     launch with grid axis 1 over the batch; `levels`
     are the enclosing vmaps, outermost first, as `(size, batched per operand)`;
-    `num_warps` per program, else Triton's default."""
+    `num_warps` per program, else Triton's default. `select(batch_size)`, if given,
+    replaces `(build, grid_size, name, num_warps)` once the batch size is known."""
     sizes = tuple(size for size, _ in levels)
+    if select is not None:
+        build, grid_size, name, num_warps = select(math.prod(sizes))
     warps = {} if num_warps is None else {"num_warps": num_warps}
     if grid_size == 0:
         return _vary_like(
@@ -426,6 +430,7 @@ def launch(
             name,
             ((axis_size, flags), *levels),
             num_warps,
+            select,
         )
         return out, [True] * len(out)
 
@@ -433,22 +438,32 @@ def launch(
 
 
 def _add_into_zeros(operands, shape, dtype, kernel, grid, name, **params):
-    """The zeros buffer `shape` after `kernel` adds into it, its last argument. The
-    buffer's ref stays inside `run_state`: no effect reaches the enclosing custom
-    derivative rules, which have no state discharge."""
+    """The zeros buffer `shape` after `kernel` adds into it, its last argument."""
+    return _add_launches_into_zeros(
+        [(operands, kernel, grid, name, params)], shape, dtype
+    )
+
+
+def _add_launches_into_zeros(launches, shape, dtype):
+    """The zeros buffer `shape` after each of `launches`, `(operands, kernel, grid,
+    name, params)`, adds into it, its last argument. The buffer's ref stays inside
+    `run_state`: no effect reaches the enclosing custom derivative rules, which have no
+    state discharge."""
 
     def add_into(buffer):
-        jt.triton_call(
-            *operands,
-            buffer,
-            kernel=kernel,
-            out_type=(),
-            grid=grid,
-            name=name,
-            **params,
-            **_OPTIONS,
-        )
+        for operands, kernel, grid, name, params in launches:
+            jt.triton_call(
+                *operands,
+                buffer,
+                kernel=kernel,
+                out_type=(),
+                grid=grid,
+                name=name,
+                **params,
+                **_OPTIONS,
+            )
 
+    operands = [x for launch in launches for x in launch[0]]
     (out,) = _vary_like(operands, [pl.run_state(add_into)(jnp.zeros(shape, dtype))])
     return out
 
@@ -491,11 +506,6 @@ _OUTPUT_DRIVEN_CELLS = 256
 _TESTED = "Tested: triton 3.8–3.10 (pip install 'triton>=3.8,<3.11')"
 
 
-def prefers_output_driven(width, ndim):
-    """`"auto"`'s choice of output-driven over subprob, by the footprint alone."""
-    return width**ndim >= _OUTPUT_DRIVEN_CELLS
-
-
 def choose_spread_method(setting, fine_shape, width, dtype):
     """The method of `SUBPROBLEM_METHODS` to spread by for `CRYOJAX_SPREAD_METHOD`
     `setting`, or `None` for nupts-driven. `"auto"`: output-driven when a point's
@@ -506,7 +516,7 @@ def choose_spread_method(setting, fine_shape, width, dtype):
     ndim, auto = len(fine_shape), setting == "auto"
     method = setting
     if auto:
-        method = "output-driven" if prefers_output_driven(width, ndim) else "subprob"
+        method = "output-driven" if width**ndim >= _OUTPUT_DRIVEN_CELLS else "subprob"
     itemsize = np.dtype(dtype).itemsize
     if _bin_shape(fine_shape, width, itemsize, method) is None:
         if auto:
@@ -603,10 +613,22 @@ def spread_by_subproblems(
     `(B, D * R, *fine_shape)`: grid `d * R + r` as `model` writes it from `operands`,
     each leading with `B`, by `method` of `SUBPROBLEM_METHODS`. A point's taps start
     at `ceil(u - width / 2)`. Under `jax.vmap`, the batch joins the point sets."""
+    segments = ((u.shape[1], width, model, method),)
+    return spread_segments_by_subproblems(
+        u, operands, fine_shape, segments, num_grids, num_directions
+    )
+
+
+def spread_segments_by_subproblems(
+    u, operands, fine_shape, segments, num_grids, num_directions
+):
+    """`spread_by_subproblems` of consecutive runs of points, `segments` of
+    `(count, width, model, method)`, into one sum: one sort of the points into bins,
+    one zeros buffer, a launch per segment."""
 
     def run(u, *operands):
         return _spread_by_subproblems(
-            u, operands, fine_shape, width, model, num_grids, num_directions, method
+            u, operands, fine_shape, segments, num_grids, num_directions
         )
 
     fn = custom_vmap(run)
@@ -619,44 +641,57 @@ def spread_by_subproblems(
 
         batch = u.shape[1] if in_batched[0] else u.shape[0]
         u, *operands = (join(x, b) for x, b in zip((u, *operands), in_batched))
-        out = spread_by_subproblems(
-            u, operands, fine_shape, width, model, num_grids, num_directions, method
+        out = spread_segments_by_subproblems(
+            u, operands, fine_shape, segments, num_grids, num_directions
         )
         return out.reshape(axis_size, batch, *out.shape[1:]), True
 
     return fn(u, *operands)
 
 
-def _spread_by_subproblems(
-    u, operands, fine_shape, width, model, num_grids, num_directions, method
-):
+def _spread_by_subproblems(u, operands, fine_shape, segments, num_grids, num_directions):
     (batch, num_points, _), dtype = u.shape, u.dtype
     num_out = num_directions * num_grids
-    if batch * num_points * num_out == 0:
+    segments = tuple(s for s in segments if s[0] > 0)
+    if batch * num_points * num_out == 0 or not segments:
         return jnp.zeros((batch, num_out, *fine_shape), dtype)
-    warps = _num_warps(width, len(fine_shape), method)
-    bins = _bin_shape(fine_shape, width, np.dtype(dtype).itemsize, method)
-    num_bins = tuple(-(-n // b) for n, b in zip(fine_shape, bins))
+    itemsize = np.dtype(dtype).itemsize
+    plans = []
+    for count, width, model, method in segments:
+        bins = _bin_shape(fine_shape, width, itemsize, method)
+        num_bins = tuple(-(-n // b) for n, b in zip(fine_shape, bins))
+        plans.append((count, bins, num_bins))
     sizes = jnp.asarray(fine_shape[::-1], dtype)
     folded = u - sizes * jnp.floor(u / sizes)
     folded = jnp.where(folded >= sizes, folded - sizes, folded)
-    binned = jax.vmap(lambda f: _bin_points(f, fine_shape, bins, num_bins))(folded)
-    num_subproblems = binned[-1].shape[1]
-    kernel = _subproblem_kernel(
-        fine_shape, width, bins, num_bins, np.dtype(dtype).name, model, method, warps
-    )
-    out = _add_into_zeros(
-        [jnp.swapaxes(folded, 1, 2), *(x.astype(dtype) for x in operands), *binned],
-        (batch, num_out, math.prod(fine_shape)),
-        dtype,
-        kernel,
-        (num_subproblems * num_out, batch),
-        _kernel_name(model, method),
-        num_warps=warps,
-        M=num_points,
-        R=num_grids,
-        D=num_directions,
-        S=num_subproblems,
+    perm, *subproblems = jax.vmap(lambda f: _bin_points(f, plans))(folded)
+    shared = [jnp.swapaxes(folded, 1, 2), *(x.astype(dtype) for x in operands), perm]
+    launches = []
+    for (_, width, model, method), (_, bins, num_bins), sub in zip(
+        segments, plans, subproblems
+    ):
+        warps = _num_warps(width, len(fine_shape), method)
+        kernel = _subproblem_kernel(
+            fine_shape, width, bins, num_bins, np.dtype(dtype).name, model, method, warps
+        )
+        num_subproblems = sub[0].shape[1]
+        launches.append(
+            (
+                [*shared, *sub],
+                kernel,
+                (num_subproblems * num_out, batch),
+                _kernel_name(model, method),
+                dict(
+                    num_warps=warps,
+                    M=num_points,
+                    R=num_grids,
+                    D=num_directions,
+                    S=num_subproblems,
+                ),
+            )
+        )
+    out = _add_launches_into_zeros(
+        launches, (batch, num_out, math.prod(fine_shape)), dtype
     )
     return out.reshape(batch, num_out, *fine_shape)
 
@@ -707,39 +742,56 @@ def _shared_memory(edge, ndim, width, itemsize, method):
 
 
 @cache
+def multiprocessor_count():
+    """Streaming multiprocessors of the smallest local GPU."""
+    return min(_device_attribute(16))  # CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT
+
+
+@cache
 def _shared_memory_limit():
     """Shared memory per block on every local GPU, as FINUFFT reads it
     (`cudaDevAttrMaxSharedMemoryPerBlockOptin`)."""
+    return min(_device_attribute(97))
+
+
+def _device_attribute(attribute):
+    """A CUDA device attribute of every local GPU."""
     cuda = ctypes.CDLL("libcuda.so.1")
 
     def check(status):
         if status != 0:
-            raise RuntimeError(f"CUDA driver error {status} reading shared memory size")
+            raise RuntimeError(f"CUDA driver error {status} reading a device attribute")
 
     check(cuda.cuInit(0))
-    limits = []
+    values = []
     for device in jax.local_devices(backend="gpu"):
         handle, value = ctypes.c_int(), ctypes.c_int()
         check(cuda.cuDeviceGet(ctypes.byref(handle), device.local_hardware_id))
-        check(cuda.cuDeviceGetAttribute(ctypes.byref(value), 97, handle))
-        limits.append(value.value)
-    return min(limits)
+        check(cuda.cuDeviceGetAttribute(ctypes.byref(value), attribute, handle))
+        values.append(value.value)
+    return values
 
 
-def _bin_points(folded, fine_shape, bins, num_bins):
-    """`(perm, sub_bin, sub_start, sub_n)`: the points sorted by bin, and each
-    subproblem's bin, first sorted point and point count (0 past the last)."""
+def _bin_points(folded, plans):
+    """The points sorted by bin, then per run of `plans`, `(count, bins, num_bins)`:
+    `(sub_bin, sub_start, sub_n)`, each subproblem's bin (of its run's bins), first
+    sorted point and point count (0 past the run's last). The runs' bins are numbered
+    one after another, so one sort serves them all."""
     num_points = folded.shape[0]
-    total_bins = math.prod(num_bins)
-    index = jnp.zeros(num_points, jnp.int32)
-    stride = 1
-    # bins are numbered x fastest
-    for a, (b, nb) in enumerate(zip(bins[::-1], num_bins[::-1])):
-        i = jnp.clip(jnp.floor(folded[:, a]).astype(jnp.int32) // b, 0, nb - 1)
-        index = index + i * stride
-        stride *= nb
+    index, first, offset, bin_offsets = [], 0, 0, []
+    for count, bins, num_bins in plans:
+        run, stride = jnp.full(count, offset, jnp.int32), 1
+        # bins are numbered x fastest
+        for a, (b, nb) in enumerate(zip(bins[::-1], num_bins[::-1])):
+            i = jnp.floor(folded[first : first + count, a]).astype(jnp.int32) // b
+            run = run + jnp.clip(i, 0, nb - 1) * stride
+            stride *= nb
+        index.append(run)
+        bin_offsets.append(offset)
+        first, offset = first + count, offset + math.prod(num_bins)
+    total_bins = offset
     sorted_index, perm = jax.lax.sort_key_val(
-        index, jnp.arange(num_points, dtype=jnp.int32)
+        jnp.concatenate(index), jnp.arange(num_points, dtype=jnp.int32)
     )
     # Bin bounds by search, not a scatter-add: duplicate-index scatters are slow
     bounds = jnp.searchsorted(
@@ -748,20 +800,35 @@ def _bin_points(folded, fine_shape, bins, num_bins):
     start, counts = bounds[:-1], jnp.diff(bounds)
     per_bin = (counts + MAX_SUBPROBLEM_SIZE - 1) // MAX_SUBPROBLEM_SIZE
     inclusive = jnp.cumsum(per_bin)
-    num_subproblems = -(-num_points // MAX_SUBPROBLEM_SIZE) + total_bins
-    s = jnp.arange(num_subproblems, dtype=jnp.int32)
+    # Each run's subproblems are consecutive: at most `num_subproblems` slots each
+    slots, first_bin, last_bin, ends = [], [], [], []
+    for (count, _, num_bins), o in zip(plans, bin_offsets):
+        n = -(-count // MAX_SUBPROBLEM_SIZE) + math.prod(num_bins)
+        base = inclusive[o - 1] if o > 0 else 0
+        slots.append(base + jnp.arange(n, dtype=jnp.int32))
+        first_bin.append(np.full(n, o, np.int32))
+        last_bin.append(np.full(n, o + math.prod(num_bins) - 1, np.int32))
+        ends.append(jnp.full(n, inclusive[o + math.prod(num_bins) - 1]))
+    s, first_bin, last_bin, end = (
+        jnp.concatenate(x) for x in (slots, first_bin, last_bin, ends)
+    )
     sub_bin = jnp.minimum(
-        jnp.searchsorted(inclusive, s, side="right", method="scan_unrolled"),
-        total_bins - 1,
+        jnp.searchsorted(inclusive, s, side="right", method="scan_unrolled"), last_bin
     ).astype(jnp.int32)
     k = s - (inclusive[sub_bin] - per_bin[sub_bin])
     sub_start = start[sub_bin] + k * MAX_SUBPROBLEM_SIZE
     sub_n = jnp.where(
-        s < inclusive[-1],
+        s < end,
         jnp.minimum(MAX_SUBPROBLEM_SIZE, counts[sub_bin] - k * MAX_SUBPROBLEM_SIZE),
         0,
     )
-    return perm, sub_bin, sub_start.astype(jnp.int32), sub_n.astype(jnp.int32)
+    local = (sub_bin - first_bin, sub_start.astype(jnp.int32), sub_n.astype(jnp.int32))
+    out, first = [perm], 0
+    for slot in slots:
+        n = slot.shape[0]
+        out.append(tuple(x[first : first + n] for x in local))
+        first += n
+    return tuple(out)
 
 
 #
