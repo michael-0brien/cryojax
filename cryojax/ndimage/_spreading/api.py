@@ -127,7 +127,7 @@ def spread_gaussians_2d(
         program handles is not configurable here; it defaults to a flat
         128 (empirically the best overall choice across Ampere, Hopper,
         and Blackwell, in both 2D and 3D), overridable only via the
-        `CRYOJAX_GPU_BLOCK_SIZE` environment variable if you've
+        `CRYOJAX_TRITON_BLOCK_SIZE` environment variable if you've
         benchmarked a better value for your own (GPU, `M`, `n_spread`).
 
     **Returns:**
@@ -259,7 +259,7 @@ def spread_gaussians_3d(
         program handles is not configurable here; it defaults to a flat
         128 (empirically the best overall choice across Ampere, Hopper,
         and Blackwell, in both 2D and 3D), overridable only via the
-        `CRYOJAX_GPU_BLOCK_SIZE` environment variable if you've
+        `CRYOJAX_TRITON_BLOCK_SIZE` environment variable if you've
         benchmarked a better value for your own (GPU, `M`, `n_spread`).
 
     **Returns:**

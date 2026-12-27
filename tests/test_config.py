@@ -17,6 +17,29 @@ def test_enable_pallas_warns_and_still_applies(monkeypatch, value, expected):
         importlib.reload(config)
 
 
+def test_triton_block_size(monkeypatch):
+    monkeypatch.delenv("CRYOJAX_PALLAS_BLOCK_SIZE", raising=False)
+    monkeypatch.setenv("CRYOJAX_TRITON_BLOCK_SIZE", "64")
+    try:
+        importlib.reload(config)
+        assert config.CRYOJAX_TRITON_BLOCK_SIZE == 64
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
+
+
+def test_pallas_block_size_warns_and_still_applies(monkeypatch):
+    monkeypatch.delenv("CRYOJAX_TRITON_BLOCK_SIZE", raising=False)
+    monkeypatch.setenv("CRYOJAX_PALLAS_BLOCK_SIZE", "64")
+    try:
+        with pytest.warns(FutureWarning, match="CRYOJAX_TRITON_BLOCK_SIZE"):
+            importlib.reload(config)
+        assert config.CRYOJAX_TRITON_BLOCK_SIZE == 64
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
+
+
 @pytest.mark.parametrize(
     "value, expected",
     [

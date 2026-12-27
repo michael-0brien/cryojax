@@ -58,7 +58,16 @@ if "CRYOJAX_ENABLE_PALLAS" in os.environ:
         FutureWarning,
         stacklevel=2,
     )
-CRYOJAX_GPU_BLOCK_SIZE: int | None = _get_optional_int_var("CRYOJAX_GPU_BLOCK_SIZE")
+CRYOJAX_TRITON_BLOCK_SIZE: int | None = _get_optional_int_var("CRYOJAX_TRITON_BLOCK_SIZE")
+if CRYOJAX_TRITON_BLOCK_SIZE is None:
+    CRYOJAX_TRITON_BLOCK_SIZE = _get_optional_int_var("CRYOJAX_PALLAS_BLOCK_SIZE")
+if "CRYOJAX_PALLAS_BLOCK_SIZE" in os.environ:
+    warnings.warn(
+        "`CRYOJAX_PALLAS_BLOCK_SIZE` is deprecated and will be removed in a future "
+        "release. Use `CRYOJAX_TRITON_BLOCK_SIZE` instead.",
+        FutureWarning,
+        stacklevel=2,
+    )
 CRYOJAX_FINUFFT_BACKEND: str = _get_str_var(
     "CRYOJAX_FINUFFT_BACKEND", "native", ("native", "jax-finufft")
 )

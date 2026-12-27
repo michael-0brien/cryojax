@@ -17,7 +17,7 @@ import numpy as np
 from jax.custom_batching import custom_vmap
 from jax.custom_derivatives import SymbolicZero
 
-from .._config import CRYOJAX_ENABLE_TRITON, CRYOJAX_GPU_BLOCK_SIZE
+from .._config import CRYOJAX_ENABLE_TRITON, CRYOJAX_TRITON_BLOCK_SIZE
 from . import _triton
 
 
@@ -36,14 +36,14 @@ def choose_block_size(n_spread: int, ndim: int) -> int:
     instruction count) no longer applies now that the kernel uses
     `jax.lax.fori_loop`. A flat `block_size=128` is the best overall choice
     across all three architectures and both dimensionalities. Override via
-    the `CRYOJAX_GPU_BLOCK_SIZE` environment variable if you've
+    the `CRYOJAX_TRITON_BLOCK_SIZE` environment variable if you've
     benchmarked a better value for your own (GPU, M, n_spread) --
     deliberately not a function parameter, to keep the number of ways to
     configure this down to one.
     """
     del n_spread, ndim  # kept for API stability; the flat default doesn't use them
-    if CRYOJAX_GPU_BLOCK_SIZE is not None:
-        return CRYOJAX_GPU_BLOCK_SIZE
+    if CRYOJAX_TRITON_BLOCK_SIZE is not None:
+        return CRYOJAX_TRITON_BLOCK_SIZE
     return 128
 
 
