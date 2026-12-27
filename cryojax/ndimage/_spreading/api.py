@@ -104,16 +104,16 @@ def spread_gaussians_2d(
           worth it specifically when even `{"bwd": True}`'s memory isn't
           low enough, e.g. multi-particle refinement with many particles
           vmapped together.
-        - With `CRYOJAX_SCATTER_METHOD` `"subproblem-driven"` or `"output-driven"` (or
-          `2` or `3`, cuFINUFFT's `gpu_method`), the GPU forward pass and its
+        - With `CRYOJAX_SCATTER_METHOD` `"tiled-per-point"` or `"tiled-per-cell"`
+          (or `2` or `3`, cuFINUFFT's `gpu_method`), the GPU forward pass and its
           tangents spread in shared memory: in float32, faster than pure JAX on
-          large grids. The default, `"auto"`, takes output-driven when
-          `n_spread ** d >= 256`, else subproblem-driven, and `"nupts-driven"` (global
+          large grids. The default, `"auto"`, takes tiled-per-cell when
+          `n_spread ** d >= 256`, else tiled-per-point, and `"per-point"` (global
           atomics) when neither fits shared memory or Triton cannot build them.
         - `CRYOJAX_GATHER_METHOD` sets the GPU backward pass's gathers and their
-          tangents: `"nupts-driven"` (a point per lane), `"footprint-driven"` (a
-          point's footprint across lanes) or `"auto"` (default), footprint-driven
-          while the points leave the GPU idle.
+          tangents: `"per-point"` (a point per lane), `"per-cell"` (a point's
+          footprint across lanes) or `"auto"` (default), per-cell while the points
+          leave the GPU idle.
         - The right choice is also hardware- and scale-dependent (e.g. on
           Hopper, plain pure-JAX can outperform `{"bwd": True}` at moderate
           `M`, with the crossover shifting by architecture) -- benchmark
@@ -236,16 +236,16 @@ def spread_gaussians_3d(
           worth it specifically when even `{"bwd": True}`'s memory isn't
           low enough, e.g. multi-particle refinement with many particles
           vmapped together.
-        - With `CRYOJAX_SCATTER_METHOD` `"subproblem-driven"` or `"output-driven"` (or
-          `2` or `3`, cuFINUFFT's `gpu_method`), the GPU forward pass and its
+        - With `CRYOJAX_SCATTER_METHOD` `"tiled-per-point"` or `"tiled-per-cell"`
+          (or `2` or `3`, cuFINUFFT's `gpu_method`), the GPU forward pass and its
           tangents spread in shared memory: in float32, faster than pure JAX on
-          large grids. The default, `"auto"`, takes output-driven when
-          `n_spread ** d >= 256`, else subproblem-driven, and `"nupts-driven"` (global
+          large grids. The default, `"auto"`, takes tiled-per-cell when
+          `n_spread ** d >= 256`, else tiled-per-point, and `"per-point"` (global
           atomics) when neither fits shared memory or Triton cannot build them.
         - `CRYOJAX_GATHER_METHOD` sets the GPU backward pass's gathers and their
-          tangents: `"nupts-driven"` (a point per lane), `"footprint-driven"` (a
-          point's footprint across lanes) or `"auto"` (default), footprint-driven
-          while the points leave the GPU idle.
+          tangents: `"per-point"` (a point per lane), `"per-cell"` (a point's
+          footprint across lanes) or `"auto"` (default), per-cell while the points
+          leave the GPU idle.
         - The right choice is also hardware- and scale-dependent (e.g. on
           Hopper, plain pure-JAX can outperform `{"bwd": True}` at moderate
           `M`, with the crossover shifting by architecture) -- benchmark

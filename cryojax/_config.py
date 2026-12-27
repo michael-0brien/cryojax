@@ -62,20 +62,20 @@ CRYOJAX_GPU_BLOCK_SIZE: int | None = _get_optional_int_var("CRYOJAX_GPU_BLOCK_SI
 CRYOJAX_FINUFFT_BACKEND: str = _get_str_var(
     "CRYOJAX_FINUFFT_BACKEND", "native", ("native", "jax-finufft")
 )
-# FINUFFT's `gpu_method` numbers; unset or empty is "auto"
+# By cuFINUFFT's `gpu_method` numbers too: "per-point" (1, nupts-driven),
+# "tiled-per-point" (2, subproblem-driven) and "tiled-per-cell" (3, output-driven);
+# unset or empty is "auto"
 _GPU_METHODS = {
     "0": "auto",
-    "1": "nupts-driven",
-    "2": "subproblem-driven",
-    "3": "output-driven",
+    "1": "per-point",
+    "2": "tiled-per-point",
+    "3": "tiled-per-cell",
 }
 _scatter_method = _get_optional_str_var(
     "CRYOJAX_SCATTER_METHOD", (*_GPU_METHODS.values(), *_GPU_METHODS)
 )
 CRYOJAX_SCATTER_METHOD: str = _GPU_METHODS.get(_scatter_method, _scatter_method or "auto")
 CRYOJAX_GATHER_METHOD: str = (
-    _get_optional_str_var(
-        "CRYOJAX_GATHER_METHOD", ("auto", "nupts-driven", "footprint-driven")
-    )
+    _get_optional_str_var("CRYOJAX_GATHER_METHOD", ("auto", "per-point", "per-cell"))
     or "auto"
 )

@@ -761,8 +761,8 @@ def _make_interp_tangent_kernel(
 
 
 #
-# Spreading by subproblems (`CRYOJAX_SCATTER_METHOD` "subproblem-driven" or
-# "output-driven", or "auto")
+# Spreading by subproblems (`CRYOJAX_SCATTER_METHOD` "tiled-per-point" or
+# "tiled-per-cell", or "auto")
 #
 @dataclasses.dataclass(frozen=True)
 class _Scatter:

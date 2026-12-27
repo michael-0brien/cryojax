@@ -17,10 +17,13 @@ from cryojax.ndimage import _internal
 from cryojax.ndimage._nufft import api as nufft_api, triton
 from cryojax.ndimage._nufft.kernel import make_pswf_kernel
 from cryojax.ndimage._nufft.spread import interp, interp_bwd, spread, spread_bwd
-from cryojax.ndimage._triton import SUBPROBLEM_METHODS
+from cryojax.ndimage._triton import FINUFFT_METHODS
 from jax.extend import core as jax_core  # jaxpr inspection only
 from jax.sharding import NamedSharding, PartitionSpec as P
 
+
+# `CRYOJAX_SCATTER_METHOD`'s names for the subproblem methods
+TILED_METHODS = ("tiled-per-point", "tiled-per-cell")
 
 jax.config.update("jax_enable_x64", True)
 
@@ -41,13 +44,13 @@ def _use_spread_method(monkeypatch, method):
 @pytest.fixture(autouse=True)
 def _nupts_driven_by_default(monkeypatch):
     """Tests spread nupts-driven unless they choose a method."""
-    monkeypatch.setattr(triton, "CRYOJAX_SCATTER_METHOD", "nupts-driven")
+    monkeypatch.setattr(triton, "CRYOJAX_SCATTER_METHOD", "per-point")
 
 
 @pytest.fixture(
     params=[
-        "nupts-driven",
-        *(pytest.param(m, marks=requires_gpu) for m in SUBPROBLEM_METHODS),
+        "per-point",
+        *(pytest.param(m, marks=requires_gpu) for m in TILED_METHODS),
     ]
 )
 def spread_method(request, monkeypatch):
@@ -944,8 +947,8 @@ def test_gradients_under_shard_map_match_unsharded(
 
 
 #
-# Spreading by subproblems (`CRYOJAX_SCATTER_METHOD` "subproblem-driven" or
-# "output-driven"); the dispatch, HVP and `shard_map` tests above also run with it
+# Spreading by subproblems (`CRYOJAX_SCATTER_METHOD` "tiled-per-point" or
+# "tiled-per-cell"); the dispatch, HVP and `shard_map` tests above also run with it
 #
 SUBPROB_CASES = [
     ((40, 36), np.float64, 1e-9),
@@ -976,7 +979,7 @@ def _spread_problem(fine_shape, dtype, eps, clustered, batch=(), num=5000, seed=
 def _nupts_driven_and(method, monkeypatch, fn, *args):
     """`fn(*args)` spread nupts-driven, then by `method`."""
     out = []
-    for each in ("nupts-driven", method):
+    for each in ("per-point", method):
         _use_spread_method(monkeypatch, each)
         out.append(fn(*args))
     return out
@@ -985,7 +988,7 @@ def _nupts_driven_and(method, monkeypatch, fn, *args):
 @requires_gpu
 @pytest.mark.parametrize("clustered", [False, True])
 @pytest.mark.parametrize("fine_shape, dtype, eps", SUBPROB_CASES)
-@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+@pytest.mark.parametrize("method", TILED_METHODS)
 def test_subproblem_spread_matches_nupts_driven(
     monkeypatch, method, fine_shape, dtype, eps, clustered
 ):
@@ -999,7 +1002,7 @@ def test_subproblem_spread_matches_nupts_driven(
 
 @requires_gpu
 @pytest.mark.parametrize("in_axes", [(0, 0), (0, None), (None, 0), "nested"])
-@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+@pytest.mark.parametrize("method", TILED_METHODS)
 def test_subproblem_spread_under_vmap(monkeypatch, method, in_axes):
     fine_shape = (18, 16, 20)
     batch = (2, 3) if in_axes == "nested" else (3,)
@@ -1015,7 +1018,7 @@ def test_subproblem_spread_under_vmap(monkeypatch, method, in_axes):
 
 
 @requires_gpu
-@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+@pytest.mark.parametrize("method", TILED_METHODS)
 def test_subproblem_spread_under_empty_vmap(monkeypatch, method):
     _use_spread_method(monkeypatch, method)
     fine_shape = (18, 16, 20)
@@ -1050,7 +1053,7 @@ def _tangent(u, c, tu, tc, fine_shape, kernel_key):
     ],
 )
 @pytest.mark.parametrize("fine_shape, dtype, eps", SUBPROB_CASES)
-@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+@pytest.mark.parametrize("method", TILED_METHODS)
 def test_subproblem_spread_tangent_matches_nupts_driven(
     monkeypatch, method, fine_shape, dtype, eps, nonzero, clustered
 ):
@@ -1065,7 +1068,7 @@ def test_subproblem_spread_tangent_matches_nupts_driven(
 
 @requires_gpu
 @pytest.mark.parametrize("batched", ["all", "strengths", "nested"])
-@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+@pytest.mark.parametrize("method", TILED_METHODS)
 def test_subproblem_spread_tangent_under_vmap(monkeypatch, method, batched):
     fine_shape = (18, 16, 20)
     batch = (2, 3) if batched == "nested" else (3,)
@@ -1085,7 +1088,7 @@ def test_subproblem_spread_tangent_under_vmap(monkeypatch, method, batched):
 
 
 @requires_gpu
-@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+@pytest.mark.parametrize("method", TILED_METHODS)
 def test_subproblem_hvp_runs_no_nupts_driven_spread(monkeypatch, method):
     """By subproblems, a type-1 HVP spreads, primal and tangent, only so."""
     _use_spread_method(monkeypatch, method)
@@ -1104,7 +1107,7 @@ def test_subproblem_hvp_runs_no_nupts_driven_spread(monkeypatch, method):
         return jax.jvp(jax.grad(loss, argnums=(0, 1)), primals, primals)
 
     names = set(_gpu_kernel_names(hvp))
-    suffix = method.replace("-", "_")
+    suffix = FINUFFT_METHODS[method].replace("-", "_")
     assert {f"nufft_spread_{suffix}", f"nufft_spread_tangent_{suffix}"} <= names
     assert not names & {"nufft_spread", "nufft_spread_tangent"}
 
@@ -1120,7 +1123,7 @@ def test_subproblem_hvp_runs_no_nupts_driven_spread(monkeypatch, method):
         ((16, 15, 14), np.float32, 1e-4, 2.0),
     ],
 )
-@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+@pytest.mark.parametrize("method", TILED_METHODS)
 def test_subproblem_nufft_is_finufft_approximation(
     monkeypatch, method, shape, dtype, eps, sigma
 ):
@@ -1169,7 +1172,7 @@ def test_subproblem_nufft_is_finufft_approximation(
             approx_values, exact_values
         )
     (spectrum_bar,) = vjp(jnp.asarray(native_values))
-    _use_spread_method(monkeypatch, "nupts-driven")
+    _use_spread_method(monkeypatch, "per-point")
     (expected_bar,) = jax.vjp(
         lambda s: im.dispatch_nufft2(jnp.asarray(positions), s, shape, **kwargs),
         jnp.asarray(spectrum),
@@ -1181,7 +1184,7 @@ def test_subproblem_nufft_is_finufft_approximation(
 @requires_gpu
 @pytest.mark.parametrize("transform", [1, 2])
 @pytest.mark.parametrize("shape", [(64, 64), (16, 15, 14)])
-@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
+@pytest.mark.parametrize("method", TILED_METHODS)
 def test_subproblem_derivatives_match_jax_finufft(monkeypatch, method, shape, transform):
     """Value, gradients and an HVP against jax-finufft's own derivative rules, in
     float64 at eps 1e-12."""
@@ -1243,7 +1246,7 @@ def test_jax_finufft_spreads_by_each_method(monkeypatch, transform):
         return value, *grads, *hvps
 
     expected = run()
-    for method in ("nupts-driven", *SUBPROBLEM_METHODS):
+    for method in ("per-point", *TILED_METHODS):
         monkeypatch.setattr(nufft_api, "CRYOJAX_SCATTER_METHOD", method)
         for e, a in zip(expected, run()):
             assert _relative_error(a, e) <= 1e-10

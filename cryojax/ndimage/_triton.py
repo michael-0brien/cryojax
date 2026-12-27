@@ -7,7 +7,7 @@ one line of Triton. `fori_loop` writes a Triton `for` loop whose carries are rea
 names.
 
 Spreading by subproblems (`spread_by_subproblems`;
-`CRYOJAX_SCATTER_METHOD="subproblem-driven"`), in Triton's experimental Gluon, imported
+`CRYOJAX_SCATTER_METHOD="tiled-per-point"`), in Triton's experimental Gluon, imported
 only to build one: a port of cuFINUFFT's
 method 2 ("SM", `spread_subprob`) from FINUFFT
 (https://github.com/flatironinstitute/finufft, Apache-2.0, Copyright The Simons
@@ -18,7 +18,7 @@ The sort is `lax.sort_key_val`, not FINUFFT's atomic ranks. See Shih et al.,
 "cuFINUFFT: a load-balanced GPU library for general-purpose nonuniform FFTs",
 PDSEC 2021 (arXiv:2102.08463).
 
-Output-driven spreading (`CRYOJAX_SCATTER_METHOD="output-driven"`), on the same
+Output-driven spreading (`CRYOJAX_SCATTER_METHOD="tiled-per-cell"`), on the same
 subproblems: a port of cuFINUFFT's method 3 ("OD", `spread_output_driven`), Juan Ignacio
 Polanco's scheme from NonuniformFFTs.jl (https://github.com/jipolanco/NonuniformFFTs.jl).
 A program stages a batch of points' taps in shared memory, then adds each point's
@@ -497,6 +497,12 @@ def _batch_strides(sizes, batched, inner):
 #
 # cuFINUFFT's methods 2 and 3
 SUBPROBLEM_METHODS = ("subproblem-driven", "output-driven")
+# cuFINUFFT's methods 1-3 by `CRYOJAX_SCATTER_METHOD`'s names
+FINUFFT_METHODS = {
+    "per-point": "nupts-driven",
+    "tiled-per-point": "subproblem-driven",
+    "tiled-per-cell": "output-driven",
+}
 # FINUFFT's default `gpu_maxsubprobsize`
 MAX_SUBPROBLEM_SIZE = 1024
 _SUBPROBLEM_WARPS = 4
@@ -519,15 +525,16 @@ _TESTED = "Tested: triton 3.8–3.10 (pip install 'triton>=3.8,<3.11')"
 
 def choose_spread_method(setting, fine_shape, width, dtype, cells=None):
     """The method of `SUBPROBLEM_METHODS` to spread by for `CRYOJAX_SCATTER_METHOD`
-    `setting`, or `None` for nupts-driven. `"auto"`: output-driven when a point's
-    footprint `width ** d` fills a block, else subproblem-driven, or nupts-driven when
-    the call's footprints, `cells` (points times `width ** d` times directions), cover
-    the grid fewer than `_SPARSE_COVERAGE` times; nupts-driven when its tile does not fit
-    shared memory or Gluon fails to compile, there with a warning once."""
-    if setting == "nupts-driven":
+    `setting` (a name of `FINUFFT_METHODS`, or "auto"), or `None` for nupts-driven.
+    `"auto"`: output-driven when a point's footprint `width ** d` fills a block, else
+    subproblem-driven, or nupts-driven when the call's footprints, `cells` (points
+    times `width ** d` times directions), cover the grid fewer than `_SPARSE_COVERAGE`
+    times; nupts-driven when its tile does not fit shared memory or Gluon fails to
+    compile, there with a warning once."""
+    method = FINUFFT_METHODS.get(setting, setting)
+    if method == "nupts-driven":
         return None
-    ndim, auto = len(fine_shape), setting == "auto"
-    method = setting
+    ndim, auto = len(fine_shape), method == "auto"
     if auto:
         if width**ndim >= _OUTPUT_DRIVEN_CELLS:
             method = "output-driven"
@@ -541,31 +548,31 @@ def choose_spread_method(setting, fine_shape, width, dtype, cells=None):
             return None
         need = _shared_memory(1, ndim, width, itemsize, method)
         raise ValueError(
-            f"{_setting(method)} cannot spread a {ndim}D kernel of width {width}: its"
+            f"{_setting(setting)} cannot spread a {ndim}D kernel of width {width}: its"
             f" tile needs {need // 1024} KB of shared memory, and this GPU has"
             f" {_shared_memory_limit() // 1024} KB per block.\n"
-            '  To spread it by "nupts-driven" instead: unset CRYOJAX_SCATTER_METHOD'
+            '  To spread it by "per-point" instead: unset CRYOJAX_SCATTER_METHOD'
         )
     error = _probe_gluon()
     if error is None:
         return method
     if not auto:
         raise RuntimeError(
-            f"{_setting(method)}: Triton {triton.__version__} could not build cryoJAX's"
+            f"{_setting(setting)}: Triton {triton.__version__} could not build cryoJAX's"
             " Gluon kernels (error above).\n"
             f"  {_TESTED}\n"
-            '  To fall back to "nupts-driven" instead: unset CRYOJAX_SCATTER_METHOD'
+            '  To fall back to "per-point" instead: unset CRYOJAX_SCATTER_METHOD'
         ) from error
     _warn_gluon_failed()
     return None
 
 
-def _setting(method):
+def _setting(setting):
     """`CRYOJAX_SCATTER_METHOD` as typed, by number with its name."""
     value = os.environ.get("CRYOJAX_SCATTER_METHOD", "")
     if value.isdigit():
-        return f'CRYOJAX_SCATTER_METHOD={value} ("{method}")'
-    return f'CRYOJAX_SCATTER_METHOD="{method}"'
+        return f'CRYOJAX_SCATTER_METHOD={value} ("{setting}")'
+    return f'CRYOJAX_SCATTER_METHOD="{setting}"'
 
 
 @cache
@@ -576,11 +583,11 @@ def _warn_gluon_failed():
         error = error.__cause__ or error.__context__
     message = str(error).strip().splitlines()
     warnings.warn(
-        f'Spreading by "nupts-driven": Triton {triton.__version__} could not build'
+        f'Spreading by "per-point": Triton {triton.__version__} could not build'
         " cryoJAX's Gluon kernels.\n"
         f"  Error: {type(error).__name__}: {message[0] if message else ''}\n"
         f"  {_TESTED}\n"
-        '  Full traceback: set CRYOJAX_SCATTER_METHOD="subproblem-driven"',
+        '  Full traceback: set CRYOJAX_SCATTER_METHOD="tiled-per-point"',
         UserWarning,
         stacklevel=2,
     )

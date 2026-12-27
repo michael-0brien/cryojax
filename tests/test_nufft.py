@@ -1310,7 +1310,7 @@ def test_jax_finufft_branch_agrees(monkeypatch, shape, fft_ordered):
 @pytest.mark.skipif(jax_finufft is None, reason="jax-finufft not installed")
 @pytest.mark.parametrize(
     "method, gpu_method",
-    [("auto", 0), ("nupts-driven", 1), ("subproblem-driven", 2), ("output-driven", 3)],
+    [("auto", 0), ("per-point", 1), ("tiled-per-point", 2), ("tiled-per-cell", 3)],
 )
 def test_spread_method_sets_jax_finufft_gpu_method(monkeypatch, method, gpu_method):
     """cuFINUFFT's methods on the passes that spread, type 1's forward and type 2's

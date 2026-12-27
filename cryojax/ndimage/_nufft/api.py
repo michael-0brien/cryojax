@@ -61,13 +61,14 @@ def dispatch_nufft1(
     at that pixel. The backend is set by the `CRYOJAX_FINUFFT_BACKEND` environment
     variable: `"native"` (default) or `"jax-finufft"`. On a GPU, the spreading method is
     set by the `CRYOJAX_SCATTER_METHOD` environment variable, cuFINUFFT's `gpu_method`
-    by name or number: `"nupts-driven"` (1), `"subproblem-driven"` (2; by subproblems
-    in shared memory, faster for large float32 problems) or `"output-driven"` (3; by
-    subproblems, a thread per cell of each point's footprint); `"auto"` (unset, empty
-    or 0), the backend's choice: for the native GPU kernels, output-driven when a
-    point's footprint has at least 256 cells (`width ** d`), else subproblem-driven,
-    and nupts-driven when neither fits shared memory or Triton cannot build them. It
-    sets the spreading only: the native kernels interpolate nupts-driven
+    by name or number: `"per-point"` (1, nupts-driven), `"tiled-per-point"` (2,
+    subproblem-driven: by subproblems in shared memory, faster for large float32
+    problems) or `"tiled-per-cell"` (3, output-driven: by subproblems, a thread per
+    cell of each point's footprint); `"auto"` (unset, empty or 0), the backend's
+    choice: for the native GPU kernels, tiled-per-cell when a point's footprint has at
+    least 256 cells (`width ** d`), else tiled-per-point, and per-point when neither
+    fits shared memory or Triton cannot build them. It sets the spreading only: the
+    native kernels interpolate per-point
     (`CRYOJAX_GATHER_METHOD` does not apply), jax-finufft as its default.
     Differentiable in reverse mode, including forward-over-reverse (HVPs); on the native
     backend, `jax.jvp` and `jax.jacfwd` are not supported.
@@ -602,7 +603,7 @@ def _make_jax_finufft_opts(upsample_factor, finufft_type):
         return Opts(modeord=True, **kwargs)
     # Not FFT-ordered: jax-finufft 1.4's point derivatives take `NestedOpts`' `modeord`
     # as 0
-    gpu_methods = {"nupts-driven": 1, "subproblem-driven": 2, "output-driven": 3}
+    gpu_methods = {"per-point": 1, "tiled-per-point": 2, "tiled-per-cell": 3}
     method = gpu_methods[CRYOJAX_SCATTER_METHOD]
     interp = Opts(**kwargs)
     spread = Opts(gpu_method=method, **kwargs)

@@ -7,10 +7,10 @@ via `segment_sum`), this backend never holds more than `O(block_size *
 n_spread^d)` at once per kernel program, for a total footprint of `O(M)`
 across the whole call.
 
-With `CRYOJAX_SCATTER_METHOD` "subproblem-driven" or "output-driven" (cuFINUFFT's
+With `CRYOJAX_SCATTER_METHOD` "tiled-per-point" or "tiled-per-cell" (cuFINUFFT's
 `gpu_method` 2 or 3), or as "auto" chooses (`_triton.choose_spread_method`), the
 scatter and its tangent spread by subproblems in shared memory
-(`_triton.spread_by_subproblems`). With `CRYOJAX_GATHER_METHOD` "footprint-driven",
+(`_triton.spread_by_subproblems`). With `CRYOJAX_GATHER_METHOD` "per-cell",
 or under "auto" while the points (times the directions and the vmapped batch) leave
 the GPU idle (`_gathers_by_footprint`), the gathers run by footprint (`_Footprint`): a
 point's weights once per axis, its `(y, x)` plane across lanes; else a point per lane.
@@ -145,7 +145,7 @@ def _kernel_weight_and_grads(
 # first, the coordinates are passed `(i, j, k)` = `(x, y, z)`
 # ============================================================================
 #
-# With `CRYOJAX_SCATTER_METHOD` "subproblem-driven" or "output-driven", the scatter
+# With `CRYOJAX_SCATTER_METHOD` "tiled-per-point" or "tiled-per-cell", the scatter
 # and its tangent spread by subproblems instead (`_Scatter`, below); the gathers are
 # these, or by footprint (`_Footprint`).
 
@@ -321,7 +321,7 @@ def _gathers_by_footprint(shape, n_spread, num_points):
     a function of the vmapped batch size: by `CRYOJAX_GATHER_METHOD`, under "auto"
     when the points leave the GPU idle."""
     if CRYOJAX_GATHER_METHOD != "auto":
-        footprint = CRYOJAX_GATHER_METHOD == "footprint-driven"
+        footprint = CRYOJAX_GATHER_METHOD == "per-cell"
         return lambda batch: footprint
     limit = _FOOTPRINT_POINTS_PER_SM * multiprocessor_count()
     return lambda batch: num_points * batch < limit

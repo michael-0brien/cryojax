@@ -23,13 +23,13 @@ def test_enable_pallas_warns_and_still_applies(monkeypatch, value, expected):
         (None, "auto"),
         ("", "auto"),
         ("auto", "auto"),
-        ("nupts-driven", "nupts-driven"),
-        ("subproblem-driven", "subproblem-driven"),
-        ("output-driven", "output-driven"),
+        ("per-point", "per-point"),
+        ("tiled-per-point", "tiled-per-point"),
+        ("tiled-per-cell", "tiled-per-cell"),
         ("0", "auto"),
-        ("1", "nupts-driven"),
-        ("2", "subproblem-driven"),
-        ("3", "output-driven"),
+        ("1", "per-point"),
+        ("2", "tiled-per-point"),
+        ("3", "tiled-per-cell"),
     ],
 )
 def test_scatter_method(monkeypatch, value, expected):
@@ -45,7 +45,9 @@ def test_scatter_method(monkeypatch, value, expected):
         importlib.reload(config)
 
 
-@pytest.mark.parametrize("value", ["block-gather", "4", "subprob", "footprint-driven"])
+@pytest.mark.parametrize(
+    "value", ["block-gather", "4", "subprob", "nupts-driven", "output-driven", "per-cell"]
+)
 def test_scatter_method_rejects_unknown(monkeypatch, value):
     monkeypatch.setenv("CRYOJAX_SCATTER_METHOD", value)
     try:
@@ -62,8 +64,8 @@ def test_scatter_method_rejects_unknown(monkeypatch, value):
         (None, "auto"),
         ("", "auto"),
         ("auto", "auto"),
-        ("nupts-driven", "nupts-driven"),
-        ("footprint-driven", "footprint-driven"),
+        ("per-point", "per-point"),
+        ("per-cell", "per-cell"),
     ],
 )
 def test_gather_method(monkeypatch, value, expected):
@@ -79,7 +81,9 @@ def test_gather_method(monkeypatch, value, expected):
         importlib.reload(config)
 
 
-@pytest.mark.parametrize("value", ["subproblem-driven", "output-driven", "1"])
+@pytest.mark.parametrize(
+    "value", ["nupts-driven", "footprint-driven", "tiled-per-point", "1"]
+)
 def test_gather_method_rejects_unknown(monkeypatch, value):
     monkeypatch.setenv("CRYOJAX_GATHER_METHOD", value)
     try:
