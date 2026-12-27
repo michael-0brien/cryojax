@@ -97,10 +97,17 @@ def _odd_last_axis(shape):
 
 
 def _finufft_type1(
-    positions, strengths, shape, modes, eps=1e-14, upsampfac=None, dtype=np.float64
+    positions,
+    strengths,
+    shape,
+    modes,
+    eps=1e-14,
+    upsampfac=None,
+    dtype=np.float64,
+    **opts,
 ):
     transform = finufft.nufft2d1 if len(shape) == 2 else finufft.nufft3d1
-    kwargs = {} if upsampfac is None else {"upsampfac": upsampfac}
+    kwargs = opts if upsampfac is None else {"upsampfac": upsampfac, **opts}
     return transform(
         *[angles.astype(dtype) for angles in _angles(positions, shape)],
         np.asarray(strengths, np.result_type(dtype, 1j)),
@@ -132,9 +139,11 @@ def _hermitian_grid(spectrum, shape, modes=None):
     return grid
 
 
-def _finufft_type2(positions, grid, shape, eps=1e-14, upsampfac=None, dtype=np.float64):
+def _finufft_type2(
+    positions, grid, shape, eps=1e-14, upsampfac=None, dtype=np.float64, **opts
+):
     transform = finufft.nufft2d2 if len(shape) == 2 else finufft.nufft3d2
-    kwargs = {} if upsampfac is None else {"upsampfac": upsampfac}
+    kwargs = opts if upsampfac is None else {"upsampfac": upsampfac, **opts}
     values = transform(
         *[angles.astype(dtype) for angles in _angles(positions, shape)],
         grid.astype(np.result_type(dtype, 1j)),
@@ -199,34 +208,37 @@ def _relative_error(actual, expected):
 
 
 #
-# 1. Agreement with finufft 2.5.1
+# 1. Agreement with finufft 2.6.0
 #
 
 
-# Native and finufft 2.5.1 (whose rules are 2.6's in float64 up to width 16) at one `eps`
-# and `upsample_factor` are one approximation: native is within RATIO of finufft's own
-# error of it. Measured: at most 0.047 (3D, eps 1e-9, sigma 1.4713)
+# Native and finufft 2.6.0 at one `eps` and `upsample_factor` are one approximation:
+# native is within RATIO of finufft's own error of it. Measured: at most 0.097 (2D, eps
+# 1e-9, sigma 1.25)
 RATIO = 0.1
 # At widths 15-16 both errors are mostly the tap polynomials' truncation at 0.05 eps,
-# which fit rounding decides (3D: 15 coefficients here, 17 in finufft 2.5.1)
+# which fit rounding decides
 _TRUNCATION_BOUND = pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
-    reason="measured ratio 0.21-0.70 in 2D, 2.5-3.4 in 3D",
+    reason="measured ratio 0.38 in 3D",
 )
 FLOAT64_CASES = [
     pytest.param(
         shape,
         eps,
         sigma,
-        marks=_TRUNCATION_BOUND if (eps, sigma) == (1e-9, 1.25) else (),
+        marks=(
+            _TRUNCATION_BOUND if (eps, sigma) == (1e-9, 1.25) and len(shape) == 3 else ()
+        ),
     )
     for shape in SHAPES
     for eps in (1e-3, 1e-6, 1e-9)
     for sigma in (1.25, 1.4713, 2.0)
 ]
-# float32 where finufft 2.5.1's widths are 2.6's (sigma 1.25, or widths up to 8), with
-# 3D at sigma 1.25 and eps 1e-6, where the float32 guard narrows the width from 11 to 8
+# float32, with 3D at sigma 1.25 and eps 1e-6, where the float32 guard narrows the width
+# from 11 to 8. finufft 2.6.0 refuses an `eps` it cannot reach unless
+# `allow_tol_too_small`, as native warns
 FLOAT32_CASES = [
     (shape, eps, sigma)
     for shape in [*SHAPES, (64, 64, 64)]
@@ -283,9 +295,10 @@ def test_type2_is_finufft_approximation(shape, eps, sigma):
 @pytest.mark.parametrize("transform", [1, 2])
 @pytest.mark.parametrize("shape", SHAPES)
 def test_native_error_meets_eps_where_agreement_is_truncation_bound(shape, transform):
-    """The float64 cases at sigma 1.25 and eps 1e-9 xfail the finufft agreement, yet
-    native's own error against the exact transform is within `eps`; at (64, 64), where
-    finufft's own error exceeds `eps` (2.6e-9), within finufft's."""
+    """The float64 cases at sigma 1.25 and eps 1e-9 are the agreement's closest (3D
+    xfails it), yet native's own error against the exact transform is within `eps`; at
+    (64, 64), where finufft's own error exceeds `eps` (2.5e-9 in type 1, 1.8e-9 in
+    type 2), within finufft's."""
     eps, positions = 1e-9, _points(shape, NUM_POINTS, seed=0)
     kwargs = dict(pixel_size=PIXEL_SIZE, eps=eps, upsample_factor=1.25)
     if transform == 1:
@@ -315,11 +328,23 @@ def test_float32_within_twice_finufft_single(shape, eps, sigma):
     spectrum = spectrum.astype(np.complex64)
     exact, known = _finufft_half_grid(positions, strengths, shape, eps=1e-12)
     single, _ = _finufft_half_grid(
-        positions, strengths, shape, eps=eps, upsampfac=sigma, dtype=np.float32
+        positions,
+        strengths,
+        shape,
+        eps=eps,
+        upsampfac=sigma,
+        dtype=np.float32,
+        allow_tol_too_small=1,
     )
     exact_values = _finufft_values(positions, spectrum, shape, eps=1e-12)
     single_values = _finufft_values(
-        positions, spectrum, shape, eps=eps, upsampfac=sigma, dtype=np.float32
+        positions,
+        spectrum,
+        shape,
+        eps=eps,
+        upsampfac=sigma,
+        dtype=np.float32,
+        allow_tol_too_small=1,
     )
     limits = im.nufft_accuracy_limits(
         shape, eps=eps, upsample_factor=sigma, dtype=np.float32
