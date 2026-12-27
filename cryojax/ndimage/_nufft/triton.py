@@ -774,6 +774,8 @@ class _Scatter:
 
     kernel_key: tuple[int, int, bytes]
     nonzero: tuple[bool, bool] | None
+    # points in the given order: hashing them is slower
+    hashed_order = False
 
     @property
     def name(self):

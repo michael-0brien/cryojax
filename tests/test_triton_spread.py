@@ -30,7 +30,7 @@ import pytest
 from cryojax.ndimage import _triton, spread_gaussians_2d, spread_gaussians_3d
 from cryojax.ndimage._internal import resolve_enable_triton
 from cryojax.ndimage._spreading import spread_gaussians_by_widths, triton
-from cryojax.ndimage._triton import FINUFFT_METHODS, SUBPROBLEM_METHODS
+from cryojax.ndimage._triton import FINUFFT_METHODS
 from jax.sharding import NamedSharding, PartitionSpec as P
 
 
@@ -1633,20 +1633,45 @@ def test_runs_share_one_binning(monkeypatch, method, ndim):
     assert len(_gpu_kernel_eqns(forward, *primals)) == 3
 
 
-@pytest.mark.parametrize("method", SUBPROBLEM_METHODS)
-def test_binning_order_within_a_bin(method):
-    """Subproblem-driven visits a bin's points in hashed order, so neighbours in the
-    input (an atom's gaussians, a molecule's atoms) rarely share a warp's shared-memory
-    atomics; output-driven keeps the input order."""
+@pytest.mark.parametrize("hashed", [False, True])
+def test_binning_order_within_a_bin(hashed):
+    """A hashed run visits a bin's points in hashed order, so neighbours in the input
+    (an atom's gaussians) rarely share a warp's shared-memory atomics; else in the
+    input order."""
     folded = jnp.concatenate([jnp.full((40, 2), 1.5), jnp.full((24, 2), 40.5)])
     perm, (sub_bin, _, sub_n) = _triton._bin_points(
-        folded, [(64, (32, 32), (2, 2), method)]
+        folded, [(64, (32, 32), (2, 2), hashed)]
     )
     perm = np.asarray(perm)
     np.testing.assert_array_equal(np.sort(perm[:40]), np.arange(40))
     np.testing.assert_array_equal(np.sort(perm[40:]), np.arange(40, 64))
     np.testing.assert_array_equal(np.asarray(sub_n)[np.asarray(sub_bin) == 3][0], 24)
-    assert np.array_equal(perm, np.arange(64)) == (method == "output-driven")
+    assert np.array_equal(perm, np.arange(64)) == (not hashed)
+
+
+def _binning_plans(monkeypatch, fn):
+    """The plans `_bin_points` gets when `fn()` is traced."""
+    plans, bin_points = [], _triton._bin_points
+    monkeypatch.setattr(
+        _triton, "_bin_points", lambda f, p: plans.append(p) or bin_points(f, p)
+    )
+    jax.make_jaxpr(fn)()
+    return plans
+
+
+@requires_gpu
+@pytest.mark.parametrize(
+    "method, hashed", [("tiled-per-point", True), ("tiled-per-cell", False)]
+)
+def test_tiled_per_point_hashes_gaussians_bins(monkeypatch, method, hashed):
+    """An atom's gaussians share a position: tiled-per-point visits a bin's points in
+    hashed order; tiled-per-cell, free of shared-memory atomics, as given."""
+    _use_spread_method(monkeypatch, method)
+    shape, primals = _subproblem_problem(2, np.float32)
+    plans = _binning_plans(
+        monkeypatch, lambda: triton._spread(shape, primals[:2], *primals[2:], 5, True)
+    )
+    assert [plan[3] for plan in plans[0]] == [hashed]
 
 
 # ── Choosing the method (`CRYOJAX_SCATTER_METHOD="auto"`) ───────────────────────

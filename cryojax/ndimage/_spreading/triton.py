@@ -904,6 +904,8 @@ class _Scatter:
     n_spread: int
     use_erf: bool
     nonzero: tuple[bool, ...] | None
+    # an atom's gaussians share a position, and would share a warp
+    hashed_order = True
 
     @property
     def name(self):

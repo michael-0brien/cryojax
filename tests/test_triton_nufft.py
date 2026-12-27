@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from cryojax.ndimage import _internal
+from cryojax.ndimage import _internal, _triton
 from cryojax.ndimage._nufft import api as nufft_api, triton
 from cryojax.ndimage._nufft.kernel import make_pswf_kernel
 from cryojax.ndimage._nufft.spread import interp, interp_bwd, spread, spread_bwd
@@ -1015,6 +1015,21 @@ def test_subproblem_spread_under_vmap(monkeypatch, method, in_axes):
         fn = jax.vmap(fn, in_axes=in_axes)
     expected, actual = _nupts_driven_and(method, monkeypatch, fn, u, c)
     assert _relative_error(actual, expected) <= 1e-12
+
+
+@requires_gpu
+@pytest.mark.parametrize("method", TILED_METHODS)
+def test_subproblem_spread_keeps_the_input_order_in_a_bin(monkeypatch, method):
+    """NUFFT points visit a bin's points as given: hashing them slows the spread."""
+    _use_spread_method(monkeypatch, method)
+    fine_shape = (40, 36)
+    u, c, key = _spread_problem(fine_shape, np.float32, 1e-4, False)
+    plans, bin_points = [], _triton._bin_points
+    monkeypatch.setattr(
+        _triton, "_bin_points", lambda f, p: plans.append(p) or bin_points(f, p)
+    )
+    jax.make_jaxpr(lambda: triton._spread(u, c, fine_shape, key))()
+    assert [plan[3] for plan in plans[0]] == [False]
 
 
 @requires_gpu

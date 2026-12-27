@@ -31,10 +31,11 @@ from width 7. It spreads by nupts-driven when no tile fits shared memory, or whe
 fails to compile a probe kernel (`_probe_gluon`), once per process. Below 256 cells it
 also spreads by nupts-driven when the call's footprints (times its directions) cover
 the grid fewer than `_SPARSE_COVERAGE` times: binning then visits mostly empty bins.
-Subproblem-driven visits a bin's points in hashed order (`_bin_points`): points that
-neighbour each other in the input, an atom's gaussians or a molecule's atoms, would
-otherwise share a warp and collide in its shared-memory atomics (up to 2x slower, on
-molecules as read, than in hashed order; output-driven is unaffected).
+Subproblem-driven visits a bin's points in hashed order (`_bin_points`) for models with
+`hashed_order`, the gaussians: an atom's gaussians, at one position, would otherwise
+share a warp and collide in its shared-memory atomics (up to 2x slower than in hashed
+order; output-driven is unaffected). NUFFT points keep their order: hashed, their
+tangent spread ran 1.9x slower.
 """
 
 import ctypes
@@ -598,6 +599,7 @@ class _ProbeModel:
 
     name = "gluon_probe"
     params = ("c",)
+    hashed_order = False
 
     def write(self, axes, dtype, outer_rows):
         lines = [
@@ -685,7 +687,8 @@ def _spread_by_subproblems(u, operands, fine_shape, segments, num_grids, num_dir
     for count, width, model, method in segments:
         bins = _bin_shape(fine_shape, width, itemsize, method)
         num_bins = tuple(-(-n // b) for n, b in zip(fine_shape, bins))
-        plans.append((count, bins, num_bins, method))
+        hashed = method == "subproblem-driven" and model.hashed_order
+        plans.append((count, bins, num_bins, hashed))
     sizes = jnp.asarray(fine_shape[::-1], dtype)
     folded = u - sizes * jnp.floor(u / sizes)
     folded = jnp.where(folded >= sizes, folded - sizes, folded)
@@ -799,22 +802,23 @@ def _device_attribute(attribute):
 
 def _bin_points(folded, plans):
     """The points sorted by bin, then per run of `plans`, `(count, bins, num_bins,
-    method)`: `(sub_bin, sub_start, sub_n)`, each subproblem's bin (of its run's bins),
+    hashed)`: `(sub_bin, sub_start, sub_n)`, each subproblem's bin (of its run's bins),
     first sorted point and point count (0 past the run's last). The runs' bins are
-    numbered one after another, so one sort serves them all. Within a bin,
-    subproblem-driven runs' points come in hashed order, output-driven's as given: a
-    warp's points then rarely neighbour each other in the input (an atom's gaussians,
-    a molecule's atoms), whose shared-memory atomics would collide (cuFINUFFT's bin
-    sort orders them by arrival)."""
+    numbered one after another, so one sort serves them all. Within a bin, hashed
+    runs' points come in hashed order, others' as given: a warp's points then rarely
+    neighbour each other in the input (an atom's gaussians), whose shared-memory
+    atomics would collide (cuFINUFFT's bin sort orders them by arrival)."""
     num_points = folded.shape[0]
     total_bins = sum(math.prod(plan[2]) for plan in plans)
     # the hash's high bits below each bin index, in one int32 key
     bits = 31 - max(1, (total_bins - 1).bit_length())
-    hashed = (jnp.arange(num_points, dtype=jnp.uint32) * jnp.uint32(2654435761)) >> (
+    if not any(plan[3] for plan in plans):
+        bits = 0
+    hashes = (jnp.arange(num_points, dtype=jnp.uint32) * jnp.uint32(2654435761)) >> (
         32 - max(bits, 1)
     )
     index, first, offset, bin_offsets = [], 0, 0, []
-    for count, bins, num_bins, method in plans:
+    for count, bins, num_bins, hashed in plans:
         run, stride = jnp.full(count, offset, jnp.int32), 1
         # bins are numbered x fastest
         for a, (b, nb) in enumerate(zip(bins[::-1], num_bins[::-1])):
@@ -822,8 +826,8 @@ def _bin_points(folded, plans):
             run = run + jnp.clip(i, 0, nb - 1) * stride
             stride *= nb
         if bits > 0:
-            low = hashed[first : first + count].astype(jnp.int32)
-            run = run << bits | (low if method == "subproblem-driven" else 0)
+            low = hashes[first : first + count].astype(jnp.int32)
+            run = run << bits | (low if hashed else 0)
         index.append(run)
         bin_offsets.append(offset)
         first, offset = first + count, offset + math.prod(num_bins)
