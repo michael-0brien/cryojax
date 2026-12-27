@@ -78,6 +78,7 @@ from .._triton import (
     counting_point_sets,
     launch,
     multiprocessor_count,
+    source,
     spread_by_subproblems,
     spread_segments_by_subproblems,
 )
@@ -548,7 +549,6 @@ def _make_spread_vjp_tangent_footprint_kernel(
     coordinates = _COORDINATES[:ndim]
     names = (*coordinates, "amp", "var", "pix", "g")
     nonzero_of = dict(zip(names, nonzero))
-    n_pixels = math.prod(shape)
     params = [*coordinates, "amp", "var", "pix", "g", *_tangent_params(names, nonzero)]
     params += [f"od{c}" for c in coordinates] + ["odamp", "odvar", "odpix"]
     w = Writer("spread_vjp_tangent_footprint", params, points, m_total, batch)
@@ -590,9 +590,10 @@ def _make_spread_vjp_tangent_footprint_kernel(
         def load(value, flat):
             if value == "g":
                 return w.let(f"tl.load(g + {flat.name})")
-            # int64: directions times pixels may pass 2^31
-            row = f"{d.name}.to(tl.int64) * {n_pixels}"
-            return w.let(f"tl.load(t_g + {row} + {flat.name})")
+            # int64: pixels times directions may pass 2^31
+            return w.let(
+                f"tl.load(t_g + {flat.name}.to(tl.int64) * {n_directions} + {d.name})"
+            )
 
         out = f.outputs(terms, load)
         zero = w.zeros("i")
@@ -681,7 +682,6 @@ def _make_spread_vjp_tangent_kernel(
     names = (*coordinates, "amp", "var", "pix", "g")
     nonzero_of = dict(zip(names, nonzero))
     per_axis_names = coordinates[::-1]
-    n_pixels = math.prod(shape)
     params = [*coordinates, "amp", "var", "pix", "g", *_tangent_params(names, nonzero)]
     params += [f"od{c}" for c in coordinates] + ["odamp", "odvar", "odpix"]
     w = Writer("spread_vjp_tangent", params, block_size, m_total, batch)
@@ -740,7 +740,14 @@ def _make_spread_vjp_tangent_kernel(
                     for a in range(ndim)
                 )
             )
-            tg = w.gather("t_g", d * n_pixels + flat) if nonzero_of["g"] else None
+            # int64: pixels times directions may pass 2^31
+            tg = (
+                w.gather(
+                    "t_g", w.let(f"{source(flat)}.to(tl.int64) * {n_directions} + {d}")
+                )
+                if nonzero_of["g"]
+                else None
+            )
             tamp = T[d]["amp"]
 
             def tangent(f, Tf):
@@ -1083,6 +1090,10 @@ def _spread_vjp_tangent(shape, res, g, nonzero_tangents, nonzero, n_spread, use_
         [n for n, nz in zip(names, nonzero) if nz],
         dtype,
     )
+    if nonzero[-1]:
+        # `t_g` pixel-major: a cell's directions adjacent, read together
+        *tangents, t_g = tangents
+        tangents = (*tangents, t_g.reshape(n_directions, -1).T.reshape(-1))
     out = _launch_gather(
         _make_spread_vjp_tangent_kernel,
         _make_spread_vjp_tangent_footprint_kernel,
