@@ -38,6 +38,8 @@ order; output-driven is unaffected). NUFFT points keep their order: hashed, thei
 tangent spread ran 1.9x slower.
 """
 
+import contextlib
+import contextvars
 import ctypes
 import itertools
 import linecache
@@ -522,6 +524,19 @@ _OUTPUT_DRIVEN_CELLS = 256
 # 3D, gaussian and NUFFT spreading, with and without tangents)
 _SPARSE_COVERAGE = 3
 _TESTED = "Tested: triton 3.8–3.10 (pip install 'triton>=3.8,<3.11')"
+# The point sets of the enclosing `jax.vmap`s, which share a call's launches
+_POINT_SETS = contextvars.ContextVar("point_sets", default=1)
+
+
+@contextlib.contextmanager
+def counting_point_sets(n):
+    """While tracing a `jax.vmap` over `n` point sets: `choose_spread_method` counts
+    them in its `cells`."""
+    token = _POINT_SETS.set(_POINT_SETS.get() * n)
+    try:
+        yield
+    finally:
+        _POINT_SETS.reset(token)
 
 
 def choose_spread_method(setting, fine_shape, width, dtype, cells=None):
@@ -529,7 +544,8 @@ def choose_spread_method(setting, fine_shape, width, dtype, cells=None):
     `setting` (a name of `FINUFFT_METHODS`, or "auto"), or `None` for nupts-driven.
     `"auto"`: output-driven when a point's footprint `width ** d` fills a block, else
     subproblem-driven, or nupts-driven when the call's footprints, `cells` (points
-    times `width ** d` times directions), cover the grid fewer than `_SPARSE_COVERAGE`
+    times `width ** d` times directions and grids, times the point sets of enclosing
+    `jax.vmap`s, `counting_point_sets`), cover the grid fewer than `_SPARSE_COVERAGE`
     times; nupts-driven when its tile does not fit shared memory or Gluon fails to
     compile, there with a warning once."""
     method = FINUFFT_METHODS.get(setting, setting)
@@ -539,7 +555,10 @@ def choose_spread_method(setting, fine_shape, width, dtype, cells=None):
     if auto:
         if width**ndim >= _OUTPUT_DRIVEN_CELLS:
             method = "output-driven"
-        elif cells is not None and cells < _SPARSE_COVERAGE * math.prod(fine_shape):
+        elif (
+            cells is not None
+            and cells * _POINT_SETS.get() < _SPARSE_COVERAGE * math.prod(fine_shape)
+        ):
             return None
         else:
             method = "subproblem-driven"

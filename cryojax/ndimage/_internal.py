@@ -180,7 +180,8 @@ def batchable(single, n_primals, impl):
         batched = lambda out: (out, jax.tree.map(lambda _: True, out))
         if any(in_batched[:n_primals]):
             in_axes = tuple(0 if b else None for b in in_batched)
-            return batched(jax.vmap(single, in_axes=in_axes)(*args))
+            with _triton.counting_point_sets(axis_size):
+                return batched(jax.vmap(single, in_axes=in_axes)(*args))
         tangents = tuple(
             t if b else jnp.broadcast_to(t, (axis_size, *jnp.shape(t)))
             for t, b in zip(tangents, in_batched[n_primals:])

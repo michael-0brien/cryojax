@@ -26,6 +26,7 @@ from .._triton import (
     Value,
     Writer,
     choose_spread_method,
+    counting_point_sets,
     launch,
     spread_by_subproblems,
 )
@@ -57,7 +58,8 @@ def spread(
     def _rule(axis_size, in_batched, u, c):
         if in_batched[0]:
             in_axes = (0, 0 if in_batched[1] else None)
-            return jax.vmap(spread_one, in_axes=in_axes)(u, c), True
+            with counting_point_sets(axis_size):
+                return jax.vmap(spread_one, in_axes=in_axes)(u, c), True
         # Explicit sizes, not -1: any of them may be 0
         _, num_grids, num_points = c.shape
         grids = spread_one(u, c.reshape(axis_size * num_grids, num_points))
@@ -198,7 +200,7 @@ def _spread(u, c, fine_shape, kernel_key):
     size = math.prod(fine_shape)
     if num_grids == 0 or num_points == 0:
         return jnp.zeros((num_grids, *fine_shape), dtype)
-    cells = num_points * kernel_key[0] ** len(fine_shape)
+    cells = num_grids * num_points * kernel_key[0] ** len(fine_shape)
     method = choose_spread_method(
         CRYOJAX_SCATTER_METHOD, fine_shape, kernel_key[0], dtype, cells
     )
@@ -275,7 +277,7 @@ def _spread_tangent(u, c, tangents, nonzero, fine_shape, kernel_key):
     num_directions = (tc if tu is None else tu).shape[0]
     if num_grids == 0 or num_points == 0:
         return jnp.zeros((num_directions, num_grids, *fine_shape), dtype)
-    cells = num_directions * num_points * kernel_key[0] ** ndim
+    cells = num_directions * num_grids * num_points * kernel_key[0] ** ndim
     method = choose_spread_method(
         CRYOJAX_SCATTER_METHOD, fine_shape, kernel_key[0], dtype, cells
     )

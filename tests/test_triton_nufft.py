@@ -1018,6 +1018,32 @@ def test_subproblem_spread_under_vmap(monkeypatch, method, in_axes):
 
 
 @requires_gpu
+@pytest.mark.parametrize(
+    "grids, batched, tiled",
+    [(1, None, False), (3, None, True), (1, "u", True), (1, "c", True)],
+)
+def test_auto_counts_grids_and_vmapped_point_sets(monkeypatch, grids, batched, tiled):
+    """Under "auto", points whose footprints cover the grid twice spread per point; on
+    three grids, or three vmapped sets of them or of their strengths, by subproblems."""
+    _use_spread_method(monkeypatch, "auto")
+    fine_shape = (40, 36)
+    width = triton.make_kernel_key(make_pswf_kernel(1e-4, 2.0, 2, np.float32))[0]
+    num = 2 * math.prod(fine_shape) // width**2
+    batch = () if batched is None else (3,)
+    u, c, key = _spread_problem(fine_shape, np.float32, 1e-4, False, batch, num=num)
+    c = c[..., :grids, :]
+    fn = partial(triton.spread, fine_shape=fine_shape, kernel_key=key)
+    if batched == "u":
+        fn = jax.vmap(fn)
+    elif batched == "c":
+        u = u[0]
+        fn = jax.vmap(fn, in_axes=(None, 0))
+    names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(fn, u, c)}
+    assert ("nufft_spread_subproblem_driven" in names) == tiled
+    assert ("nufft_spread" in names) == (not tiled)
+
+
+@requires_gpu
 @pytest.mark.parametrize("method", TILED_METHODS)
 def test_subproblem_spread_keeps_the_input_order_in_a_bin(monkeypatch, method):
     """NUFFT points visit a bin's points as given: hashing them slows the spread."""

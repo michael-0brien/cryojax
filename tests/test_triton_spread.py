@@ -1506,6 +1506,33 @@ def test_auto_spreads_sparse_points_nupts_driven(monkeypatch, ndim):
     assert not names & {"spread_subproblem_driven", "spread_tangent"}
 
 
+@requires_gpu
+@pytest.mark.parametrize("jvp", [False, True])
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_auto_counts_vmapped_point_sets(monkeypatch, ndim, jvp):
+    """Under "auto", two vmapped sets of those 100 points cover the grid three times:
+    they spread, and their tangents, by subproblems."""
+    _use_spread_method(monkeypatch, "auto")
+    shape, primals = _subproblem_problem(ndim, np.float32, num=100)
+    primals = tuple(jnp.stack([p, p]) for p in primals)
+    sizes = dict(zip(("nz", "ny", "nx")[3 - ndim :], shape))
+    spread = partial(
+        triton.spread_2d if ndim == 2 else triton.spread_3d,
+        **sizes,
+        n_spread=5,
+        use_erf=True,
+    )
+    if jvp:
+        fn = jax.vmap(lambda p, t: jax.jvp(spread, p, t)[1])
+        names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(fn, primals, primals)}
+        assert {"spread_subproblem_driven", "spread_tangent_subproblem_driven"} <= names
+    else:
+        fn = jax.vmap(lambda *p: spread(*p))
+        names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(fn, *primals)}
+        assert "spread_subproblem_driven" in names
+    assert not names & {"spread", "spread_tangent"}
+
+
 # ── Runs of widths in one call (`spread_gaussians_by_widths`) ─────────────────
 
 

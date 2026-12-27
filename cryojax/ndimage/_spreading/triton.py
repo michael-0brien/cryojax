@@ -53,6 +53,7 @@ from functools import cache, partial, reduce
 
 import jax
 import jax.numpy as jnp
+from jax.custom_batching import custom_vmap
 from jaxtyping import Array
 
 from ..._config import CRYOJAX_GATHER_METHOD, CRYOJAX_SCATTER_METHOD
@@ -74,6 +75,7 @@ from .._triton import (
     Value,
     Writer,
     choose_spread_method,
+    counting_point_sets,
     launch,
     multiprocessor_count,
     spread_by_subproblems,
@@ -852,6 +854,23 @@ def _primal_operands(coords, amplitude, variance, pixel_size):
 
 
 def _spread(shape, coords, amplitude, variance, pixel_size, n_spread, use_erf):
+    def spread_one(coords, amplitude, variance, pixel_size):
+        return _spread_one(
+            shape, coords, amplitude, variance, pixel_size, n_spread, use_erf
+        )
+
+    batchable = custom_vmap(spread_one)
+
+    @batchable.def_vmap
+    def _rule(axis_size, in_batched, *args):
+        in_axes = jax.tree.map(lambda b: 0 if b else None, tuple(in_batched))
+        with counting_point_sets(axis_size):
+            return jax.vmap(spread_one, in_axes=in_axes)(*args), True
+
+    return batchable(tuple(coords), amplitude, variance, pixel_size)
+
+
+def _spread_one(shape, coords, amplitude, variance, pixel_size, n_spread, use_erf):
     if isinstance(n_spread, tuple):
         primals = (*coords, amplitude, variance, pixel_size)
         return _scatter_segments(shape, primals, (), None, n_spread, use_erf, 1)[0]
