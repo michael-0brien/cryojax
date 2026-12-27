@@ -1159,7 +1159,9 @@ def _scatter_segments(shape, primals, nonzero_tangents, nonzero, segments, use_e
         sliced = take_points(primals, per_point, start, stop, 0)
         if nonzero is None:
             *coords, amplitude, variance, pixel_size = sliced
-            out = _spread(shape, coords, amplitude, variance, pixel_size, width, use_erf)
+            out = _spread_one(
+                shape, coords, amplitude, variance, pixel_size, width, use_erf
+            )
             total = total + out[None]
         else:
             t = take_points(nonzero_tangents, tangent_per_point, start, stop, 1)

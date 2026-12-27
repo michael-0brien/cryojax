@@ -84,7 +84,7 @@ def points_3d():
 
 
 def _use_spread_method(monkeypatch, method, gather=None):
-    """Set the scatter's method, and the gather's (nupts-driven with a nupts-driven
+    """Set the scatter's method, and the gather's (per point with a per-point
     scatter, else "auto", unless given), retracing compiled functions."""
     if gather is None:
         gather = "per-point" if method == "per-point" else "auto"
@@ -1524,15 +1524,17 @@ def test_auto_spreads_small_work_per_point(monkeypatch, ndim):
 
 
 @requires_gpu
+@pytest.mark.parametrize("batched", [False, True])
 @pytest.mark.parametrize("jvp", [False, True])
 @pytest.mark.parametrize("ndim", [2, 3])
-def test_auto_counts_vmapped_point_sets(monkeypatch, ndim, jvp):
-    """Under "auto", two vmapped sets of those 100 points cover the grid three times:
-    they spread, and their tangents, by subproblems (the small-work clause off)."""
+def test_auto_counts_vmapped_point_sets(monkeypatch, ndim, jvp, batched):
+    """Under "auto", 1000 points under the small-work clause (twice their cells, one
+    multiprocessor) spread, and their tangents, per point; three vmapped sets of them
+    by subproblems."""
     _use_spread_method(monkeypatch, "auto")
-    monkeypatch.setattr(_triton, "_SMALL_CELLS_PER_SM", 0)
-    shape, primals = _subproblem_problem(ndim, np.float32, num=100)
-    primals = tuple(jnp.stack([p, p]) for p in primals)
+    monkeypatch.setattr(_triton, "multiprocessor_count", lambda: 1)
+    monkeypatch.setattr(_triton, "_SMALL_CELLS_PER_SM", 2 * 1000 * 5**ndim)
+    shape, primals = _subproblem_problem(ndim, np.float32, num=1000)
     sizes = dict(zip(("nz", "ny", "nx")[3 - ndim :], shape))
     spread = partial(
         triton.spread_2d if ndim == 2 else triton.spread_3d,
@@ -1541,14 +1543,17 @@ def test_auto_counts_vmapped_point_sets(monkeypatch, ndim, jvp):
         use_erf=True,
     )
     if jvp:
-        fn = jax.vmap(lambda p, t: jax.jvp(spread, p, t)[1])
-        names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(fn, primals, primals)}
-        assert {"spread_subproblem_driven", "spread_tangent_subproblem_driven"} <= names
+        fn = lambda p, t: jax.jvp(spread, p, t)[1]  # noqa: E731
     else:
-        fn = jax.vmap(lambda *p: spread(*p))
-        names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(fn, *primals)}
-        assert "spread_subproblem_driven" in names
-    assert not names & {"spread", "spread_tangent"}
+        fn = lambda *p: spread(*p)  # noqa: E731
+    if batched:
+        primals = tuple(jnp.stack([p, p, p]) for p in primals)
+        fn = jax.vmap(fn)
+    args = (primals, primals) if jvp else primals
+    names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(fn, *args)}
+    per_point = {"spread", "spread_tangent"} if jvp else {"spread"}
+    tiled = {f"{n}_subproblem_driven" for n in per_point}
+    assert names == (tiled if batched else per_point)
 
 
 # ── Runs of widths in one call (`spread_gaussians_by_widths`) ─────────────────
@@ -1678,6 +1683,38 @@ def test_runs_share_one_binning(monkeypatch, method, ndim):
     assert len(_gpu_kernel_eqns(forward, *primals)) == 3
 
 
+@requires_gpu
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_auto_counts_vmapped_runs_once(monkeypatch, ndim):
+    """Three vmapped sets of runs, spread per point under "auto": each run's choice
+    counts three sets, not nine."""
+    _use_spread_method(monkeypatch, "auto")
+    monkeypatch.setattr(_triton, "_SMALL_CELLS_PER_SM", 10**12)
+    counted, choose = [], triton.choose_spread_method
+
+    def spy(*args):
+        counted.append(_triton._POINT_SETS.get())
+        return choose(*args)
+
+    monkeypatch.setattr(triton, "choose_spread_method", spy)
+    shape, primals = _runs_problem(ndim, np.float32, _RUNS)
+    primals = tuple(jnp.stack([p, p, p]) for p in primals)
+
+    def forward(*p):
+        return spread_gaussians_by_widths(
+            tuple(p[:ndim]),
+            *p[ndim:-1],
+            shape,
+            pixel_size=p[-1],
+            runs=_RUNS,
+            use_erf=True,
+            enable_triton=True,
+        )
+
+    jax.make_jaxpr(jax.vmap(forward))(*primals)
+    assert max(counted) == 3
+
+
 @pytest.mark.parametrize("hashed", [False, True])
 def test_binning_order_within_a_bin(hashed):
     """A hashed run visits a bin's points in hashed order, so neighbours in the input
@@ -1776,6 +1813,7 @@ def test_auto_spread_method_of_sparse_points(
         ((64, 64), 6, 200_000 - 1, 1, None),
         ((64, 64), 6, 200_000, 1, "subproblem-driven"),
         ((64, 64), 6, 100_000, 2, "subproblem-driven"),
+        ((64, 64), 6, 3 * 64**2 - 1, 100, None),
         ((16, 16, 16), 7, 1, 1, "output-driven"),
     ],
 )
@@ -1783,7 +1821,8 @@ def test_auto_spread_method_of_small_work(
     gluon, monkeypatch, shape, width, cells, sets, expected
 ):
     """Nupts-driven (`None`) below 200 000 cells per multiprocessor (here one), the
-    vmapped point sets counted, unless one footprint fills a block."""
+    vmapped point sets counted, or while one set's cells cover the grid fewer than three
+    times (each set has its own grid), unless one footprint fills a block."""
     monkeypatch.setattr(_triton, "multiprocessor_count", lambda: 1)
     with _triton.counting_point_sets(sets):
         method = _triton.choose_spread_method("auto", shape, width, "float32", cells)

@@ -29,9 +29,10 @@ point's footprint, `width ** d` cells, fills a block's 256 threads, else
 subproblem-driven: FINUFFT's benchmarks (cuFINUFFT PR #663) favor output-driven in 3D
 from width 7. It spreads by nupts-driven when no tile fits shared memory, or when Gluon
 fails to compile a probe kernel (`_probe_gluon`), once per process. Below 256 cells it
-also spreads by nupts-driven when the call's footprints (times its directions, grids
-and vmapped point sets) cover the grid fewer than `_SPARSE_COVERAGE` times, binning
-then visiting mostly empty bins, or number fewer than `_SMALL_CELLS_PER_SM` per
+also spreads by nupts-driven when one point set's footprints (times its directions
+and grids) cover the grid fewer than `_SPARSE_COVERAGE` times, binning then visiting
+mostly empty bins, or when those of the call's point sets (the innermost `jax.vmap`
+batching it counted, outer ones not) number fewer than `_SMALL_CELLS_PER_SM` per
 multiprocessor, the sort and launches then costing more than they save.
 Subproblem-driven visits a bin's points in hashed order (`_bin_points`) for models with
 `hashed_order`, the gaussians: an atom's gaussians, at one position, would otherwise
@@ -531,14 +532,15 @@ _SPARSE_COVERAGE = 3
 # cross over lower, near 45 000)
 _SMALL_CELLS_PER_SM = 200_000
 _TESTED = "Tested: triton 3.8–3.10 (pip install 'triton>=3.8,<3.11')"
-# The point sets of the enclosing `jax.vmap`s, which share a call's launches
+# The point sets of the innermost `jax.vmap` batching a call, which share its launches
+# (a `custom_vmap` rule runs under the parent trace: outer vmaps never reach it)
 _POINT_SETS = contextvars.ContextVar("point_sets", default=1)
 
 
 @contextlib.contextmanager
 def counting_point_sets(n):
     """While tracing a `jax.vmap` over `n` point sets: `choose_spread_method` counts
-    them in its `cells`."""
+    them in the small-work clause."""
     token = _POINT_SETS.set(_POINT_SETS.get() * n)
     try:
         yield
@@ -550,10 +552,11 @@ def choose_spread_method(setting, fine_shape, width, dtype, cells=None):
     """The method of `SUBPROBLEM_METHODS` to spread by for `CRYOJAX_SCATTER_METHOD`
     `setting` (a name of `FINUFFT_METHODS`, or "auto"), or `None` for nupts-driven.
     `"auto"`: output-driven when a point's footprint `width ** d` fills a block, else
-    subproblem-driven, or nupts-driven when the call's footprints, `cells` (points
-    times `width ** d` times directions and grids, times the point sets of enclosing
-    `jax.vmap`s, `counting_point_sets`), cover the grid fewer than `_SPARSE_COVERAGE`
-    times or number fewer than `_SMALL_CELLS_PER_SM` per multiprocessor; nupts-driven
+    subproblem-driven, or nupts-driven when one point set's footprints, `cells`
+    (points times `width ** d` times directions and grids), cover the grid fewer than
+    `_SPARSE_COVERAGE` times, or `cells` times the point sets of the innermost
+    `jax.vmap` (`counting_point_sets`) number fewer than `_SMALL_CELLS_PER_SM` per
+    multiprocessor; nupts-driven
     when its tile does not fit shared memory or Gluon fails to compile, there with a
     warning once."""
     method = FINUFFT_METHODS.get(setting, setting)
@@ -563,9 +566,9 @@ def choose_spread_method(setting, fine_shape, width, dtype, cells=None):
     if auto:
         if width**ndim >= _OUTPUT_DRIVEN_CELLS:
             method = "output-driven"
-        elif cells is not None and cells * _POINT_SETS.get() < max(
-            _SPARSE_COVERAGE * math.prod(fine_shape),
-            _SMALL_CELLS_PER_SM * multiprocessor_count(),
+        elif cells is not None and (
+            cells < _SPARSE_COVERAGE * math.prod(fine_shape)
+            or cells * _POINT_SETS.get() < _SMALL_CELLS_PER_SM * multiprocessor_count()
         ):
             return None
         else:

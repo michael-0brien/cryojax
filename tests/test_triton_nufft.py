@@ -1020,12 +1020,12 @@ def test_subproblem_spread_under_vmap(monkeypatch, method, in_axes):
 @requires_gpu
 @pytest.mark.parametrize(
     "grids, batched, tiled",
-    [(1, None, False), (3, None, True), (1, "u", True), (1, "c", True)],
+    [(1, None, False), (3, None, True), (1, "u", False), (1, "c", True)],
 )
 def test_auto_counts_grids_and_vmapped_point_sets(monkeypatch, grids, batched, tiled):
-    """Under "auto", points whose footprints cover the grid twice spread per point; on
-    three grids, or three vmapped sets of them or of their strengths, by subproblems
-    (the small-work clause off)."""
+    """Under "auto", points whose footprints cover the grid twice spread per point, and
+    so do three vmapped sets of them (each has its own grid); on three grids, or three
+    vmapped sets of their strengths, by subproblems (the small-work clause off)."""
     _use_spread_method(monkeypatch, "auto")
     monkeypatch.setattr(_triton, "_SMALL_CELLS_PER_SM", 0)
     fine_shape = (40, 36)
@@ -1043,6 +1043,28 @@ def test_auto_counts_grids_and_vmapped_point_sets(monkeypatch, grids, batched, t
     names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(fn, u, c)}
     assert ("nufft_spread_subproblem_driven" in names) == tiled
     assert ("nufft_spread" in names) == (not tiled)
+
+
+@requires_gpu
+@pytest.mark.parametrize("batched", [False, True])
+def test_auto_counts_vmapped_point_sets_in_small_work(monkeypatch, batched):
+    """Under "auto", points of 90 000 cells (one multiprocessor) spread per point;
+    three vmapped sets of them by subproblems."""
+    _use_spread_method(monkeypatch, "auto")
+    monkeypatch.setattr(_triton, "multiprocessor_count", lambda: 1)
+    fine_shape = (40, 36)
+    width = triton.make_kernel_key(make_pswf_kernel(1e-4, 2.0, 2, np.float32))[0]
+    batch = (3,) if batched else ()
+    u, c, key = _spread_problem(
+        fine_shape, np.float32, 1e-4, False, batch, num=90_000 // width**2
+    )
+    c = c[..., :1, :]
+    fn = partial(triton.spread, fine_shape=fine_shape, kernel_key=key)
+    if batched:
+        fn = jax.vmap(fn)
+    names = {eqn.params["name"] for eqn in _gpu_kernel_eqns(fn, u, c)}
+    assert ("nufft_spread_subproblem_driven" in names) == batched
+    assert ("nufft_spread" in names) == (not batched)
 
 
 @requires_gpu
