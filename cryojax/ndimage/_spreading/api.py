@@ -108,8 +108,9 @@ def spread_gaussians_2d(
           (or `2` or `3`, cuFINUFFT's `gpu_method`), the GPU forward pass and its
           tangents spread in shared memory: in float32, faster than pure JAX on
           large grids. The default, `"auto"`, takes tiled-per-cell when
-          `n_spread ** d >= 256`, else tiled-per-point, and `"per-point"` (global
-          atomics) when neither fits shared memory or Triton cannot build them.
+          `n_spread ** d >= 256`, else tiled-per-point, or `"per-point"` (global
+          atomics) for small or sparse calls, and when neither fits shared memory or
+          Triton cannot build them.
         - `CRYOJAX_GATHER_METHOD` sets the GPU backward pass's gathers and their
           tangents: `"per-point"` (a point per lane), `"per-cell"` (a point's
           footprint across lanes) or `"auto"` (default), per-cell while the points
@@ -240,8 +241,9 @@ def spread_gaussians_3d(
           (or `2` or `3`, cuFINUFFT's `gpu_method`), the GPU forward pass and its
           tangents spread in shared memory: in float32, faster than pure JAX on
           large grids. The default, `"auto"`, takes tiled-per-cell when
-          `n_spread ** d >= 256`, else tiled-per-point, and `"per-point"` (global
-          atomics) when neither fits shared memory or Triton cannot build them.
+          `n_spread ** d >= 256`, else tiled-per-point, or `"per-point"` (global
+          atomics) for small or sparse calls, and when neither fits shared memory or
+          Triton cannot build them.
         - `CRYOJAX_GATHER_METHOD` sets the GPU backward pass's gathers and their
           tangents: `"per-point"` (a point per lane), `"per-cell"` (a point's
           footprint across lanes) or `"auto"` (default), per-cell while the points

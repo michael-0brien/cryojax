@@ -1024,8 +1024,10 @@ def test_subproblem_spread_under_vmap(monkeypatch, method, in_axes):
 )
 def test_auto_counts_grids_and_vmapped_point_sets(monkeypatch, grids, batched, tiled):
     """Under "auto", points whose footprints cover the grid twice spread per point; on
-    three grids, or three vmapped sets of them or of their strengths, by subproblems."""
+    three grids, or three vmapped sets of them or of their strengths, by subproblems
+    (the small-work clause off)."""
     _use_spread_method(monkeypatch, "auto")
+    monkeypatch.setattr(_triton, "_SMALL_CELLS_PER_SM", 0)
     fine_shape = (40, 36)
     width = triton.make_kernel_key(make_pswf_kernel(1e-4, 2.0, 2, np.float32))[0]
     num = 2 * math.prod(fine_shape) // width**2

@@ -66,8 +66,9 @@ def dispatch_nufft1(
     problems) or `"tiled-per-cell"` (3, output-driven: by subproblems, a thread per
     cell of each point's footprint); `"auto"` (unset, empty or 0), the backend's
     choice: for the native GPU kernels, tiled-per-cell when a point's footprint has at
-    least 256 cells (`width ** d`), else tiled-per-point, and per-point when neither
-    fits shared memory or Triton cannot build them. It sets the spreading only: the
+    least 256 cells (`width ** d`), else tiled-per-point, or per-point for small or
+    sparse calls, and per-point when neither fits shared memory or Triton cannot build
+    them. It sets the spreading only: the
     native kernels interpolate per-point
     (`CRYOJAX_GATHER_METHOD` does not apply), jax-finufft as its default.
     Differentiable in reverse mode, including forward-over-reverse (HVPs); on the native

@@ -1489,8 +1489,9 @@ def test_auto_gather_tangent_counts_directions(monkeypatch, ndim):
 def test_auto_spreads_sparse_points_nupts_driven(monkeypatch, ndim):
     """Under "auto", 100 points of width 5 cover the grid fewer than three times: they
     spread nupts-driven; their tangent in two directions covers it more, by
-    subproblems."""
+    subproblems (the small-work clause off)."""
     _use_spread_method(monkeypatch, "auto")
+    monkeypatch.setattr(_triton, "_SMALL_CELLS_PER_SM", 0)
     shape, primals = _subproblem_problem(ndim, np.float32, num=100)
     g = jnp.ones(shape, np.float32)
 
@@ -1507,12 +1508,29 @@ def test_auto_spreads_sparse_points_nupts_driven(monkeypatch, ndim):
 
 
 @requires_gpu
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_auto_spreads_small_work_per_point(monkeypatch, ndim):
+    """Under "auto", 3000 points of width 5 cover the grid many times, but in fewer
+    cells than 200 000 per multiprocessor: they spread nupts-driven."""
+    _use_spread_method(monkeypatch, "auto")
+    shape, primals = _subproblem_problem(ndim, np.float32)
+    names = {
+        eqn.params["name"]
+        for eqn in _gpu_kernel_eqns(
+            lambda: triton._spread(shape, primals[:ndim], *primals[ndim:], 5, True)
+        )
+    }
+    assert names == {"spread"}
+
+
+@requires_gpu
 @pytest.mark.parametrize("jvp", [False, True])
 @pytest.mark.parametrize("ndim", [2, 3])
 def test_auto_counts_vmapped_point_sets(monkeypatch, ndim, jvp):
     """Under "auto", two vmapped sets of those 100 points cover the grid three times:
-    they spread, and their tangents, by subproblems."""
+    they spread, and their tangents, by subproblems (the small-work clause off)."""
     _use_spread_method(monkeypatch, "auto")
+    monkeypatch.setattr(_triton, "_SMALL_CELLS_PER_SM", 0)
     shape, primals = _subproblem_problem(ndim, np.float32, num=100)
     primals = tuple(jnp.stack([p, p]) for p in primals)
     sizes = dict(zip(("nz", "ny", "nx")[3 - ndim :], shape))
@@ -1742,10 +1760,33 @@ def test_auto_spread_method(gluon, shape, width, dtype, expected):
         ((16, 16, 16), 7, 1, "output-driven"),
     ],
 )
-def test_auto_spread_method_of_sparse_points(gluon, shape, width, cells, expected):
+def test_auto_spread_method_of_sparse_points(
+    gluon, monkeypatch, shape, width, cells, expected
+):
     """Nupts-driven (`None`) while the footprints' `cells` cover the grid fewer than
     three times, unless one footprint fills a block."""
+    monkeypatch.setattr(_triton, "_SMALL_CELLS_PER_SM", 0)
     method = _triton.choose_spread_method("auto", shape, width, "float32", cells)
+    assert method == expected
+
+
+@pytest.mark.parametrize(
+    "shape, width, cells, sets, expected",
+    [
+        ((64, 64), 6, 200_000 - 1, 1, None),
+        ((64, 64), 6, 200_000, 1, "subproblem-driven"),
+        ((64, 64), 6, 100_000, 2, "subproblem-driven"),
+        ((16, 16, 16), 7, 1, 1, "output-driven"),
+    ],
+)
+def test_auto_spread_method_of_small_work(
+    gluon, monkeypatch, shape, width, cells, sets, expected
+):
+    """Nupts-driven (`None`) below 200 000 cells per multiprocessor (here one), the
+    vmapped point sets counted, unless one footprint fills a block."""
+    monkeypatch.setattr(_triton, "multiprocessor_count", lambda: 1)
+    with _triton.counting_point_sets(sets):
+        method = _triton.choose_spread_method("auto", shape, width, "float32", cells)
     assert method == expected
 
 
