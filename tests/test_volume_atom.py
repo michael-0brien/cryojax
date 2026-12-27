@@ -9,6 +9,7 @@ the two NUFFT backends (native and jax-finufft).
 """
 
 import contextlib
+import itertools
 import warnings
 
 import cryojax.ndimage as im
@@ -25,7 +26,9 @@ from cryojax.constants import (
     check_atomic_numbers_supported,
 )
 from cryojax.ndimage import make_coordinate_grid
+from cryojax.ndimage._internal import n_spread_per_variance
 from cryojax.ndimage._nufft import api as _nufft
+from cryojax.simulator._volume.gaussian_mixture import _plan_n_spread
 from cryojax.simulator._volume.internal import make_frequencies_1d
 from jaxtyping import Array
 
@@ -864,8 +867,8 @@ def test_fourier_projection_upsample_factor_field():
     integrator = cxs.GaussianFourierProjection(upsample_factor=2.0)
     assert integrator.upsample_factor == 2.0
     assert cxs.GaussianFourierRenderFn((8, 8, 8), 1.0).upsample_factor == "auto"
-    assert integrator.enable_pallas is None
-    assert cxs.GaussianFourierProjection(enable_pallas=False).enable_pallas is False
+    assert integrator.enable_triton is None
+    assert cxs.GaussianFourierProjection(enable_triton=False).enable_triton is False
 
 
 @pytest.mark.parametrize("upsample_factor", (1.0, 0.5, "fast"))
@@ -1489,7 +1492,315 @@ def test_gmm_tuple_n_spread_wrong_length_raises(toy_gaussian_cloud):
         render_fn(gmm_volume)
 
 
+# ── dict `n_spread` ──────────────────────────────────────────────────────────
+#
+# A dict maps each width to the indices, into `amplitudes.reshape(-1)`, of the
+# gaussians spread at that width.
+
+
+def _hetero_volume(positions, n_terms, seed=0):
+    rng = np.random.default_rng(seed)
+    M = len(positions)
+    return cxs.GaussianMixtureVolume(
+        np.asarray(positions),
+        rng.uniform(0.5, 1.5, (M, n_terms)),
+        rng.uniform(0.05, 2.0, (M, n_terms)),
+    )
+
+
+def _make_gmm(kind, n_spread, sampling_mode="average", n_batches=1):
+    point = {"upsample_factor": 2, "blur_variance": 0.1}
+    kwargs = dict(sampling_mode=sampling_mode, n_batches=n_batches, n_spread=n_spread)
+    if sampling_mode == "point":
+        kwargs |= point
+    if kind == "projection":
+        return cxs.GaussianMixtureProjection(**kwargs)
+    return cxs.GaussianMixtureRenderFn((32, 32, 32), 1.0, **kwargs)
+
+
+def _apply_gmm(fn, volume):
+    if isinstance(fn, cxs.GaussianMixtureProjection):
+        image_config = cxs.BasicImageConfig((32, 32), 1.0, voltage_in_kilovolts=300.0)
+        return fn.integrate(volume, image_config, outputs_real_space=True)
+    return fn(volume)
+
+
+def _per_term_dict(widths, n_atoms):
+    # Keys inserted widest first, unlike the terms: a dict is not a tuple of its keys
+    G = len(widths)
+    return {
+        w: np.arange(k, n_atoms * G, G, dtype=np.int32)
+        for k, w in reversed(list(enumerate(widths)))
+    }
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+@pytest.mark.parametrize("sampling_mode", ["average", "point"])
+@pytest.mark.parametrize("n_terms", [1, 5])
+def test_dict_n_spread_one_key_matches_int(pdb_info, kind, sampling_mode, n_terms):
+    volume = _hetero_volume(pdb_info[0], n_terms)
+    N = volume.amplitudes.size
+    as_dict = _make_gmm(kind, {11: np.arange(N, dtype=np.int32)}, sampling_mode)
+    as_int = _make_gmm(kind, 11, sampling_mode)
+    np.testing.assert_allclose(
+        _apply_gmm(as_dict, volume), _apply_gmm(as_int, volume), atol=1e-10
+    )
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+@pytest.mark.parametrize("sampling_mode", ["average", "point"])
+@pytest.mark.parametrize("n_terms", [1, 5])
+def test_dict_n_spread_per_term_matches_tuple(pdb_info, kind, sampling_mode, n_terms):
+    volume = _hetero_volume(pdb_info[0], n_terms)
+    widths = (5, 7, 9, 11, 13)[:n_terms]
+    as_dict = _make_gmm(kind, _per_term_dict(widths, len(pdb_info[0])), sampling_mode)
+    as_tuple = _make_gmm(kind, widths, sampling_mode)
+    np.testing.assert_allclose(
+        _apply_gmm(as_dict, volume), _apply_gmm(as_tuple, volume), atol=1e-10
+    )
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_dict_n_spread_gradients_match_tuple(pdb_info, kind):
+    volume = jax.tree.map(jnp.asarray, _hetero_volume(pdb_info[0], 5))
+    widths = (5, 7, 9, 11, 13)
+    grads = [
+        eqx.filter_grad(lambda v, fn=fn: jnp.sum(_apply_gmm(fn, v) ** 2))(volume)
+        for fn in (
+            _make_gmm(kind, _per_term_dict(widths, len(pdb_info[0]))),
+            _make_gmm(kind, widths),
+        )
+    ]
+    for name in ("positions", "amplitudes", "variances"):
+        np.testing.assert_allclose(
+            getattr(grads[0], name), getattr(grads[1], name), rtol=1e-8, atol=1e-12
+        )
+
+
+_N = 10
+
+
+@pytest.mark.parametrize(
+    "n_spread",
+    [
+        {11: np.array([0, 1, 3])},
+        {7: np.arange(_N), 9: np.array([0])},
+        {0: np.arange(_N)},
+        {True: np.arange(_N)},
+        {"7": np.arange(_N)},
+        {7: np.arange(_N, dtype=float)},
+        {7: np.arange(_N).reshape(2, 5)},
+        {7: list(range(_N))},
+    ],
+)
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_dict_n_spread_validation(kind, n_spread):
+    with pytest.raises(ValueError, match="n_spread"):
+        _make_gmm(kind, n_spread)
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_dict_n_spread_wrong_volume_raises(pdb_info, kind):
+    volume = _hetero_volume(pdb_info[0], 1)
+    fn = _make_gmm(kind, {7: np.arange(volume.amplitudes.size + 5, dtype=np.int32)})
+    with pytest.raises(ValueError, match="n_spread"):
+        _apply_gmm(fn, volume)
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_dict_n_spread_n_batches_larger_than_a_bucket(pdb_info, kind):
+    volume = _hetero_volume(pdb_info[0], 5)
+    N = volume.amplitudes.size
+    n_spread = {7: np.arange(3), 11: np.arange(3, N)}
+    np.testing.assert_allclose(
+        _apply_gmm(_make_gmm(kind, n_spread, n_batches=4), volume),
+        _apply_gmm(_make_gmm(kind, n_spread), volume),
+        atol=1e-10,
+    )
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_dict_n_spread_empty_bucket_is_skipped(pdb_info, kind):
+    volume = _hetero_volume(pdb_info[0], 5)
+    n_spread = _per_term_dict((5, 7, 9, 11, 13), len(pdb_info[0]))
+    with_empty = {3: np.array([], dtype=np.int32), **n_spread}
+    np.testing.assert_allclose(
+        _apply_gmm(_make_gmm(kind, with_empty), volume),
+        _apply_gmm(_make_gmm(kind, n_spread), volume),
+        atol=1e-10,
+    )
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_dict_n_spread_eager_matches_filter_jit(pdb_info, kind):
+    volume = _hetero_volume(pdb_info[0], 5)
+    fn = _make_gmm(kind, _per_term_dict((5, 7, 9, 11, 13), len(pdb_info[0])))
+    np.testing.assert_allclose(
+        _apply_gmm(fn, volume), eqx.filter_jit(_apply_gmm)(fn, volume), atol=1e-10
+    )
+
+
+# ── bucket plan ───────────────────────────────────────────────────────────────
+
+
+def _widths_of(n_spread):
+    """Each flattened gaussian's width under a dict `n_spread`."""
+    widths = np.zeros(sum(len(i) for i in n_spread.values()), dtype=int)
+    for width, indices in n_spread.items():
+        widths[indices] = width
+    return widths
+
+
+def _brute_force_cost(widths, max_buckets, ndim):
+    distinct = np.unique(widths)
+    best = None
+    for k in range(max_buckets):
+        for chosen in itertools.combinations(distinct[:-1], k):
+            chosen = np.array([*chosen, distinct[-1]])
+            assigned = chosen[np.searchsorted(chosen, widths)]
+            cost = int(np.sum(assigned.astype(np.int64) ** ndim))
+            best = cost if best is None else min(best, cost)
+    return best
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize("max_buckets", [1, 2, 3])
+def test_plan_matches_brute_force(ndim, max_buckets):
+    variances = np.random.default_rng(1).uniform(0.05, 3.0, (40, 3))
+    plan = _plan_n_spread(
+        variances, 0.5, cutoff_sigma=4.0, max_buckets=max_buckets, ndim=ndim
+    )
+    widths = n_spread_per_variance(variances, 0.5, 4.0).ravel()
+    cost = sum(len(indices) * width**ndim for width, indices in plan.items())
+    assert cost == _brute_force_cost(widths, max_buckets, ndim)
+
+
+@pytest.mark.parametrize("max_buckets", [1, 3, 5])
+def test_plan_is_a_valid_n_spread(max_buckets):
+    variances = np.random.default_rng(2).uniform(0.05, 3.0, (30, 5))
+    plan = _plan_n_spread(
+        variances, 0.5, cutoff_sigma=4.0, max_buckets=max_buckets, ndim=3
+    )
+    assert len(plan) <= max_buckets
+    assert list(plan) == sorted(plan)
+    assert all(type(width) is int for width in plan)
+    for indices in plan.values():
+        assert isinstance(indices, np.ndarray) and indices.dtype == np.int32
+        assert np.all(np.diff(indices) > 0)
+    np.testing.assert_array_equal(
+        np.sort(np.concatenate(list(plan.values()))), np.arange(variances.size)
+    )
+    assert np.all(_widths_of(plan) >= n_spread_per_variance(variances, 0.5, 4.0).ravel())
+
+
+def test_plan_single_width():
+    plan = _plan_n_spread(
+        np.full((7, 2), 0.3), 0.5, cutoff_sigma=4.0, max_buckets=5, ndim=2
+    )
+    assert list(plan) == [im.variance_to_nspread(0.3, 0.5)]
+    np.testing.assert_array_equal(plan[list(plan)[0]], np.arange(14))
+
+
+def test_plan_more_buckets_than_widths():
+    variances = np.broadcast_to([0.05, 0.5], (5, 2))
+    plan = _plan_n_spread(variances, 0.5, cutoff_sigma=4.0, max_buckets=5, ndim=2)
+    assert list(plan) == [im.variance_to_nspread(v, 0.5) for v in (0.05, 0.5)]
+    assert all(len(indices) == 5 for indices in plan.values())
+
+
+@pytest.mark.parametrize("n_components", [1, 2, 5])
+def test_plan_auto_is_a_bucket_per_component(n_components):
+    variances = np.random.default_rng(3).uniform(0.05, 3.0, (40, n_components))
+    auto, explicit = (
+        _plan_n_spread(variances, 0.5, cutoff_sigma=4.0, max_buckets=k, ndim=3)
+        for k in ("auto", n_components)
+    )
+    assert list(auto) == list(explicit)
+    for width in auto:
+        np.testing.assert_array_equal(auto[width], explicit[width])
+
+
+@pytest.mark.parametrize("max_buckets", [0, -1, 2.0, True, "Auto"])
+def test_plan_max_buckets_validation(max_buckets):
+    with pytest.raises(ValueError, match="max_buckets"):
+        _plan_n_spread(
+            np.full((3, 2), 0.3), 0.5, cutoff_sigma=4.0, max_buckets=max_buckets, ndim=2
+        )
+
+
+def _calibrated(kind, volume, sampling_mode, **kwargs):
+    if kind == "projection":
+        image_config = cxs.BasicImageConfig((32, 32), 1.0, voltage_in_kilovolts=300.0)
+        return cxs.GaussianMixtureProjection.with_calibration(
+            volume, image_config, sampling_mode=sampling_mode, **kwargs
+        )
+    return cxs.GaussianMixtureRenderFn.with_calibration(
+        volume, (32, 32, 32), 1.0, sampling_mode=sampling_mode, **kwargs
+    )
+
+
+def _with_n_spread(fn, n_spread):
+    return eqx.tree_at(lambda f: f.n_spread, fn, n_spread)
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+@pytest.mark.parametrize("sampling_mode", ["average", "point"])
+def test_with_calibration_max_buckets_one_matches_int(pdb_info, kind, sampling_mode):
+    volume = _hetero_volume(pdb_info[0], 5)
+    fn = _calibrated(kind, volume, sampling_mode, max_buckets=1)
+    pixel_size = 0.5 if sampling_mode == "point" else 1.0
+    width = im.variance_to_nspread(volume.variances + fn.blur_variance, pixel_size)
+    assert list(fn.n_spread) == [width]
+    np.testing.assert_allclose(
+        _apply_gmm(fn, volume),
+        _apply_gmm(_with_n_spread(fn, width), volume),
+        atol=1e-10,
+    )
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+@pytest.mark.parametrize("n_terms", [1, 5])
+def test_with_calibration_defaults_to_a_bucket_per_component(pdb_info, kind, n_terms):
+    volume = _hetero_volume(pdb_info[0], n_terms)
+    default = _calibrated(kind, volume, "average").n_spread
+    explicit = _calibrated(kind, volume, "average", max_buckets=n_terms).n_spread
+    assert list(default) == list(explicit)
+    for width in default:
+        np.testing.assert_array_equal(default[width], explicit[width])
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+@pytest.mark.parametrize("sampling_mode", ["average", "point"])
+@pytest.mark.parametrize("n_terms", [1, 5])
+def test_with_calibration_matches_dense(pdb_info, kind, sampling_mode, n_terms):
+    volume = _hetero_volume(pdb_info[0], n_terms)
+    fn = _calibrated(kind, volume, sampling_mode, max_buckets=5)
+    assert 1 < len(fn.n_spread) <= 5
+    dense = _apply_gmm(_with_n_spread(fn, None), volume)
+    np.testing.assert_allclose(
+        _apply_gmm(fn, volume), dense, atol=1e-3 * float(jnp.max(jnp.abs(dense)))
+    )
+
+
+@pytest.mark.parametrize("kind", ["projection", "render"])
+def test_with_calibration_is_host_only(pdb_info, kind):
+    volume = _hetero_volume(pdb_info[0], 5)
+    fn = _calibrated(kind, volume, "average")
+    assert all(type(indices) is np.ndarray for indices in fn.n_spread.values())
+    with pytest.raises(jax.errors.TracerArrayConversionError):
+        jax.jit(lambda v: _calibrated(kind, v, "average"))(
+            jax.tree.map(jnp.asarray, volume)
+        )
+
+
 # ── suggest_n_spread ──────────────────────────────────────────────────────────
+
+
+def test_suggest_n_spread_is_deprecated(toy_gaussian_cloud):
+    atom_positions, ff_a, ff_b, _, voxel_size = toy_gaussian_cloud
+    volume = cxs.GaussianMixtureVolume(atom_positions, ff_a, ff_b / (8.0 * jnp.pi**2))
+    with pytest.warns(FutureWarning, match="with_calibration"):
+        cxs.suggest_n_spread(volume, voxel_size)
 
 
 def test_suggest_n_spread_gmm_global_and_termwise(toy_gaussian_cloud):
@@ -1497,54 +1808,60 @@ def test_suggest_n_spread_gmm_global_and_termwise(toy_gaussian_cloud):
     variances = ff_b / (8.0 * jnp.pi**2)
     n_gaussians = ff_a.shape[-1]
     volume = cxs.GaussianMixtureVolume(atom_positions, ff_a, variances)
+    with pytest.warns(FutureWarning, match="with_calibration"):
+        global_n_spread = cxs.suggest_n_spread(volume, voxel_size, mode="global")
+        termwise_n_spread = cxs.suggest_n_spread(volume, voxel_size, mode="termwise")
 
-    global_n_spread = cxs.suggest_n_spread(volume, voxel_size, mode="global")
-    termwise_n_spread = cxs.suggest_n_spread(volume, voxel_size, mode="termwise")
-
-    assert isinstance(global_n_spread, int)
-    assert isinstance(termwise_n_spread, tuple)
-    assert len(termwise_n_spread) == n_gaussians
-    assert all(isinstance(n, int) for n in termwise_n_spread)
-    # The global value must be at least as large as every termwise value
-    # (it's sized to the single widest component across all of them).
-    assert global_n_spread >= max(termwise_n_spread)
-    # Each termwise entry must match calling `variance_to_nspread` directly
-    # on that component's own column of variances.
-    for i, n_i in enumerate(termwise_n_spread):
-        expected = im.variance_to_nspread(variances[:, i], voxel_size)
-        assert n_i == expected
+        assert isinstance(global_n_spread, int)
+        assert isinstance(termwise_n_spread, tuple)
+        assert len(termwise_n_spread) == n_gaussians
+        assert all(isinstance(n, int) for n in termwise_n_spread)
+        # The global value must be at least as large as every termwise value
+        # (it's sized to the single widest component across all of them).
+        assert global_n_spread >= max(termwise_n_spread)
+        # Each termwise entry must match calling `variance_to_nspread` directly
+        # on that component's own column of variances.
+        for i, n_i in enumerate(termwise_n_spread):
+            expected = im.variance_to_nspread(variances[:, i], voxel_size)
+            assert n_i == expected
 
 
 def test_suggest_n_spread_clamping(toy_gaussian_cloud):
     atom_positions, ff_a, ff_b, _, voxel_size = toy_gaussian_cloud
     volume = cxs.GaussianMixtureVolume(atom_positions, ff_a, ff_b / (8.0 * jnp.pi**2))
+    with pytest.warns(FutureWarning, match="with_calibration"):
+        unclamped = cxs.suggest_n_spread(volume, voxel_size, mode="termwise")
+        clamped_min = cxs.suggest_n_spread(
+            volume, voxel_size, mode="termwise", min_n_spread=1000
+        )
+        clamped_max = cxs.suggest_n_spread(
+            volume, voxel_size, mode="termwise", max_n_spread=1
+        )
+        assert all(n == 1000 for n in clamped_min)
+        assert all(n == 1 for n in clamped_max)
+        assert unclamped != clamped_min
 
-    unclamped = cxs.suggest_n_spread(volume, voxel_size, mode="termwise")
-    clamped_min = cxs.suggest_n_spread(
-        volume, voxel_size, mode="termwise", min_n_spread=1000
-    )
-    clamped_max = cxs.suggest_n_spread(
-        volume, voxel_size, mode="termwise", max_n_spread=1
-    )
-    assert all(n == 1000 for n in clamped_min)
-    assert all(n == 1 for n in clamped_max)
-    assert unclamped != clamped_min
-
-    global_clamped = cxs.suggest_n_spread(
-        volume, voxel_size, mode="global", min_n_spread=1000
-    )
-    assert global_clamped == 1000
+        global_clamped = cxs.suggest_n_spread(
+            volume, voxel_size, mode="global", min_n_spread=1000
+        )
+        assert global_clamped == 1000
 
 
 def test_suggest_n_spread_unsupported_volume_type_raises():
-    with pytest.raises(ValueError, match="suggest_n_spread"):
+    with (
+        pytest.warns(FutureWarning, match="with_calibration"),
+        pytest.raises(ValueError, match="suggest_n_spread"),
+    ):
         cxs.suggest_n_spread(object(), 1.0)  # type: ignore[arg-type]
 
 
 def test_suggest_n_spread_invalid_mode_raises(toy_gaussian_cloud):
     atom_positions, ff_a, ff_b, _, voxel_size = toy_gaussian_cloud
     volume = cxs.GaussianMixtureVolume(atom_positions, ff_a, ff_b / (8.0 * jnp.pi**2))
-    with pytest.raises(ValueError, match="mode"):
+    with (
+        pytest.warns(FutureWarning, match="with_calibration"),
+        pytest.raises(ValueError, match="mode"),
+    ):
         cxs.suggest_n_spread(volume, voxel_size, mode="bogus")  # type: ignore[arg-type]
 
 
@@ -1561,8 +1878,9 @@ def test_suggest_n_spread_output_is_plain_python_not_jax():
         amplitudes=jnp.array([[1.0, 0.5]]),
         variances=jnp.array([[0.1, 0.05]]),
     )
-    global_n_spread = cxs.suggest_n_spread(volume, 1.0, mode="global")
-    termwise_n_spread = cxs.suggest_n_spread(volume, 1.0, mode="termwise")
+    with pytest.warns(FutureWarning, match="with_calibration"):
+        global_n_spread = cxs.suggest_n_spread(volume, 1.0, mode="global")
+        termwise_n_spread = cxs.suggest_n_spread(volume, 1.0, mode="termwise")
     assert type(global_n_spread) is int
     assert all(type(n) is int for n in termwise_n_spread)
 
@@ -1935,16 +2253,17 @@ class TestGMMWithCalibration:
         blurred = eqx.tree_at(
             lambda v: v.variances, volume, volume.variances + integrator.blur_variance
         )
-        expected = cxs.suggest_n_spread(blurred, 0.5, cutoff_sigma=4.0)
-        assert isinstance(integrator.n_spread, tuple)
-        assert integrator.n_spread == expected
+        expected = n_spread_per_variance(blurred.variances, 0.5, 4.0).ravel()
+        assert isinstance(integrator.n_spread, dict)
+        np.testing.assert_array_equal(_widths_of(integrator.n_spread), expected)
 
     def test_with_calibration_average(self, pdb_info):
         volume, _ = _make_two_component_volumes(pdb_info[0])
         image_config = cxs.BasicImageConfig((32, 32), 1.0, voltage_in_kilovolts=300.0)
         integrator = cxs.GaussianMixtureProjection.with_calibration(volume, image_config)
         assert integrator.blur_variance == 0.0
-        assert integrator.n_spread == cxs.suggest_n_spread(volume, 1.0)
+        expected = n_spread_per_variance(volume.variances, 1.0, 4.0).ravel()
+        np.testing.assert_array_equal(_widths_of(integrator.n_spread), expected)
 
     def test_with_calibration_defaults_to_upsample_factor_2(self, pdb_info):
         volume, _ = _make_two_component_volumes(pdb_info[0])
@@ -2246,14 +2565,16 @@ class TestRenderWithCalibration:
         blurred = eqx.tree_at(
             lambda v: v.variances, volume, volume.variances + render_fn.blur_variance
         )
-        assert isinstance(render_fn.n_spread, tuple)
-        assert render_fn.n_spread == cxs.suggest_n_spread(blurred, 0.5, cutoff_sigma=4.0)
+        expected = n_spread_per_variance(blurred.variances, 0.5, 4.0).ravel()
+        assert isinstance(render_fn.n_spread, dict)
+        np.testing.assert_array_equal(_widths_of(render_fn.n_spread), expected)
 
     def test_render_with_calibration_average(self, pdb_info):
         volume, _ = _make_two_component_volumes(pdb_info[0])
         render_fn = cxs.GaussianMixtureRenderFn.with_calibration(volume, self.shape, 1.0)
         assert render_fn.blur_variance == 0.0
-        assert render_fn.n_spread == cxs.suggest_n_spread(volume, 1.0)
+        expected = n_spread_per_variance(volume.variances, 1.0, 4.0).ravel()
+        np.testing.assert_array_equal(_widths_of(render_fn.n_spread), expected)
 
     def test_render_with_calibration_defaults_to_upsample_factor_2(self, pdb_info):
         volume, _ = _make_two_component_volumes(pdb_info[0])

@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
 import numpy as np
-from jaxtyping import Array, Complex, Float, PyTree
+from jaxtyping import Array, Complex, Float, Int, PyTree
 
 from ..._internal import error_if_not_positive, leaf_asarray
 from ...constants import (
@@ -27,8 +27,9 @@ from ...ndimage import (
     resize_with_crop_or_pad,
     spread_gaussians_2d,
     spread_gaussians_3d,
-    variance_to_nspread,
 )
+from ...ndimage._internal import n_spread_per_variance
+from ...ndimage._spreading import spread_gaussians_by_widths
 from .._image_config import AbstractImageConfig
 from .._internal import inverse_2x2
 from .._pose import AbstractPose
@@ -270,10 +271,22 @@ class GaussianMixtureProjection(
     interpolation, whose error grows towards Nyquist; `GaussianFourierProjection`
     samples the spectrum at `Dᵀk` directly.
 
-    !!! example "Speed up gradients with Pallas"
+    !!! example "Spread gaussians instead of dense integrals"
         ```python
-        integrator = cxs.GaussianMixtureProjection(
-            n_spread=7, enable_pallas={"bwd": True}
+        volume_integrator = cxs.GaussianMixtureProjection.with_calibration(
+            volume, image_config
+        )
+        ```
+
+        Spreading is periodic: the grid must hold the volume and its windows, as
+        dense integrals (`n_spread = None`) are not periodic. An integrator whose
+        `n_spread` is a `dict` holds index arrays, so give it `None` in
+        `eqx.filter_vmap`'s `in_axes` rather than mapping it by default.
+
+    !!! example "Speed up gradients with GPU kernels"
+        ```python
+        volume_integrator = cxs.GaussianMixtureProjection(
+            n_spread=7, enable_triton={"bwd": True}
         )
         ```
 
@@ -287,8 +300,8 @@ class GaussianMixtureProjection(
     sampling_mode: Literal["average", "point"]
     shape: tuple[int, int] | None
     n_batches: int
-    n_spread: int | tuple[int, ...] | None
-    enable_pallas: bool | Mapping[str, bool] | None
+    n_spread: int | tuple[int, ...] | dict[int, Int[Array, " _"]] | None
+    enable_triton: bool | Mapping[str, bool] | None
     upsample_factor: int
     blur_variance: float
 
@@ -301,8 +314,8 @@ class GaussianMixtureProjection(
         shape: tuple[int, int] | None = None,
         sampling_mode: Literal["average", "point"] = "average",
         n_batches: int = 1,
-        n_spread: int | tuple[int, ...] | None = None,
-        enable_pallas: bool | Mapping[str, bool] | None = None,
+        n_spread: int | tuple[int, ...] | dict[int, Int[Array, " _"]] | None = None,
+        enable_triton: bool | Mapping[str, bool] | None = None,
         upsample_factor: int = 1,
         blur_variance: float = 0.0,
     ):
@@ -337,18 +350,22 @@ class GaussianMixtureProjection(
             spanning an order of magnitude or more (e.g. X-ray/electron
             scattering factors written as a sum of 5 gaussians), where a
             single `n_spread` would either truncate the widest components or
-            waste computation spreading the narrowest ones too widely. See
-            [`cryojax.simulator.suggest_n_spread`][] to choose these values
-            from `volume_representation.variances`. With `sampling_mode = 'point'`,
+            waste computation spreading the narrowest ones too widely.
+            If a `dict`, as [`GaussianMixtureProjection.with_calibration`][cryojax.simulator.GaussianMixtureProjection.with_calibration] builds it, spread each gaussian with its own
+            width: each key is a width, and its value the indices, into
+            `amplitudes.reshape(-1)` (`m * K + k` for atom `m`, component `k`),
+            of the gaussians spread at that width; every gaussian appears once.
+            See `with_calibration` to choose `n_spread` from
+            `volume_representation.variances`. With `sampling_mode = 'point'`,
             these are points of the grid `upsample_factor` times finer.
-        - `enable_pallas`:
-            Use the Pallas/Triton GPU backend instead of pure-JAX for the
-            `n_spread` spreading backend (ignored if `n_spread` is `None`).
-            [Pallas](https://docs.jax.dev/en/latest/pallas/index.html) is
-            JAX's framework for writing custom GPU/TPU kernels. This is most
-            advantageous for the *backward* pass -- `{"bwd": True}`. See
-            [`cryojax.ndimage.spread_gaussians_2d`][]'s `enable_pallas` for
-            the full picture. `None` (default) defers to `CRYOJAX_ENABLE_PALLAS`.
+        - `enable_triton`:
+            Use GPU kernels (written in
+            [Triton](https://triton-lang.org)) instead of pure-JAX for the
+            `n_spread` spreading backend (ignored if `n_spread` is `None`). This is
+            most advantageous for the *backward* pass -- `{"bwd": True}`. See
+            [`cryojax.ndimage.spread_gaussians_2d`][]'s `enable_triton` for
+            the full picture. `None` (default) defers to `CRYOJAX_ENABLE_TRITON`.
+            To get started, see the [FAQ](https://michael-0brien.github.io/cryojax/faq/#how-do-i-use-cryojaxs-gpu-kernels).
         - `upsample_factor`:
             Gaussians are spread on a grid this many times finer, then Fourier
             cropped to the image grid. Under an anisotropic magnification, the
@@ -379,8 +396,10 @@ class GaussianMixtureProjection(
         self.shape = shape
         self.sampling_mode = sampling_mode
         self.n_batches = n_batches
+        if isinstance(n_spread, dict):
+            _check_n_spread_dict(n_spread, type(self).__name__)
         self.n_spread = n_spread
-        self.enable_pallas = enable_pallas
+        self.enable_triton = enable_triton
         self.upsample_factor = upsample_factor
         self.blur_variance = float(blur_variance)
 
@@ -390,25 +409,37 @@ class GaussianMixtureProjection(
         volume: GaussianMixtureVolume,
         image_config: AbstractImageConfig,
         *,
-        aliasing_tolerance: float = 1e-2,
-        cutoff_sigma: float = 4.0,
         sampling_mode: Literal["average", "point"] = "average",
+        cutoff_sigma: float = 4.0,
+        max_buckets: int | Literal["auto"] = "auto",
+        aliasing_tolerance: float = 1e-2,
         upsample_factor: int = 2,
         shape: tuple[int, int] | None = None,
-        n_batches: int = 1,
-        enable_pallas: bool | Mapping[str, bool] | None = None,
+        enable_triton: bool | Mapping[str, bool] | None = None,
     ) -> Self:
         """A `GaussianMixtureProjection` with `n_spread` and, for
         `sampling_mode = 'point'`, `blur_variance` chosen for `volume` at
-        `image_config.pixel_size`. Call outside JIT.
+        `image_config.pixel_size`: each gaussian gets its own spread width, rounded
+        up into at most `max_buckets` widths. Call outside JIT.
 
         **Arguments:**
 
+        For both sampling modes:
+
         - `volume`: Its variances, B-factor included, set `n_spread` and the blur.
         - `image_config`: For its pixel size.
+        - `sampling_mode`: As in `GaussianMixtureProjection`.
         - `cutoff_sigma`: `n_spread` covers each gaussian, blur included, to this
             many standard deviations (`n_sigma` of
             [`cryojax.ndimage.variance_to_nspread`][]).
+        - `max_buckets`: The most distinct widths `n_spread` may hold, or `"auto"`
+            (default), one per gaussian of an atom (`volume.variances.shape[-1]`).
+            Each width is one spread pass, and each gaussian is spread at the
+            smallest width that covers it, the widths chosen to minimise the total
+            work. More buckets pad gaussians less but cost a pass and a compiled
+            kernel each: 1 is one width for every gaussian. Raise it when widths vary
+            widely (3D, fine pixels, broad B-factors); lower it for a large grid and
+            a small volume.
 
         For `sampling_mode = 'point'` only, ignored for `'average'`:
 
@@ -429,7 +460,6 @@ class GaussianMixtureProjection(
         cls(
             shape=shape,
             sampling_mode=sampling_mode,
-            n_batches=n_batches,
             upsample_factor=upsample_factor,
         )
         if sampling_mode == "point" and upsample_factor < 2:
@@ -451,17 +481,18 @@ class GaussianMixtureProjection(
                 / (2 * np.pi**2 * r * (r - 1))
             )
             blur_variance = max(0.0, required - float(np.min(volume.variances)))
-        # One per gaussian component
-        n_spread = tuple(
-            variance_to_nspread(v, spread_pixel_size, n_sigma=cutoff_sigma)
-            for v in (np.asarray(volume.variances) + blur_variance).T
+        n_spread = _plan_n_spread(
+            np.asarray(volume.variances) + blur_variance,
+            spread_pixel_size,
+            cutoff_sigma=cutoff_sigma,
+            max_buckets=max_buckets,
+            ndim=2,
         )
         return cls(
             shape=shape,
             sampling_mode=sampling_mode,
-            n_batches=n_batches,
             n_spread=n_spread,
-            enable_pallas=enable_pallas,
+            enable_triton=enable_triton,
             upsample_factor=upsample_factor,
             blur_variance=blur_variance,
         )
@@ -530,7 +561,7 @@ class GaussianMixtureProjection(
                 self.n_spread,
                 self.n_batches,
                 context,
-                self.enable_pallas,
+                self.enable_triton,
             )
         if not use_erf:
             # Crop to the image's band and divide out the blur. Under an anisotropic
@@ -602,9 +633,13 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
 
     !!! example
         ```python
-        n_spread = cxs.suggest_n_spread(volume, voxel_size)
-        render_fn = cxs.GaussianMixtureRenderFn(shape, voxel_size, n_spread=n_spread)
+        render_fn = cxs.GaussianMixtureRenderFn.with_calibration(volume, shape, voxel_size)
         ```
+
+        Spreading is periodic: the grid must hold the volume and its windows, as
+        dense integrals (`n_spread = None`) are not periodic. An integrator whose
+        `n_spread` is a `dict` holds index arrays, so give it `None` in
+        `eqx.filter_vmap`'s `in_axes` rather than mapping it by default.
 
     !!! info "Rendering with `GaussianFourierVolume`"
         [`GaussianFourierRenderFn`][cryojax.simulator.GaussianFourierRenderFn] renders
@@ -628,8 +663,8 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
     voxel_size: Float[NDArrayLike, "..."]
     sampling_mode: Literal["average", "point"]
     n_batches: int
-    n_spread: int | tuple[int, ...] | None
-    enable_pallas: bool | Mapping[str, bool] | None
+    n_spread: int | tuple[int, ...] | dict[int, Int[Array, " _"]] | None
+    enable_triton: bool | Mapping[str, bool] | None
     upsample_factor: int
     blur_variance: float
 
@@ -640,8 +675,8 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         *,
         sampling_mode: Literal["average", "point"] = "average",
         n_batches: int = 1,
-        n_spread: int | tuple[int, ...] | None = None,
-        enable_pallas: bool | Mapping[str, bool] | None = None,
+        n_spread: int | tuple[int, ...] | dict[int, Int[Array, " _"]] | None = None,
+        enable_triton: bool | Mapping[str, bool] | None = None,
         upsample_factor: int = 1,
         blur_variance: float = 0.0,
     ):
@@ -676,18 +711,21 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             spanning an order of magnitude or more (e.g. X-ray/electron
             scattering factors written as a sum of 5 gaussians), where a
             single `n_spread` would either truncate the widest components or
-            waste computation spreading the narrowest ones too widely. See
-            [`cryojax.simulator.suggest_n_spread`][] to choose these values
-            from `volume_representation.variances`. With `sampling_mode = 'point'`,
+            waste computation spreading the narrowest ones too widely.
+            If a `dict`, as [`GaussianMixtureRenderFn.with_calibration`][cryojax.simulator.GaussianMixtureRenderFn.with_calibration] builds it, spread each gaussian with its own
+            width: each key is a width, and its value the indices, into
+            `amplitudes.reshape(-1)` (`m * K + k` for atom `m`, component `k`),
+            of the gaussians spread at that width; every gaussian appears once.
+            See `with_calibration` to choose `n_spread` from
+            `volume_representation.variances`. With `sampling_mode = 'point'`,
             these are points of the grid `upsample_factor` times finer.
-        - `enable_pallas`:
-            Use the Pallas/Triton GPU backend instead of pure-JAX for the
-            `n_spread` spreading backend (ignored if `n_spread` is `None`).
-            [Pallas](https://docs.jax.dev/en/latest/pallas/index.html) is
-            JAX's framework for writing custom GPU/TPU kernels. This is most
-            advantageous for the *backward* pass -- `{"bwd": True}`. See
-            [`cryojax.ndimage.spread_gaussians_3d`][]'s `enable_pallas` for
-            the full picture. `None` (default) defers to `CRYOJAX_ENABLE_PALLAS`.
+        - `enable_triton`:
+            Use GPU kernels (written in
+            [Triton](https://triton-lang.org)) instead of pure-JAX for the
+            `n_spread` spreading backend (ignored if `n_spread` is `None`). This is
+            most advantageous for the *backward* pass -- `{"bwd": True}`. See
+            [`cryojax.ndimage.spread_gaussians_3d`][]'s `enable_triton` for
+            the full picture. `None` (default) defers to `CRYOJAX_ENABLE_TRITON`.
         - `upsample_factor`:
             Gaussians are spread on a grid this many times finer, then Fourier
             cropped to `shape`. Ignored if `sampling_mode = 'average'`.
@@ -716,8 +754,10 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         self.voxel_size = leaf_asarray(voxel_size, dtype=float)
         self.sampling_mode = sampling_mode
         self.n_batches = n_batches
+        if isinstance(n_spread, dict):
+            _check_n_spread_dict(n_spread, type(self).__name__)
         self.n_spread = n_spread
-        self.enable_pallas = enable_pallas
+        self.enable_triton = enable_triton
         self.upsample_factor = upsample_factor
         self.blur_variance = float(blur_variance)
 
@@ -728,23 +768,36 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
         shape: tuple[int, int, int],
         voxel_size: FloatLike,
         *,
-        aliasing_tolerance: float = 1e-2,
-        cutoff_sigma: float = 4.0,
         sampling_mode: Literal["average", "point"] = "average",
+        cutoff_sigma: float = 4.0,
+        max_buckets: int | Literal["auto"] = "auto",
+        aliasing_tolerance: float = 1e-2,
         upsample_factor: int = 2,
-        n_batches: int = 1,
-        enable_pallas: bool | Mapping[str, bool] | None = None,
+        enable_triton: bool | Mapping[str, bool] | None = None,
     ) -> Self:
         """A `GaussianMixtureRenderFn` with `n_spread` and, for
         `sampling_mode = 'point'`, `blur_variance` chosen for `volume` at
-        `voxel_size`. Call outside JIT.
+        `voxel_size`: each gaussian gets its own spread width, rounded up into at
+        most `max_buckets` widths. Call outside JIT.
 
         **Arguments:**
 
+        For both sampling modes:
+
         - `volume`: Its variances, B-factor included, set `n_spread` and the blur.
+        - `shape`, `voxel_size`: As in `GaussianMixtureRenderFn`.
+        - `sampling_mode`: As in `GaussianMixtureRenderFn`.
         - `cutoff_sigma`: `n_spread` covers each gaussian, blur included, to this
             many standard deviations (`n_sigma` of
             [`cryojax.ndimage.variance_to_nspread`][]).
+        - `max_buckets`: The most distinct widths `n_spread` may hold, or `"auto"`
+            (default), one per gaussian of an atom (`volume.variances.shape[-1]`).
+            Each width is one spread pass, and each gaussian is spread at the
+            smallest width that covers it, the widths chosen to minimise the total
+            work. More buckets pad gaussians less but cost a pass and a compiled
+            kernel each: 1 is one width for every gaussian. Raise it when widths vary
+            widely (3D, fine pixels, broad B-factors); lower it for a large grid and
+            a small volume.
 
         For `sampling_mode = 'point'` only, ignored for `'average'`:
 
@@ -766,7 +819,6 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
             shape,
             voxel_size,
             sampling_mode=sampling_mode,
-            n_batches=n_batches,
             upsample_factor=upsample_factor,
         )
         if sampling_mode == "point" and upsample_factor < 2:
@@ -788,18 +840,19 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
                 / (2 * np.pi**2 * r * (r - 1))
             )
             blur_variance = max(0.0, required - float(np.min(volume.variances)))
-        # One per gaussian component
-        n_spread = tuple(
-            variance_to_nspread(v, spread_voxel_size, n_sigma=cutoff_sigma)
-            for v in (np.asarray(volume.variances) + blur_variance).T
+        n_spread = _plan_n_spread(
+            np.asarray(volume.variances) + blur_variance,
+            spread_voxel_size,
+            cutoff_sigma=cutoff_sigma,
+            max_buckets=max_buckets,
+            ndim=3,
         )
         return cls(
             shape,
             voxel_size,
             sampling_mode=sampling_mode,
-            n_batches=n_batches,
             n_spread=n_spread,
-            enable_pallas=enable_pallas,
+            enable_triton=enable_triton,
             upsample_factor=upsample_factor,
             blur_variance=blur_variance,
         )
@@ -867,7 +920,7 @@ class GaussianMixtureRenderFn(AbstractVolumeRenderFn[GaussianMixtureVolume], str
                 self.n_spread,
                 self.n_batches,
                 context,
-                self.enable_pallas,
+                self.enable_triton,
             )
         if not use_erf:
             spectrum = fourier_crop_to_shape(
@@ -1014,7 +1067,9 @@ def _gaussians_to_projection_dense_kernel(
     values_y = _dense_axis_values(
         grid_y, positions[:, 1], variances, pixel_size, use_erf=use_erf
     )
-    return jnp.einsum("ikl, jkl -> ij", values_y, values_x)
+    return jnp.einsum(
+        "ikl, jkl -> ij", values_y, values_x, precision=jax.lax.Precision.HIGHEST
+    )
 
 
 #
@@ -1027,34 +1082,49 @@ def _gaussians_to_projection_spread(
     amplitudes: Float[Array, "M K"],
     variances: Float[Array, "M K"],
     use_erf: bool,
-    n_spread: int | tuple[int, ...],
+    n_spread: int | tuple[int, ...] | dict[int, Int[Array, " _"]],
     n_batches: int,
     context: str,
-    enable_pallas: bool | Mapping[str, bool] | None,
+    enable_triton: bool | Mapping[str, bool] | None,
 ) -> Float[Array, "dim_y dim_x"]:
     """Spread each gaussian component directly onto the `n_spread` nearest
     grid points, rather than
     evaluating dense gaussian integrals over the whole grid.
     """
 
-    def kernel_fn(xs):
-        _positions, _amplitudes, _variances = xs
-
-        def spread_one_gaussian(_amplitude, _variance, _n_spread):
-            return spread_gaussians_2d(
-                _positions[:, 0],
-                _positions[:, 1],
+    def spread(_positions, _amplitude, _variance, _n_spread):
+        if isinstance(_n_spread, tuple):
+            return spread_gaussians_by_widths(
+                tuple(_positions[:, a] for a in range(2)),
                 _amplitude,
                 _variance,
                 shape,
                 pixel_size=pixel_size,
-                n_spread=_n_spread,
+                runs=_n_spread,
                 use_erf=use_erf,
-                enable_pallas=enable_pallas,
+                enable_triton=enable_triton,
             )
+        return spread_gaussians_2d(
+            _positions[:, 0],
+            _positions[:, 1],
+            _amplitude,
+            _variance,
+            shape,
+            pixel_size=pixel_size,
+            n_spread=_n_spread,
+            use_erf=use_erf,
+            enable_triton=enable_triton,
+        )
 
+    if isinstance(n_spread, dict):
+        return _spread_buckets(
+            spread, positions, amplitudes, variances, n_spread, n_batches, shape, context
+        )
+
+    def kernel_fn(xs):
+        _positions, _amplitudes, _variances = xs
         return _spread_and_sum_gaussian_components(
-            spread_one_gaussian, _amplitudes, _variances, n_spread
+            lambda a, v, n: spread(_positions, a, v, n), _amplitudes, _variances, n_spread
         )
 
     return _sum_over_atom_batches(
@@ -1120,7 +1190,10 @@ def _gaussians_to_real_voxels_dense_kernel(
     # Compute one z-plane at a time to avoid materializing the full 3D
     # correlation tensor at once.
     render_at_z_plane = lambda values_z_row: jnp.einsum(
-        "ikl, jkl -> ij", values_y * values_z_row[None, :, :], values_x
+        "ikl, jkl -> ij",
+        values_y * values_z_row[None, :, :],
+        values_x,
+        precision=jax.lax.Precision.HIGHEST,
     )
     return jax.lax.map(render_at_z_plane, values_z)
 
@@ -1135,40 +1208,195 @@ def _gaussians_to_real_voxels_spread(
     amplitudes: Float[Array, "M K"],
     variances: Float[Array, "M K"],
     use_erf: bool,
-    n_spread: int | tuple[int, ...],
+    n_spread: int | tuple[int, ...] | dict[int, Int[Array, " _"]],
     n_batches: int,
     context: str,
-    enable_pallas: bool | Mapping[str, bool] | None,
+    enable_triton: bool | Mapping[str, bool] | None,
 ) -> Float[Array, "{shape[0]} {shape[1]} {shape[2]}"]:
     """Spread each gaussian component directly onto the `n_spread` nearest
     grid points, rather than
     evaluating dense gaussian integrals over the whole grid.
     """
 
-    def kernel_fn(xs):
-        _positions, _amplitudes, _variances = xs
-
-        def spread_one_gaussian(_amplitude, _variance, _n_spread):
-            return spread_gaussians_3d(
-                _positions[:, 0],
-                _positions[:, 1],
-                _positions[:, 2],
+    def spread(_positions, _amplitude, _variance, _n_spread):
+        if isinstance(_n_spread, tuple):
+            return spread_gaussians_by_widths(
+                tuple(_positions[:, a] for a in range(3)),
                 _amplitude,
                 _variance,
                 shape,
-                voxel_size=voxel_size,
-                n_spread=_n_spread,
+                pixel_size=voxel_size,
+                runs=_n_spread,
                 use_erf=use_erf,
-                enable_pallas=enable_pallas,
+                enable_triton=enable_triton,
             )
+        return spread_gaussians_3d(
+            _positions[:, 0],
+            _positions[:, 1],
+            _positions[:, 2],
+            _amplitude,
+            _variance,
+            shape,
+            voxel_size=voxel_size,
+            n_spread=_n_spread,
+            use_erf=use_erf,
+            enable_triton=enable_triton,
+        )
 
+    if isinstance(n_spread, dict):
+        return _spread_buckets(
+            spread, positions, amplitudes, variances, n_spread, n_batches, shape, context
+        )
+
+    def kernel_fn(xs):
+        _positions, _amplitudes, _variances = xs
         return _spread_and_sum_gaussian_components(
-            spread_one_gaussian, _amplitudes, _variances, n_spread
+            lambda a, v, n: spread(_positions, a, v, n), _amplitudes, _variances, n_spread
         )
 
     return _sum_over_atom_batches(
         kernel_fn, (positions, amplitudes, variances), n_batches, shape, context=context
     )
+
+
+def _spread_buckets(
+    spread: Callable[[Array, Array, Array, int], Array],
+    positions: Float[Array, "M 3"],
+    amplitudes: Float[Array, "M K"],
+    variances: Float[Array, "M K"],
+    n_spread: dict[int, Int[Array, " _"]],
+    n_batches: int,
+    shape: tuple[int, ...],
+    context: str,
+) -> Array:
+    """Spread the gaussians of each width in `n_spread` with `spread(positions,
+    amplitudes, variances, width)`, in ascending width, and sum: with `n_batches` 1,
+    in one call, `width` the runs `((width, count), ...)`."""
+    n_gaussians = amplitudes.size
+    n_planned = sum(np.shape(indices)[0] for indices in n_spread.values())
+    if n_planned != n_gaussians:
+        raise ValueError(
+            f"{context}: `n_spread` gives widths to {n_planned} gaussians, but the "
+            f"volume has {n_gaussians}. Was it planned for another volume?"
+        )
+    # The gaussians flattened atom-major, as `amplitudes.reshape(-1)`
+    flat = (
+        jnp.repeat(positions, amplitudes.shape[-1], axis=0),
+        amplitudes.reshape(-1),
+        variances.reshape(-1),
+    )
+    widths = [w for w in sorted(n_spread) if np.shape(n_spread[w])[0] > 0]
+    if n_batches == 1 and widths:
+        # One call: the GPU kernels bin every width's gaussians at once
+        order = jnp.concatenate([jnp.asarray(n_spread[w]) for w in widths])
+        xs = tuple(x.at[order].get(unique_indices=True) for x in flat)
+        return spread(*xs, tuple((w, np.shape(n_spread[w])[0]) for w in widths))
+    total = jnp.zeros(shape, dtype=amplitudes.dtype)
+    for width in sorted(n_spread):
+        indices = n_spread[width]
+        n = np.shape(indices)[0]
+        if n == 0:
+            continue
+        xs = tuple(x.at[indices].get(unique_indices=True) for x in flat)
+        total = total + _sum_over_atom_batches(
+            lambda xs, width=width: spread(*xs, width),
+            xs,
+            min(n_batches, n),
+            shape,
+            context=context,
+        )
+    return total
+
+
+def _plan_n_spread(
+    variances: np.ndarray,
+    pixel_size: float,
+    *,
+    cutoff_sigma: float,
+    max_buckets: int | Literal["auto"],
+    ndim: int,
+) -> dict[int, np.ndarray]:
+    """Each gaussian's width, rounded up into at most `max_buckets` widths (`"auto"`:
+    the gaussians per atom, `variances.shape[-1]`) that minimise the spreading work,
+    `sum(count * width**ndim)`. With numpy only.
+
+    Rounding up to the nearest chosen width puts contiguous runs of the sorted
+    distinct widths in each bucket, so an exact dynamic program over them finds
+    the optimum.
+    """
+    if max_buckets == "auto":
+        max_buckets = np.shape(variances)[-1] if np.ndim(variances) > 1 else 1
+    if not (
+        isinstance(max_buckets, int)
+        and not isinstance(max_buckets, bool)
+        and max_buckets >= 1
+    ):
+        raise ValueError(
+            "`max_buckets` in `with_calibration` must be an integer of at least 1 "
+            'or "auto". '
+            f"Got `max_buckets = {max_buckets}`."
+        )
+    widths = n_spread_per_variance(variances, pixel_size, cutoff_sigma).ravel()
+    distinct, inverse, counts = np.unique(widths, return_inverse=True, return_counts=True)
+    u = [int(w) for w in distinct]
+    prefix = np.concatenate([[0], np.cumsum(counts)]).tolist()
+    n_distinct, n_buckets = len(u), min(max_buckets, len(u))
+
+    def work(i, j):
+        # Distinct widths i..j spread at width u[j]
+        return (prefix[j + 1] - prefix[i]) * u[j] ** ndim
+
+    # least[k][j]: the least work for widths 0..j in k + 1 buckets, the last
+    # starting at start[k][j] and ending at j
+    least = [[work(0, j) for j in range(n_distinct)]]
+    start = [[0] * n_distinct]
+    for k in range(1, n_buckets):
+        least.append([None] * n_distinct)
+        start.append([None] * n_distinct)
+        for j in range(k, n_distinct):
+            i = min(range(k, j + 1), key=lambda i: least[k - 1][i - 1] + work(i, j))
+            least[k][j] = least[k - 1][i - 1] + work(i, j)
+            start[k][j] = i
+    ends, j = [], n_distinct - 1
+    for k in reversed(range(n_buckets)):
+        ends.append(j)
+        j = start[k][j] - 1
+    ends = np.array(ends[::-1])
+    # Each gaussian's bucket: the first end at or past its distinct width
+    end = ends[np.searchsorted(ends, np.arange(n_distinct))][inverse.ravel()]
+    return {u[e]: np.flatnonzero(end == e).astype(np.int32) for e in ends}
+
+
+def _check_n_spread_dict(n_spread: dict, context: str) -> None:
+    for width, indices in n_spread.items():
+        if not (isinstance(width, int) and not isinstance(width, bool) and width > 0):
+            raise ValueError(
+                f"`n_spread` in `{context}` must have positive integer widths as "
+                f"its keys. Got the key {width!r}."
+            )
+        if not (
+            hasattr(indices, "dtype")
+            and np.ndim(indices) == 1
+            and np.issubdtype(indices.dtype, np.integer)
+        ):
+            raise ValueError(
+                f"`n_spread` in `{context}` must have 1D integer arrays as its "
+                f"values. Got a `{type(indices).__name__}` of shape "
+                f"{np.shape(indices)} for the width {width}."
+            )
+    if any(isinstance(indices, jax.core.Tracer) for indices in n_spread.values()):
+        return
+    indices = np.concatenate([np.asarray(i) for i in n_spread.values()] + [[]])
+    indices = indices.astype(int)
+    n = indices.size
+    counts = np.bincount(indices[(indices >= 0) & (indices < n)], minlength=n)
+    missing, repeated = int(np.sum(counts == 0)), int(np.sum(np.maximum(counts - 1, 0)))
+    if missing or repeated:
+        raise ValueError(
+            f"`n_spread` in `{context}` must give every gaussian exactly one width: "
+            f"{missing} of its {n} gaussians have no width and {repeated} have more "
+            "than one."
+        )
 
 
 def _spread_and_sum_gaussian_components(
@@ -1188,7 +1416,7 @@ def _spread_and_sum_gaussian_components(
     spread with the same width.
 
     If `n_spread` is a `tuple` of length `n_gaussians` (one value per
-    component, e.g. from [`cryojax.simulator.suggest_n_spread`][]), components
+    component), components
     are grouped by their shared `n_spread` value, and `spread_one` is
     `vmap`'d once per distinct value across that group -- not once per
     component. This is necessary to have per-component spread widths at all

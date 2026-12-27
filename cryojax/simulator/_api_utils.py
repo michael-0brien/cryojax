@@ -1,4 +1,5 @@
 import pathlib
+import warnings
 from collections.abc import Callable, Mapping
 from typing import Any, Literal, overload
 
@@ -196,7 +197,10 @@ def make_image_model(
         Optionally, pass the method for integrating the electrostatic potential onto
         the plane (e.g. projection via fourier slice extraction). If not provided,
         a default option is chosen using the
-        [`cryojax.simulator.AutoVolumeProjection`][] class.
+        [`cryojax.simulator.AutoVolumeProjection`][] class. For atomic volumes,
+        [`cryojax.simulator.GaussianMixtureProjection`][] and
+        [`cryojax.simulator.GaussianFourierProjection`][] can run on GPU kernels;
+        see the [FAQ](https://michael-0brien.github.io/cryojax/faq/#how-do-i-use-cryojaxs-gpu-kernels).
     - `detector`:
         If `quantity_mode = 'counts'` is chosen, then an
         [`cryojax.simulator.AbstractDetector`][] class must be chosen to
@@ -568,6 +572,13 @@ def suggest_n_spread(
     """Suggest `n_spread` value(s) for real-space gaussian spreading, sized
     to `volume`'s variances via [`cryojax.ndimage.variance_to_nspread`][].
 
+    !!! warning "Deprecated"
+        `suggest_n_spread` will be removed in cryoJAX 0.7.0. Use
+        [`GaussianMixtureProjection.with_calibration`][cryojax.simulator.GaussianMixtureProjection.with_calibration]
+        or [`GaussianMixtureRenderFn.with_calibration`][cryojax.simulator.GaussianMixtureRenderFn.with_calibration],
+        which give each gaussian its own width. `suggest_n_spread` sizes windows on
+        the grid without blur, i.e. for `sampling_mode = 'average'`.
+
     !!! warning "Usage"
         Call this on the concrete `volume`, before it enters `jax.jit`, and
         pass the result to the matching concrete integrator/render-fn --
@@ -583,10 +594,10 @@ def suggest_n_spread(
             path_to_pdb, output_type=cxs.GaussianMixtureVolume
         )
         n_spread = cxs.suggest_n_spread(volume, pixel_size)
-        integrator = cxs.GaussianMixtureProjection(n_spread=n_spread)
+        volume_integrator = cxs.GaussianMixtureProjection(n_spread=n_spread)
 
         image_model = eqx.filter_jit(cxs.make_image_model)(
-            volume=volume, volume_integrator=integrator, ...
+            volume=volume, volume_integrator=volume_integrator, ...
         )
         ```
 
@@ -606,7 +617,14 @@ def suggest_n_spread(
 
     An `int` (`mode="global"`) or `tuple[int, ...]`, one per gaussian
     component (`mode="termwise"`).
-    """
+    """  # noqa: E501
+    warnings.warn(
+        "`suggest_n_spread` is deprecated and will be removed in cryoJAX 0.7.0. Use "
+        "`GaussianMixtureProjection.with_calibration` or "
+        "`GaussianMixtureRenderFn.with_calibration` instead.",
+        FutureWarning,
+        stacklevel=2,
+    )
     if mode not in ("global", "termwise"):
         raise ValueError(
             f"`cryojax.simulator.suggest_n_spread(..., mode=...)` must be 'global' or "

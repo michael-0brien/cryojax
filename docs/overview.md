@@ -28,6 +28,19 @@ Like RELION, cryoJAX centres an `N`-pixel axis at index `N // 2`, uses ZYZ Euler
 - **Poses** generate the image from the volume, while RELION's undo it: negate RELION's Euler angles and offsets. See [poses](api/simulator/pose.md).
 - **Contrast** is not inverted: particles are dark, as in raw micrographs, and the CTF is minus RELION's.
 
+## Environment variables
+
+Read once, when cryoJAX is imported.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `CRYOJAX_ENABLE_CHECKS` | `false` | Runtime checks, e.g. for a negative pixel size (see the [FAQ](faq.md#i-need-help-with-debugging)). |
+| `CRYOJAX_ENABLE_TRITON` | `false` | GPU kernels wherever `enable_triton` is not set (see the [FAQ](faq.md#how-do-i-use-cryojaxs-gpu-kernels)). Replaces `CRYOJAX_ENABLE_PALLAS`. |
+| `CRYOJAX_SCATTER_METHOD` | `auto` | The GPU kernels' method for scattering, adding the points onto a grid (spreading and its tangents), by name or by cuFINUFFT's `gpu_method` number: `per-point` (1, cuFINUFFT's nupts-driven: a thread per point, atomically adding into the grid), `tiled-per-point` (2, subproblem-driven: points sorted into tiles in shared memory, a thread per point) or `tiled-per-cell` (3, output-driven: the same tiles, a thread per cell); the tiled two are faster for large float32 problems. `auto` (0) takes `tiled-per-cell` when a point's footprint has at least 256 cells (`width ** d`), else `tiled-per-point`, or `per-point` when one point set's footprints (times the tangent directions and grids) cover the grid fewer than three times, or those of its vmapped point sets number fewer than 200 000 cells per streaming multiprocessor, and `per-point` when neither fits shared memory or Triton cannot build them (with a warning); jax-finufft chooses its own. Type-2 interpolation keeps the default. |
+| `CRYOJAX_GATHER_METHOD` | `auto` | The GPU kernels' method for gathering, reading a grid at the points (gaussian spreading's gradients and their tangents): `per-point`, a thread per point, or `per-cell`, a point's footprint across a block's threads. `auto` takes `per-cell` while the points, times the tangent directions and the vmapped batch, number fewer than 128 per streaming multiprocessor, else `per-point`. The non-uniform FFT gathers `per-point`. |
+| `CRYOJAX_TRITON_BLOCK_SIZE` | `128` | Points per block in the GPU spreading kernels. Replaces `CRYOJAX_PALLAS_BLOCK_SIZE`. |
+| `CRYOJAX_FINUFFT_BACKEND` | `native` | The non-uniform FFT backend: `native` or `jax-finufft` (needs `cryojax[jax-finufft]`). |
+
 <!-- ### [`cryojax.simulator`](./api/simulator/entry-point.md)
 
 This contains algorithms and models for cryo-EM image simulation, as well as a framework for implementing new models and algorithms. See the [simulate an image](./examples/simulate-image.ipynb) tutorial to get started.
