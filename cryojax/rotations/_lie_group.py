@@ -561,9 +561,19 @@ class SE3(AbstractMatrixLieGroup, strict=True):
     def from_rotation_and_translation(
         cls, rotation: SO3, xyz: Float[NDArrayLike, "... 3"]
     ) -> Self:
-        """Construct a transformation from a rotation $R$ and translation $t$."""
+        """Construct a transformation from a rotation $R$ and translation $t$,
+        broadcasting their batch dimensions.
+        """
+        parameters, xyz = rotation.parameters, jnp.asarray(xyz, dtype=float)
+        batch_shape = jnp.broadcast_shapes(parameters.shape[:-1], xyz.shape[:-1])
         return cls(
-            jnp.concatenate([rotation.parameters, jnp.asarray(xyz, dtype=float)], axis=-1)
+            jnp.concatenate(
+                [
+                    jnp.broadcast_to(parameters, (*batch_shape, 4)),
+                    jnp.broadcast_to(xyz, (*batch_shape, 3)),
+                ],
+                axis=-1,
+            )
         )
 
     @override
@@ -748,9 +758,19 @@ class SE2(AbstractMatrixLieGroup, strict=True):
     def from_rotation_and_translation(
         cls, rotation: SO2, xy: Float[NDArrayLike, "... 2"]
     ) -> Self:
-        """Construct a transformation from a rotation $R$ and translation $t$."""
+        """Construct a transformation from a rotation $R$ and translation $t$,
+        broadcasting their batch dimensions.
+        """
+        parameters, xy = rotation.parameters, jnp.asarray(xy, dtype=float)
+        batch_shape = jnp.broadcast_shapes(parameters.shape[:-1], xy.shape[:-1])
         return cls(
-            jnp.concatenate([rotation.parameters, jnp.asarray(xy, dtype=float)], axis=-1)
+            jnp.concatenate(
+                [
+                    jnp.broadcast_to(parameters, (*batch_shape, 2)),
+                    jnp.broadcast_to(xy, (*batch_shape, 2)),
+                ],
+                axis=-1,
+            )
         )
 
     @override

@@ -153,6 +153,12 @@ class AbstractAtomVolume(AbstractVolumeRepresentation, strict=True):
         """Return a new volume with the atoms translated by the pose's offsets."""
         raise NotImplementedError
 
+    def transform_to_pose(self, pose: AbstractPose) -> Self:
+        """Return a new volume rotated, then translated, to the pose, i.e.
+        `rotate_to_pose` followed by `translate_to_pose`.
+        """
+        return self.rotate_to_pose(pose).translate_to_pose(pose)
+
 
 class AbstractVoxelVolume(AbstractVolumeRepresentation, strict=True):
     """Abstract interface for a volume represented with voxels.

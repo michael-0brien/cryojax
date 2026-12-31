@@ -9,7 +9,7 @@ from cryojax.ndimage import (
     enforce_rfftn_self_conjugates,
     make_frequency_grid,
 )
-from cryojax.rotations import SO3
+from cryojax.rotations import SE3, SO3
 
 
 def test_default_pose_arguments():
@@ -272,3 +272,65 @@ def test_inverse(wxyz):
     check_quat_equal = lambda q1, q2: np.allclose(q1, q2) or np.allclose(q1, -q2)
     assert check_quat_equal(wxyz_inverse(euler), wxyz_inverse(quat))
     assert check_quat_equal(wxyz_inverse(quat), wxyz_inverse(aa))
+
+
+_POSE_CLASSES = [cxs.EulerAnglePose, cxs.QuaternionPose, cxs.AxisAnglePose]
+
+
+def _rotation_and_offset():
+    rotation = SO3(jnp.asarray((1.0, 2.0, 3.0, 0.5))).normalize()
+    return rotation, jnp.asarray((-1.0, 2.5, 0.7))
+
+
+@pytest.mark.parametrize("cls", _POSE_CLASSES)
+def test_transform_rotates_then_offsets(cls):
+    rotation, offset = _rotation_and_offset()
+    pose = cls.from_rotation_and_translation(rotation, offset)
+    x = jax.random.normal(jax.random.PRNGKey(0), (5, 3))
+    assert isinstance(pose.transform, SE3)
+    np.testing.assert_allclose(
+        pose.transform.apply(x), pose.rotate_coordinates(x) + offset, atol=1e-12
+    )
+
+
+@pytest.mark.parametrize("cls", _POSE_CLASSES)
+def test_transform_of_a_planar_pose_has_zero_z(cls):
+    rotation, offset = _rotation_and_offset()
+    pose = cls.from_rotation_and_translation(rotation, offset[:2])
+    np.testing.assert_allclose(pose.transform.xyz, [offset[0], offset[1], 0.0])
+
+
+@pytest.mark.parametrize("cls", _POSE_CLASSES)
+def test_from_transform_inverts_transform(cls):
+    rotation, offset = _rotation_and_offset()
+    transform = SE3.from_rotation_and_translation(rotation, offset)
+    pose = cls.from_transform(transform)
+    assert isinstance(pose, cls)
+    np.testing.assert_allclose(
+        pose.transform.as_matrix(), transform.as_matrix(), atol=1e-12
+    )
+    np.testing.assert_allclose(pose.offset_in_angstroms, offset, atol=1e-12)
+
+
+def test_batched_pose_transform_matches_vmap():
+    wxyz = jax.random.normal(jax.random.PRNGKey(1), (4, 4))
+    rotation = SO3(wxyz).normalize()
+    offsets = jax.random.normal(jax.random.PRNGKey(2), (4, 3))
+    pose = cxs.QuaternionPose.from_rotation_and_translation(rotation, offsets)
+    np.testing.assert_allclose(
+        pose.transform.parameters,
+        eqx.filter_vmap(lambda p: p.transform.parameters)(pose),
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        cxs.QuaternionPose.from_transform(pose.transform).transform.as_matrix(),
+        pose.transform.as_matrix(),
+        atol=1e-12,
+    )
+
+
+def test_transform_broadcasts_batched_angles_over_default_offsets():
+    angles = jnp.linspace(-30.0, 30.0, 5)
+    pose = cxs.EulerAnglePose(phi_angle=angles, theta_angle=angles, psi_angle=angles)
+    assert pose.transform.parameters.shape == (5, 7)
+    np.testing.assert_allclose(pose.transform.xyz, np.zeros((5, 3)))

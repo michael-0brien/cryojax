@@ -19,7 +19,7 @@ from ..ndimage import (
     enforce_rfftn_self_conjugates,
     make_1d_frequency_grid,
 )
-from ..rotations import SO3, convert_quaternion_to_euler_angles
+from ..rotations import SE3, SO3, convert_quaternion_to_euler_angles
 
 
 class AbstractPose(Module, strict=True):
@@ -189,6 +189,26 @@ class AbstractPose(Module, strict=True):
             ),
             is_leaf=lambda x: x is None,
         )
+
+    @property
+    def transform(self) -> SE3:
+        """Generate an `SE3` object, $\\vec{x} \\mapsto R \\vec{x} + \\vec{t}$,
+        reading `offset_z_in_angstroms = None` as zero.
+        """
+        xy = jnp.asarray(self.offset_xy_in_angstroms, dtype=float)
+        z = self.offset_z_in_angstroms
+        z = jnp.zeros((), xy.dtype) if z is None else jnp.asarray(z, dtype=float)
+        z = jnp.broadcast_to(z, xy.shape[:-1])
+        return SE3.from_rotation_and_translation(
+            self.rotation, jnp.concatenate([xy, z[..., None]], axis=-1)
+        )
+
+    @classmethod
+    def from_transform(cls, transform: SE3) -> Self:
+        """Construct an `AbstractPose` from an `SE3` object, with
+        `offset_z_in_angstroms` set to its z translation.
+        """
+        return cls.from_rotation_and_translation(transform.rotation, transform.xyz)
 
     @classmethod
     def from_translation(

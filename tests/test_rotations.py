@@ -545,3 +545,12 @@ def test_se3_single_transform_broadcasts_over_grid():
     np.testing.assert_allclose(
         T.apply(grid), jax.vmap(jax.vmap(jax.vmap(T.apply)))(grid), atol=1e-12
     )
+
+
+def test_from_rotation_and_translation_broadcasts_batch_dimensions():
+    rotations = SO3(_random_quaternions(jax.random.PRNGKey(39)))
+    T = SE3.from_rotation_and_translation(rotations, jnp.asarray([1.0, 2.0, 3.0]))
+    assert T.parameters.shape == (BATCH, 7)
+    np.testing.assert_allclose(T.xyz, np.broadcast_to([1.0, 2.0, 3.0], (BATCH, 3)))
+    S = SE2.from_rotation_and_translation(SO2.identity(), jnp.ones((BATCH, 2)))
+    assert S.parameters.shape == (BATCH, 4)

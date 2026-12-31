@@ -2152,3 +2152,27 @@ def test_load_fourier_volume_b_factors(sample_pdb_path: str):
     )
     volume = load(include_b_factors=True, b_factor_fn=lambda b, z: 1.0 * z)
     assert eqx.tree_equal(volume, expected, rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("offset_z", [None, 3.0])
+@pytest.mark.parametrize("kind", ["gaussian mixture", "fourier gaussians"])
+def test_transform_to_pose_rotates_then_translates(kind, offset_z):
+    positions = jax.random.normal(jax.random.PRNGKey(0), (6, 3)) * 10.0
+    if kind == "gaussian mixture":
+        volume = cxs.GaussianMixtureVolume(positions, amplitudes=1.0, variances=2.0)
+    else:
+        volume = cxs.GaussianFourierVolume(positions, im.FourierGaussian())
+    pose = cxs.EulerAnglePose(
+        offset_x_in_angstroms=1.0,
+        offset_y_in_angstroms=-2.0,
+        offset_z_in_angstroms=offset_z,
+        phi_angle=20.0,
+        theta_angle=30.0,
+        psi_angle=-40.0,
+    )
+    transformed = jax.tree.leaves(volume.transform_to_pose(pose).positions)[0]
+    expected = jax.tree.leaves(
+        volume.rotate_to_pose(pose).translate_to_pose(pose).positions
+    )[0]
+    np.testing.assert_allclose(transformed, expected, atol=1e-12)
+    np.testing.assert_allclose(transformed, pose.transform.apply(positions), atol=1e-12)
