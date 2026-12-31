@@ -304,6 +304,34 @@ def _random_se2(key, shape=(BATCH,)):
 ANGLES = [1e-8, 1e-6, 2e-5, 1e-4, 1e-3, 0.5, 2.0, 3.1]
 
 
+@pytest.mark.parametrize("angle", ANGLES)
+def test_so3_exp_is_matrix_exponential(angle):
+    omega = _random_se3_tangent(jax.random.PRNGKey(37), angle)[3:]
+    np.testing.assert_allclose(
+        SO3.exp(omega).as_matrix(),
+        expm(_hat_se3(jnp.pad(omega, (3, 0)))[:3, :3]),
+        rtol=0,
+        atol=1e-14,
+    )
+
+
+@pytest.mark.parametrize("angle", ANGLES)
+def test_so3_log_inverts_exp(angle):
+    omega = _random_se3_tangent(jax.random.PRNGKey(38), angle)[3:]
+    np.testing.assert_allclose(SO3.exp(omega).log(), omega, rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize("angle", ANGLES)
+def test_so2_exp_is_matrix_exponential_and_log_inverts_it(angle):
+    np.testing.assert_allclose(
+        SO2.exp(angle).as_matrix(),
+        expm(_hat_se2(jnp.asarray([0.0, 0.0, angle])))[:2, :2],
+        rtol=0,
+        atol=1e-14,
+    )
+    np.testing.assert_allclose(SO2.exp(angle).log(), angle, rtol=1e-14, atol=0)
+
+
 def test_se3_preserves_numpy_backend():
     T = SE3(np.array([1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0]))
     assert isinstance(T.wxyz_xyz, np.ndarray)
