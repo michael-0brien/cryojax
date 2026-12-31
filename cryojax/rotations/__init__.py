@@ -1,4 +1,6 @@
 from ._lie_group import (
+    SE2 as SE2,
+    SE3 as SE3,
     SO2 as SO2,
     SO3 as SO3,
     AbstractMatrixLieGroup as AbstractMatrixLieGroup,

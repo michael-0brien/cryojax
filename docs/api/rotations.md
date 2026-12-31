@@ -22,6 +22,18 @@ The engine for handling rotations in cryoJAX is the `cryojax.rotations.SO3` clas
             extra:
                 developer: [parameters]
 
+## Representing rigid-body transformations
+
+::: cryojax.rotations.SE3
+        options:
+            extra:
+                developer: [parameters]
+
+::: cryojax.rotations.SE2
+        options:
+            extra:
+                developer: [parameters]
+
 
 ## Utilities for converting between angular parametrizations
 

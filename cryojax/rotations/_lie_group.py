@@ -19,8 +19,8 @@ from ._rotation import AbstractRotation
 
 
 class AbstractMatrixLieGroup(AbstractRotation, strict=True):
-    """Base class for a rotation that is represented by
-    a matrix lie group.
+    """Base class for a rotation or rigid-body transformation that is
+    represented by a matrix lie group.
 
     The class is almost exactly derived from the `jaxlie.MatrixLieGroup`
     object.
@@ -65,12 +65,12 @@ class AbstractMatrixLieGroup(AbstractRotation, strict=True):
     @classmethod
     @abstractmethod
     def from_matrix(cls, matrix: Array) -> Self:
-        """Computes the group element from a rotation matrix."""
+        """Computes the group element from its matrix."""
         raise NotImplementedError
 
     @abstractmethod
     def as_matrix(self) -> Array:
-        """Represent the group element as a rotation matrix."""
+        """Represent the group element as a matrix."""
         raise NotImplementedError
 
     @abstractmethod
@@ -514,6 +514,382 @@ class SO2(AbstractMatrixLieGroup, strict=True):
         return cls.from_radians(
             jax.random.uniform(key=key, shape=(), minval=0.0, maxval=2.0 * jnp.pi)
         )
+
+
+class SE3(AbstractMatrixLieGroup, strict=True):
+    """A rigid-body transformation in 3D space, represented by the
+    SE3 matrix lie group. It acts on a point as $x \\mapsto R x + t$.
+
+    The class is derived from `jaxlie.SE3`, following the conventions of `SO3`.
+
+    `jaxlie` was written for [Yi, Brent, et al. 2021](https://ieeexplore.ieee.org/abstract/document/9636300).
+    """
+
+    space_dimension: ClassVar[int] = 3
+    parameter_dimension: ClassVar[int] = 7
+    tangent_dimension: ClassVar[int] = 6
+    matrix_dimension: ClassVar[int] = 4
+
+    wxyz_xyz: Float[NDArrayLike, "... 7"]
+
+    def __init__(self, wxyz_xyz: Float[NDArrayLike, "... 7"] | Sequence[float]):
+        """**Arguments:**
+
+        - `wxyz_xyz`:
+            The rotation's quaternion $(q_w, q_x, q_y, q_z)$ followed by the
+            translation $(t_x, t_y, t_z)$. A leading batch dimension is supported,
+            e.g. of shape `(..., 7)`.
+        """
+        self.wxyz_xyz = leaf_asarray(wxyz_xyz, dtype=float)
+
+    @property
+    @override
+    def parameters(self) -> Float[Array, "... 7"]:
+        return jnp.asarray(self.wxyz_xyz)
+
+    @property
+    def rotation(self) -> SO3:
+        """The rotation $R$."""
+        return SO3(self.parameters[..., :4])
+
+    @property
+    def xyz(self) -> Float[Array, "... 3"]:
+        """The translation $t$."""
+        return self.parameters[..., 4:]
+
+    @classmethod
+    def from_rotation_and_translation(
+        cls, rotation: SO3, xyz: Float[NDArrayLike, "... 3"]
+    ) -> Self:
+        """Construct a transformation from a rotation $R$ and translation $t$."""
+        return cls(
+            jnp.concatenate([rotation.parameters, jnp.asarray(xyz, dtype=float)], axis=-1)
+        )
+
+    @override
+    def apply(self, target: Float[Array, "... 3"]) -> Float[Array, "... 3"]:
+        return self.rotation.apply(target) + self.xyz
+
+    @override
+    def compose(self, other: Self) -> Self:
+        return self.from_rotation_and_translation(
+            self.rotation.compose(other.rotation),
+            self.rotation.apply(other.xyz) + self.xyz,
+        )
+
+    @override
+    def inverse(self) -> Self:
+        rotation_inverse = self.rotation.inverse()
+        return self.from_rotation_and_translation(
+            rotation_inverse, -rotation_inverse.apply(self.xyz)
+        )
+
+    @override
+    @classmethod
+    def identity(cls) -> Self:
+        return cls(jnp.asarray([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+
+    @override
+    @classmethod
+    def from_matrix(cls, matrix: Float[NDArrayLike, "... 4 4"]) -> Self:
+        # Assumes the bottom row is (0, 0, 0, 1)
+        matrix = jnp.asarray(matrix)
+        return cls.from_rotation_and_translation(
+            SO3.from_matrix(matrix[..., :3, :3]), matrix[..., :3, 3]
+        )
+
+    @override
+    def as_matrix(self) -> Float[Array, "... 4 4"]:
+        xyz = self.xyz
+        top = jnp.concatenate([self.rotation.as_matrix(), xyz[..., :, None]], axis=-1)
+        bottom = jnp.broadcast_to(
+            jnp.asarray([0.0, 0.0, 0.0, 1.0], dtype=xyz.dtype), (*xyz.shape[:-1], 1, 4)
+        )
+        return jnp.concatenate([top, bottom], axis=-2)
+
+    @override
+    @classmethod
+    def exp(cls, tangent: Float[Array, "... 6"]) -> Self:
+        """The exponential map of a twist $(v, \\omega)$, ordered as
+        $(v_x, v_y, v_z, \\omega_x, \\omega_y, \\omega_z)$.
+        """
+        # Reference:
+        # > https://github.com/strasdat/Sophus/blob/a0fe89a323e20c42d3cecb590937eb7a06b8343a/sophus/se3.hpp#L761
+        # The Taylor branch uses the series of `V` from Eade, "Lie Groups for 2D and
+        # 3D Transformations", rather than `V = R`, which is only first-order accurate.
+        tangent = jnp.asarray(tangent)
+        omega = tangent[..., 3:]
+        rotation = SO3.exp(omega)
+        theta_squared = jnp.sum(omega**2, axis=-1)
+        use_taylor = theta_squared < _get_epsilon(tangent.dtype)
+
+        # Shim to avoid NaNs in jnp.where branches, which cause failures for
+        # reverse-mode AD.
+        theta_squared_safe = jnp.where(
+            use_taylor,
+            1.0,  # Any non-zero value should do here.
+            theta_squared,
+        )
+        theta_safe = jnp.sqrt(theta_squared_safe)
+        first_order = jnp.where(
+            use_taylor,
+            0.5 - theta_squared / 24.0,
+            (1.0 - jnp.cos(theta_safe)) / theta_squared_safe,
+        )
+        second_order = jnp.where(
+            use_taylor,
+            1.0 / 6.0 - theta_squared / 120.0,
+            (theta_safe - jnp.sin(theta_safe)) / (theta_squared_safe * theta_safe),
+        )
+        skew_omega = _skew(omega)
+        V = (
+            jnp.eye(3)
+            + first_order[..., None, None] * skew_omega
+            + second_order[..., None, None] * (skew_omega @ skew_omega)
+        )
+        return cls.from_rotation_and_translation(
+            rotation, jnp.einsum("...ij,...j->...i", V, tangent[..., :3])
+        )
+
+    @override
+    def log(self) -> Float[Array, "... 6"]:
+        """The logarithmic map, ordered as in `SE3.exp`."""
+        # Reference:
+        # > https://github.com/strasdat/Sophus/blob/a0fe89a323e20c42d3cecb590937eb7a06b8343a/sophus/se3.hpp#L223
+        omega = self.rotation.log()
+        theta_squared = jnp.sum(omega**2, axis=-1)
+        use_taylor = theta_squared < _get_epsilon(theta_squared.dtype)
+
+        # Shim to avoid NaNs in jnp.where branches, which cause failures for
+        # reverse-mode AD.
+        theta_squared_safe = jnp.where(
+            use_taylor,
+            1.0,  # Any non-zero value should do here.
+            theta_squared,
+        )
+        theta_safe = jnp.sqrt(theta_squared_safe)
+        half_theta_safe = 0.5 * theta_safe
+        second_order = jnp.where(
+            use_taylor,
+            1.0 / 12.0,
+            (
+                1.0
+                - theta_safe * jnp.cos(half_theta_safe) / (2.0 * jnp.sin(half_theta_safe))
+            )
+            / theta_squared_safe,
+        )
+        skew_omega = _skew(omega)
+        V_inv = (
+            jnp.eye(3)
+            - 0.5 * skew_omega
+            + second_order[..., None, None] * (skew_omega @ skew_omega)
+        )
+        return jnp.concatenate(
+            [jnp.einsum("...ij,...j->...i", V_inv, self.xyz), omega], axis=-1
+        )
+
+    @override
+    def normalize(self) -> Self:
+        return self.from_rotation_and_translation(self.rotation.normalize(), self.xyz)
+
+    @override
+    @classmethod
+    def sample_uniform(cls, key: PRNGKeyArray) -> Self:
+        """Draw a uniform rotation and a translation uniform in $[-1, 1]^3$."""
+        key_rotation, key_translation = jax.random.split(key)
+        return cls.from_rotation_and_translation(
+            SO3.sample_uniform(key_rotation),
+            jax.random.uniform(key_translation, shape=(3,), minval=-1.0, maxval=1.0),
+        )
+
+
+class SE2(AbstractMatrixLieGroup, strict=True):
+    """A rigid-body transformation in 2D space, represented by the
+    SE2 matrix lie group. It acts on a point as $x \\mapsto R x + t$.
+
+    The class is derived from `jaxlie.SE2`, following the conventions of `SO2`.
+
+    `jaxlie` was written for [Yi, Brent, et al. 2021](https://ieeexplore.ieee.org/abstract/document/9636300).
+    """
+
+    space_dimension: ClassVar[int] = 2
+    parameter_dimension: ClassVar[int] = 4
+    tangent_dimension: ClassVar[int] = 3
+    matrix_dimension: ClassVar[int] = 3
+
+    unit_complex_xy: Float[NDArrayLike, "... 4"]
+
+    def __init__(self, unit_complex_xy: Float[NDArrayLike, "... 4"] | Sequence[float]):
+        r"""**Arguments:**
+
+        - `unit_complex_xy`:
+            The rotation's complex number $(cos \theta, sin \theta)$ followed by
+            the translation $(t_x, t_y)$. A leading batch dimension is supported,
+            e.g. of shape `(..., 4)`.
+        """
+        self.unit_complex_xy = leaf_asarray(unit_complex_xy, dtype=float)
+
+    @property
+    @override
+    def parameters(self) -> Float[Array, "... 4"]:
+        return jnp.asarray(self.unit_complex_xy)
+
+    @property
+    def rotation(self) -> SO2:
+        """The rotation $R$."""
+        return SO2(self.parameters[..., :2])
+
+    @property
+    def xy(self) -> Float[Array, "... 2"]:
+        """The translation $t$."""
+        return self.parameters[..., 2:]
+
+    @classmethod
+    def from_rotation_and_translation(
+        cls, rotation: SO2, xy: Float[NDArrayLike, "... 2"]
+    ) -> Self:
+        """Construct a transformation from a rotation $R$ and translation $t$."""
+        return cls(
+            jnp.concatenate([rotation.parameters, jnp.asarray(xy, dtype=float)], axis=-1)
+        )
+
+    @override
+    def apply(self, target: Float[Array, "... 2"]) -> Float[Array, "... 2"]:
+        return self.rotation.apply(target) + self.xy
+
+    @override
+    def compose(self, other: Self) -> Self:
+        return self.from_rotation_and_translation(
+            self.rotation.compose(other.rotation),
+            self.rotation.apply(other.xy) + self.xy,
+        )
+
+    @override
+    def inverse(self) -> Self:
+        rotation_inverse = self.rotation.inverse()
+        return self.from_rotation_and_translation(
+            rotation_inverse, -rotation_inverse.apply(self.xy)
+        )
+
+    @override
+    @classmethod
+    def identity(cls) -> Self:
+        return cls(jnp.asarray([1.0, 0.0, 0.0, 0.0]))
+
+    @override
+    @classmethod
+    def from_matrix(cls, matrix: Float[NDArrayLike, "... 3 3"]) -> Self:
+        # Assumes the bottom row is (0, 0, 1)
+        matrix = jnp.asarray(matrix)
+        return cls.from_rotation_and_translation(
+            SO2.from_matrix(matrix[..., :2, :2]), matrix[..., :2, 2]
+        )
+
+    @override
+    def as_matrix(self) -> Float[Array, "... 3 3"]:
+        xy = self.xy
+        top = jnp.concatenate([self.rotation.as_matrix(), xy[..., :, None]], axis=-1)
+        bottom = jnp.broadcast_to(
+            jnp.asarray([0.0, 0.0, 1.0], dtype=xy.dtype), (*xy.shape[:-1], 1, 3)
+        )
+        return jnp.concatenate([top, bottom], axis=-2)
+
+    @override
+    @classmethod
+    def exp(cls, tangent: Float[Array, "... 3"]) -> Self:
+        """The exponential map of a twist $(v, \\omega)$, ordered as
+        $(v_x, v_y, \\omega)$.
+        """
+        # Reference:
+        # > https://github.com/strasdat/Sophus/blob/a0fe89a323e20c42d3cecb590937eb7a06b8343a/sophus/se2.hpp#L558
+        tangent = jnp.asarray(tangent)
+        theta = tangent[..., 2]
+        use_taylor = jnp.abs(theta) < _get_epsilon(theta.dtype)
+
+        # Shim to avoid NaNs in jnp.where branches, which cause failures for
+        # reverse-mode AD.
+        theta_safe = jnp.where(use_taylor, 1.0, theta)
+        theta_squared = theta**2
+        sin_over_theta = jnp.where(
+            use_taylor, 1.0 - theta_squared / 6.0, jnp.sin(theta_safe) / theta_safe
+        )
+        # `1 - cos(theta)` as `2 sin^2(theta / 2)`, which does not cancel at small
+        # `theta`.
+        one_minus_cos_over_theta = jnp.where(
+            use_taylor,
+            0.5 * theta - theta * theta_squared / 24.0,
+            2.0 * jnp.sin(0.5 * theta_safe) ** 2 / theta_safe,
+        )
+        V = jnp.stack(
+            [
+                jnp.stack([sin_over_theta, -one_minus_cos_over_theta], axis=-1),
+                jnp.stack([one_minus_cos_over_theta, sin_over_theta], axis=-1),
+            ],
+            axis=-2,
+        )
+        return cls.from_rotation_and_translation(
+            SO2.exp(theta), jnp.einsum("...ij,...j->...i", V, tangent[..., :2])
+        )
+
+    @override
+    def log(self) -> Float[Array, "... 3"]:
+        """The logarithmic map, ordered as in `SE2.exp`."""
+        # Reference:
+        # > https://github.com/strasdat/Sophus/blob/a0fe89a323e20c42d3cecb590937eb7a06b8343a/sophus/se2.hpp#L160
+        theta = self.rotation.log()
+        half_theta = 0.5 * theta
+        use_taylor = jnp.abs(theta) < _get_epsilon(theta.dtype)
+
+        # Shim to avoid NaNs in jnp.where branches, which cause failures for
+        # reverse-mode AD. `(theta / 2) / tan(theta / 2)` is computed as written,
+        # not as `-(theta / 2) sin(theta) / (cos(theta) - 1)`, which cancels at
+        # small `theta`.
+        half_theta_safe = jnp.where(use_taylor, 1.0, half_theta)
+        half_theta_over_tan_half_theta = jnp.where(
+            use_taylor,
+            1.0 - theta**2 / 12.0,
+            half_theta_safe / jnp.tan(half_theta_safe),
+        )
+        V_inv = jnp.stack(
+            [
+                jnp.stack([half_theta_over_tan_half_theta, half_theta], axis=-1),
+                jnp.stack([-half_theta, half_theta_over_tan_half_theta], axis=-1),
+            ],
+            axis=-2,
+        )
+        return jnp.concatenate(
+            [jnp.einsum("...ij,...j->...i", V_inv, self.xy), theta[..., None]], axis=-1
+        )
+
+    @override
+    def normalize(self) -> Self:
+        return self.from_rotation_and_translation(self.rotation.normalize(), self.xy)
+
+    @override
+    @classmethod
+    def sample_uniform(cls, key: PRNGKeyArray) -> Self:
+        """Draw a uniform rotation and a translation uniform in $[-1, 1]^2$."""
+        key_rotation, key_translation = jax.random.split(key)
+        return cls.from_rotation_and_translation(
+            SO2.sample_uniform(key_rotation),
+            jax.random.uniform(key_translation, shape=(2,), minval=-1.0, maxval=1.0),
+        )
+
+
+def _skew(omega: Float[Array, "... 3"]) -> Float[Array, "... 3 3"]:
+    """The skew-symmetric matrix $[\\omega]_\\times$, with
+    $[\\omega]_\\times v = \\omega \\times v$.
+    """
+    wx, wy, wz = omega[..., 0], omega[..., 1], omega[..., 2]
+    zero = jnp.zeros_like(wx)
+    return jnp.stack(
+        [
+            jnp.stack([zero, -wz, wy], axis=-1),
+            jnp.stack([wz, zero, -wx], axis=-1),
+            jnp.stack([-wy, wx, zero], axis=-1),
+        ],
+        axis=-2,
+    )
 
 
 def _get_epsilon(dtype: jnp.dtype) -> float:

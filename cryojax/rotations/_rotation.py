@@ -29,7 +29,7 @@ class AbstractRotation(Module, strict=True):
         if isinstance(other, Array):
             return self.apply(other)
         elif isinstance(other, AbstractRotation):
-            if not self.space_dimension == other.space_dimension:
+            if type(self) is not type(other):
                 raise ValueError(
                     f"Rotation of type {type(other).__name__} is "
                     f"incompatible with type {type(self).__name__}. "
